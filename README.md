@@ -3,8 +3,8 @@
 <p align="center"><b>Fast live computer use for macOS.</b><br>
 It watches your screen as a stream and acts with the real mouse and keyboard while the model is still writing.</p>
 
-<p align="center"><img src="docs/demo.gif" width="720" alt="Glide clicking eight red targets as they appear one by one, then filling in a form, in real time"></p>
-<p align="center"><sub>Real time, unedited: Claude Haiku 5.5 on a local test page. The red targets appear one at a time at random spots. The purple arrow is Glide's own cursor.</sub></p>
+<p align="center"><img src="docs/demo.gif" width="720" alt="Glide clearing a whole test page in real time: eight red targets, a form, a drag-and-drop and a scroll to the Finish button"></p>
+<p align="center"><sub>Real time, unedited, start to finish in 14.7 s: eight reaction targets (each appears only after the last is clicked), a form, a drag-and-drop and a scroll-to-find. Claude Haiku 5.5 on a local test page.</sub></p>
 
 Glide is an open-source take on the architecture OpenAI describes for Skydive in ChatGPT: a live screen feed goes in, a stream of short commands comes out, and each command runs the moment it is written. On top of that it has a multi-display view, ink only you can see, a review pause before risky clicks, and steering while it runs. Glide is an independent project. It is not affiliated with or endorsed by OpenAI, it contains no OpenAI code, and it works with the model you bring.
 
@@ -26,7 +26,7 @@ What remains is the model's own response time, so pick a fast vision model:
 
 <p align="center"><img src="docs/speed.svg" width="860" alt="Time to first command by model: Claude Haiku 5.5 0.64 s, via OpenRouter 0.80 s, DeepSeek Flash 1.26 s, Gemini 3.1 Flash Lite 1.35 s with misses"></p>
 
-On a whole test page (eight reaction targets, a form, a drag-and-drop and a scroll-to-find), the best run with Claude Haiku 5.5 took **18.6 s** end to end. That was 0.8–1.5 s per reaction target, a median of 0.66 s to the first token and 0.82 s per reply, with no failed commands. Glide's own cost per action is tens of milliseconds. The rest is the model.
+On a whole test page (eight reaction targets, a form, a drag-and-drop and a scroll-to-find), the best run with Claude Haiku 5.5 (the one in the video) took **14.7 s** end to end. That was 0.7–1.4 s per reaction target, a median of 0.56 s to the first token and 0.74 s per reply, 22 actions in 13 replies, with no failed commands. Glide's own cost per action is tens of milliseconds. The rest is the model.
 
 ## Features
 
