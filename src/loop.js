@@ -499,10 +499,16 @@ class LiveControlSession {
       case "drag": {
         const start = await moveTo(action.from);
         if (!start.ok) return start;
+        // Apps (Chromium especially) read moves once per frame: dwell a
+        // little after the press and before the release, or the drop lands
+        // before the last move (seen live: drags that never dropped).
+        await desk.request({ op: "sleep", ms: 40 });
         const down = await desk.request({ op: "down", button: "left" });
         if (!down.ok) return down;
+        await desk.request({ op: "sleep", ms: 40 });
         const target = desk.toPoint(action.to.x, action.to.y);
         const moved = await desk.request({ op: "move", x: target.x, y: target.y, ms: action.ms }, action.ms + 5000);
+        await desk.request({ op: "sleep", ms: 60 });
         const up = await desk.request({ op: "up", button: "left" });
         if (moved.ok) this.pointer = target;
         return moved.ok ? up : moved;

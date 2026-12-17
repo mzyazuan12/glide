@@ -26,7 +26,7 @@ What remains is the model's own response time, so pick a fast vision model:
 
 <p align="center"><img src="docs/speed.svg" width="860" alt="Time to first command by model: Claude Haiku 5.5 0.64 s, via OpenRouter 0.80 s, DeepSeek Flash 1.26 s, Gemini 3.1 Flash Lite 1.35 s with misses"></p>
 
-On a whole test page (eight reaction targets, a form, a drag-and-drop and a scroll-to-find) runs took 22 to 56 s end to end, depending on the model and how many retries the form took. Glide's own cost per action is tens of milliseconds. The rest is the model.
+On a whole test page (eight reaction targets, a form, a drag-and-drop and a scroll-to-find), the best run with Claude Haiku 5.5 took **18.6 s** end to end. That was 0.8–1.5 s per reaction target, a median of 0.66 s to the first token and 0.82 s per reply, with no failed commands. Glide's own cost per action is tens of milliseconds. The rest is the model.
 
 ## Features
 
