@@ -1,0 +1,15 @@
+{
+  "name": "glide-computer-use",
+  "version": "0.1.0",
+  "description": "Fast live computer use for macOS: a continuous screen stream in, streamed command lines out, each executed the moment it is written.",
+  "license": "MIT",
+  "bin": { "glide": "src/cli.js" },
+  "main": "src/loop.js",
+  "engines": { "node": ">=20" },
+  "os": ["darwin"],
+  "scripts": {
+    "build": "./build.sh",
+    "test": "node --test test/*.test.js"
+  },
+  "files": ["src", "native", "build.sh", "README.md", "LICENSE"]
+}
