@@ -151,7 +151,7 @@ test("the user's keyboard stops the reply; their mouse stops only what needs the
       if (payload.op === "key") desk.emit("user", { kind, t: 40 });
       return { ok: true, t: ++desk.clock };
     };
-    const model = scriptedModel(["key a\ntext words being typed\nclick 200,200\ntext more", "done resumed"], { lineDelayMs: 5 });
+    const model = scriptedModel(["key a\ntext words it is typing\nclick 200,200\ntext more", "done resumed"], { lineDelayMs: 5 });
     const session = new LiveControlSession({ desk, model, options: { maxSeconds: 10, resumeAfterMs: 50 } });
     const result = await session.run({ task: "t" });
     assert.equal(result.status, "done");
@@ -160,9 +160,9 @@ test("the user's keyboard stops the reply; their mouse stops only what needs the
   };
   const typed = await takenBy("key");
   assert.ok(!typed.ops.some((op) => /words|more|click/.test(op)), "nothing queued ran after the user typed");
-  assert.match(typed.told, /The user used the keyboard/);
+  assert.match(typed.told, /The user was typing, so "text words it is typing"/);
   const moved = await takenBy("mouse");
-  assert.ok(moved.ops.includes("words being typed"), "typing goes on under a moving mouse");
+  assert.ok(moved.ops.includes("words it is typing"), "typing goes on under a moving mouse");
   assert.ok(!moved.ops.some((op) => /more|click/.test(op)), "the click and what follows give way");
   assert.match(moved.told, /The user moved the mouse, so "click 200,200"/);
   assert.match(moved.told, /2 of 3 commands ran|2 of 4 commands ran/);
@@ -392,7 +392,7 @@ test("erase and scrolling take the marks of a point down whole", async () => {
   assert.equal(result.marksStayMs, 0);
 });
 
-test("moving the mouse does not hold up pointing, but still comes before the first click", async () => {
+test("moving the mouse does not hold up pointing, but still comes before its first click", async () => {
   const pointing = new InkDesk();
   const marks = scriptedModel(["point 100,100 : One\npoint 300,300 : Two\npoint 500,500 : Three\ndone ok"], { lineDelayMs: 20 });
   const timer = setInterval(() => pointing.emit("user", { kind: "mouse" }), 5);

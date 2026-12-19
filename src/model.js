@@ -67,6 +67,13 @@ function toAnthropic(messages) {
   return { system, messages: converted };
 }
 
+// Live control answers from what it sees; Claude models that think by default
+// are asked not to, where they allow it. Null: leave the request as it is.
+function withoutThinking(model) {
+  if (/^claude-sonnet-5-5/.test(model)) return { type: "between_tools" };
+  return /^claude-(haiku-5-5|sonnet-5(?!-5)|opus-5(?!-5))/.test(model) ? { type: "disabled" } : null;
+}
+
 function createModel({ spec, apiKey = "", baseUrl = "", fetchImpl = globalThis.fetch, reasoning = "" } = {}) {
   const { provider, model } = parseModelSpec(spec);
   const preset = PRESETS[provider] || {};
@@ -82,6 +89,8 @@ function createModel({ spec, apiKey = "", baseUrl = "", fetchImpl = globalThis.f
       headers = { ...headers, "x-api-key": key, "anthropic-version": "2023-06-01" };
       // Newer Claude models reject temperature; their default is fine here.
       body = { model, max_tokens: maxTokens, stream: true, ...toAnthropic(messages) };
+      const quiet = withoutThinking(model);
+      if (quiet) body.thinking = quiet;
     } else {
       if (key) headers.Authorization = `Bearer ${key}`;
       body = { model, messages, stream: true, max_tokens: maxTokens, temperature: 0.2 };
@@ -92,12 +101,19 @@ function createModel({ spec, apiKey = "", baseUrl = "", fetchImpl = globalThis.f
     const response = await fetchImpl(url, { method: "POST", headers, body: JSON.stringify(body), signal });
     if (!response.ok) {
       const detail = await response.text().catch(() => "");
-      throw new Error(`${provider} request failed (${response.status}). ${detail.replace(/\s+/g, " ").slice(0, 300)}`);
+      // The loop tells a passing problem (asked again) from a lasting one by the status.
+      const wait = Number(response.headers.get("retry-after"));
+      throw Object.assign(new Error(`${provider} request failed (${response.status}). ${detail.replace(/\s+/g, " ").slice(0, 300)}`), { status: response.status, ...(wait > 0 ? { retryAfterMs: wait * 1000 } : {}) });
     }
     yield* readOpenAiSse(response, signal);
   }
 
-  return { stream, provider, model };
+  // Opens the connection ahead of the first request. Sends no key and no content.
+  async function warm() {
+    try { await fetchImpl(new URL(url).origin, { method: "HEAD", signal: AbortSignal.timeout(4000) }); } catch { /* the first request opens it */ }
+  }
+
+  return { stream, warm, provider, model };
 }
 
-module.exports = { createModel, parseModelSpec, PRESETS };
+module.exports = { createModel, parseModelSpec, withoutThinking, PRESETS };

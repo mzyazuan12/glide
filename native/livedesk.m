@@ -42,16 +42,35 @@
 //   {"id":"16","op":"release"}
 //   {"id":"17","op":"review","x":..,"y":..,"ms":3000,"label":"Glide will click Send"}
 //      shows a ring, the label and a countdown; Tab = go now, Escape = stop.
+//      "approve":true goes on only with Tab; no answer is "not_approved".
+//   {"id":"17b","op":"paste","text":"..","html":".."}
+//      pastes through the clipboard, waits until the app has read it, then
+//      puts the user's clipboard back; "paste_unread" when it never did.
+//   {"id":"17c","op":"symbolic","name":"mission_control"}
+//      presses the shortcut the user has set for that system action.
 //   immediate (not queued behind input):
 //   {"id":"18","op":"axAt","x":..,"y":..}               accessibility element at a point
 //   {"op":"draw","id":"a","shape":"label","x":..,"y":..,"text":"..","color":"red","size":15,"rid":"19"}
 //   {"op":"draw","id":"b","shape":"line"|"arrow","x1":..,"y1":..,"x2":..,"y2":..,"color":..,"width":4}
 //   {"op":"draw","id":"c","shape":"circle","cx":..,"cy":..,"r":..,"color":..,"width":4,"fill":true|"#rrggbbaa"}
 //   {"op":"draw","id":"d","shape":"rect","x1":..,"y1":..,"x2":..,"y2":..,"color":..,"width":4,"fill":..}
-//   {"op":"draw","id":"e","shape":"polyline","points":[[x,y],...],"color":..,"width":4}
+//   {"op":"draw","id":"e","shape":"polyline","points":[[x,y],...],"color":..,"width":4,"smooth":bool,"drawMs":400}
+//   {"op":"draw","id":"f","shape":"arc","cx":..,"cy":..,"r":..,"start":0,"end":90}   degrees, clockwise from the right
+//   {"op":"draw","id":"g","shape":"platter","x1":..,"y1":..,"x2":..,"y2":..,"radius":14,"tint":"#.."}
+//      label also takes "plain":true (no card behind it), "weight":"regular", and [[sf:name]] for a system symbol.
 //   {"op":"erase","id":"a","rid":"20"}                  omit id: erase everything
 //      draw/erase: `id` names the drawing; they answer only when `rid` is given.
 //   {"id":"21","op":"inkState"}                         overlay diagnostics (QA: "debugCursor":[x,y])
+//   {"op":"cursorAngle","deg":-20}                      tilts the agent cursor
+//   {"id":"22","op":"tree","max":220,"ms":700}          text and controls of the front window, with frames
+//   {"id":"23","op":"focus"}                            front app, focused element, the window's default button
+//   {"id":"24","op":"zoom","x":..,"y":..,"w":..,"h":..,"maxEdge":1400}   sharp picture of one area -> path
+//   {"id":"25","op":"record","path":"x.mp4","audio":false,"mic":false}   movie of the main display (macOS 15)
+//   {"id":"26","op":"recordStop"}
+//   {"op":"listen","on":true}                           what the Mac plays, as {"ev":"audio"} (16 kHz mono PCM)
+//   {"id":"27","op":"captureKeys","on":true}            the user's typing comes here as {"ev":"typed"} instead of
+//                                                       reaching the front app (their words go to your own field)
+//   {"id":"28","op":"activateLast"}                     brings back the last front app that is not ours
 // stdout (one JSON object per line):
 //   {"ev":"ready","pid":..,"accessibility":0|1}
 //   {"ev":"started","display":{id,x,y,w,h,scale},"picture":{"w":..,"h":..},"fps":..,
@@ -59,7 +78,10 @@
 //   {"ev":"frame","seq":n,"path":"...","t":s,"w":..,"h":..,"change":f,"spot":{x,y,w,h,pixels}|null,"cursor":{x,y},"main":id,
 //    "layout":[{"displayId":..,"kind":"main"|"thumb","rect":{x,y,w,h},"bounds":{x,y,w,h},"stale":bool,"pointer":bool}]}
 //      rect: picture pixels; bounds: desktop points (CGDisplayBounds).
-//   {"ev":"user","kind":"mouse|click|key|scroll","t":s}
+//   {"ev":"user","kind":"mouse|click|key|scroll","t":s,"own":bool}      own: a key typed into our own window
+//   {"ev":"typed","text":"a","key":"return|delete|..."|null,"mods":"cmd"}
+//   {"ev":"audio","pcm":base64,"t":s}
+//   {"ev":"displays","count":n}                         a display came, went or changed
 //   {"ev":"escape2","t":s}
 //   {"id":"7","ok":true,"t":s} | {"id":"7","ok":false,"code":"...","error":"..."}
 //      review: {"ok":true,"result":"continue"|"elapsed"} | {"ok":false,"code":"review_cancelled"|"cancelled"}
@@ -70,6 +92,8 @@
 
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <AVFoundation/AVFoundation.h>
+#import <Carbon/Carbon.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <ImageIO/ImageIO.h>
@@ -80,6 +104,8 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdlib.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -200,7 +226,16 @@ static NSDictionary *rectJSON(CGRect rect) {
 // ---------------------------------------------------------------- input state
 
 static dispatch_queue_t gInputQueue;
-static atomic_bool gPointerBusy = false;       // a move, click, drag or scroll is running
+// What a command uses, and what the user's own input therefore stops: moving
+// the mouse stops pointer work and clicks, typing stops keys and clicks, a
+// click or scroll stops everything.
+enum { kUsesPointer = 1, kUsesClick = 2, kUsesKeyboard = 4 };
+static _Atomic(uint32_t) gBusyWith = 0;
+static atomic_int gHeldKeyCount = 0;
+static atomic_int gOwnFront = 0;           // 1 while one of our own windows has the keyboard
+static _Atomic(int32_t) gLastFrontPid = 0; // the last front app that is not ours
+static NSSet<NSNumber *> *gOwnPids;
+static atomic_bool gCaptureKeys = false;   // the user's typing goes to your own field
 static atomic_ullong gGeneration = 0;      // bumped by cancel / user input
 static atomic_bool gArmed = false;
 static double gLastUserReport = 0;
@@ -221,7 +256,7 @@ static CGEventSourceRef gSource = NULL;
 // Ink overlay (defined below).
 static void inkCursorTouch(CGPoint point, BOOL press);
 static void inkCursorHideForUser(void);
-static void inkShowReview(CGPoint point, double ms, NSString *label, unsigned long long token);
+static void inkShowReview(CGPoint point, double ms, NSString *label, BOOL approve, unsigned long long token);
 static void inkClearReview(unsigned long long token);
 static void reviewTapEnable(BOOL on);
 
@@ -398,10 +433,12 @@ static BOOL liveKeyHold(NSString *key, BOOL down, NSString **error) {
     if (modifier) gHeldFlags |= modifier;
     postKeyEvent(code, YES, gHeldFlags);
     [gHeldKeys addObject:@(code)];
+    atomic_store(&gHeldKeyCount, (int)gHeldKeys.count);
   } else {
     if (modifier) gHeldFlags &= ~modifier;
     postKeyEvent(code, NO, gHeldFlags);
     [gHeldKeys removeObject:@(code)];
+    atomic_store(&gHeldKeyCount, (int)gHeldKeys.count);
   }
   return YES;
 }
@@ -418,6 +455,7 @@ static void liveReleaseAll(void) {
     postKeyEvent(value, NO, gHeldFlags);
   }
   [gHeldKeys removeAllObjects];
+  atomic_store(&gHeldKeyCount, 0);
   gHeldFlags = 0;
 }
 
@@ -473,17 +511,19 @@ static void liveReview(NSDictionary *request, unsigned long long generation) {
     liveReply(requestId, NO, @"off_display", @"Review point is outside every display.", nil);
     return;
   }
-  double ms = fmax(500, fmin(15000, numberField(request, @"ms", 3000)));
+  // approve: only Tab goes on; no answer means no.
+  BOOL approve = [request[@"approve"] isKindOfClass:[NSNumber class]] && [request[@"approve"] boolValue];
+  double ms = fmax(500, fmin(approve ? 60000 : 15000, numberField(request, @"ms", 3000)));
   NSString *label = [request[@"label"] isKindOfClass:[NSString class]]
     ? [request[@"label"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
   if (!label.length) label = @"About to act here";
-  if (label.length > 160) label = [[label substringToIndex:159] stringByAppendingString:@"…"];
+  if (label.length > 240) label = [[label substringToIndex:239] stringByAppendingString:@"…"];
   static unsigned long long serial = 0;
   unsigned long long token = ++serial;
   double started = liveNow(), until = started + ms / 1000.0;
   atomic_store(&gReviewState, 1);
   reviewTapEnable(YES);
-  inkShowReview(point, ms, label, token);
+  inkShowReview(point, ms, label, approve, token);
   BOOL interrupted = NO;
   while (atomic_load(&gReviewState) == 1) {
     if (atomic_load(&gGeneration) != generation) { interrupted = YES; break; }
@@ -493,7 +533,9 @@ static void liveReview(NSDictionary *request, unsigned long long generation) {
   int outcome = atomic_exchange(&gReviewState, 0);
   inkClearReview(token);
   reviewTapEnable(NO);
-  NSDictionary *waited = @{ @"waitedMs": @(llround((liveNow() - started) * 1000.0)) };
+  NSMutableDictionary *waited = [@{ @"waitedMs": @(llround((liveNow() - started) * 1000.0)) } mutableCopy];
+  // A card that asks moves the pointer, and so does the user on their way to it.
+  if (approve) { CGPoint at = liveCursor(); waited[@"pointer"] = @{ @"x": @(at.x), @"y": @(at.y) }; }
   if (outcome == 3) {
     liveReply(requestId, NO, @"review_cancelled", @"The user pressed Escape: do not do this.", waited);
   } else if (outcome == 2) {
@@ -501,6 +543,8 @@ static void liveReview(NSDictionary *request, unsigned long long generation) {
     liveReply(requestId, YES, nil, nil, extra);
   } else if (interrupted) {
     liveReply(requestId, NO, @"cancelled", @"The user took over during the review.", waited);
+  } else if (approve) {
+    liveReply(requestId, NO, @"not_approved", @"The user did not allow this.", waited);
   } else {
     NSMutableDictionary *extra = [waited mutableCopy]; extra[@"result"] = @"elapsed";
     liveReply(requestId, YES, nil, nil, extra);
@@ -508,12 +552,27 @@ static void liveReview(NSDictionary *request, unsigned long long generation) {
 }
 
 static void runInput(NSDictionary *request, unsigned long long generation);
+static BOOL activateLastFront(double waitSeconds);
+static void livePaste(NSDictionary *request, unsigned long long generation);
+static void liveSymbolic(NSDictionary *request);
 
 static void executeInput(NSDictionary *request, unsigned long long generation) {
-  BOOL pointer = [@[@"move", @"moveRel", @"down", @"up", @"click", @"scroll", @"review"] containsObject:request[@"op"] ?: @""];
-  atomic_store(&gPointerBusy, pointer);
+  static NSDictionary<NSString *, NSNumber *> *uses;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    uses = @{ @"move": @(kUsesPointer), @"moveRel": @(kUsesPointer), @"scroll": @(kUsesPointer),
+              @"down": @(kUsesClick), @"up": @(kUsesClick), @"click": @(kUsesClick), @"review": @(kUsesClick),
+              @"key": @(kUsesKeyboard), @"keydown": @(kUsesKeyboard), @"keyup": @(kUsesKeyboard), @"text": @(kUsesKeyboard),
+              @"paste": @(kUsesKeyboard), @"symbolic": @(kUsesKeyboard) };
+  });
+  uint32_t busy = [request[@"op"] isKindOfClass:[NSString class]] ? uses[request[@"op"]].unsignedIntValue : 0;
+  // While the user decides about something, their own mouse and keys are theirs.
+  if ([request[@"op"] isEqual:@"review"] && [request[@"approve"] isEqual:@YES]) busy = 0;
+  atomic_store(&gBusyWith, busy);
+  // Our own window must never get keys meant for the user's app.
+  if ((busy & kUsesKeyboard) && atomic_load(&gOwnFront)) activateLastFront(0.5);
   runInput(request, generation);
-  atomic_store(&gPointerBusy, false);
+  atomic_store(&gBusyWith, 0);
 }
 
 static void runInput(NSDictionary *request, unsigned long long generation) {
@@ -631,6 +690,8 @@ static void runInput(NSDictionary *request, unsigned long long generation) {
     liveReview(request, generation);
     return;
   }
+  if ([op isEqualToString:@"paste"]) { livePaste(request, generation); return; }
+  if ([op isEqualToString:@"symbolic"]) { liveSymbolic(request); return; }
   liveReply(requestId, NO, @"unknown_op", [NSString stringWithFormat:@"Unknown op %@.", op], nil);
 }
 
@@ -644,20 +705,29 @@ static void liveCancel(void) {
 static CFMachPortRef gTap = NULL;
 static CFMachPortRef gReviewTap = NULL;   // active tap: swallows Tab/Escape during a review
 static uint32_t gSwallowedKeys = 0;       // main thread; bit 0 Tab, bit 1 Escape
+static CGRect gAllowRect, gDenyRect;      // main thread; the card's two buttons, in desktop points
+static CGRect gCardRect;                  // main thread; the whole card
+static BOOL gPressTaken = NO;             // main thread; a press on the card waits for its release
 
 static void noteUser(NSString *kind) {
   if (!atomic_load(&gArmed)) return;
   double now = liveNow();
-  // Moving the mouse stops what uses the pointer. Typing, keys and pauses go
-  // on: the two do not meet, and the caller decides about the next click.
-  BOOL meets = ![kind isEqualToString:@"mouse"] || atomic_load(&gPointerBusy) || gHeldButtons;
+  // Only what the user's input collides with stops here; the caller decides
+  // about the next command that would collide.
+  uint32_t busy = atomic_load(&gBusyWith);
+  BOOL own = NO, meets = YES;
+  if ([kind isEqualToString:@"mouse"]) meets = (busy & (kUsesPointer | kUsesClick)) || gHeldButtons;
+  else if ([kind isEqualToString:@"key"]) {
+    own = atomic_load(&gOwnFront) || atomic_load(&gCaptureKeys); // a message to the agent
+    meets = !own && ((busy & (kUsesKeyboard | kUsesClick)) || atomic_load(&gHeldKeyCount) > 0);
+  }
   if (meets) {
     atomic_fetch_add(&gGeneration, 1);
     dispatch_async(gInputQueue, ^{ liveReleaseAll(); });
   }
   if (now - gLastUserReport < 0.2) return;
   gLastUserReport = now;
-  liveEmit(@{ @"ev": @"user", @"kind": kind, @"t": @(now) });
+  liveEmit(@{ @"ev": @"user", @"kind": kind, @"t": @(now), @"own": @(own) });
 }
 
 static void userActivity(NSString *kind) {
@@ -684,17 +754,87 @@ static BOOL reviewClaimsKey(CGEventRef event, CGKeyCode code, double now) {
   return NO;
 }
 
+// Typing meant for your own field: the key is taken here and sent to the
+// caller, so the user can write to the agent while it works in another app.
+// Returns YES when the key was taken. Main thread.
+static NSMutableSet<NSNumber *> *gTakenKeys; // down, waiting for their key-up
+
+static BOOL captureTakesKey(CGEventRef event, CGEventType type, CGKeyCode code) {
+  if (!gTakenKeys) gTakenKeys = [NSMutableSet set];
+  if (type == kCGEventKeyUp) {
+    if (![gTakenKeys containsObject:@(code)]) return NO;
+    [gTakenKeys removeObject:@(code)];
+    return YES;
+  }
+  if (type != kCGEventKeyDown || !atomic_load(&gCaptureKeys)) return NO;
+  static NSDictionary<NSNumber *, NSString *> *names;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    names = @{ @36: @"return", @76: @"return", @51: @"delete", @117: @"forward_delete", @53: @"escape", @48: @"tab",
+               @123: @"left", @124: @"right", @125: @"down", @126: @"up", @115: @"home", @119: @"end" };
+  });
+  CGEventFlags flags = CGEventGetFlags(event);
+  BOOL command = (flags & kCGEventFlagMaskCommand) != 0, control = (flags & kCGEventFlagMaskControl) != 0;
+  UniChar chars[8];
+  UniCharCount length = 0;
+  CGEventKeyboardGetUnicodeString(event, 8, &length, chars);
+  NSString *text = length ? [NSString stringWithCharacters:chars length:length] : @"";
+  NSString *name = names[@(code)];
+  if (control) return NO;
+  if (command) {
+    // Editing the line only; every other shortcut (switching apps, the stop
+    // shortcut) keeps working.
+    NSString *letter = text.lowercaseString;
+    if ([letter isEqualToString:@"a"] || [letter isEqualToString:@"v"]) name = letter;
+    else if (![name isEqualToString:@"delete"] && ![name isEqualToString:@"left"] && ![name isEqualToString:@"right"]) return NO;
+    text = @"";
+  }
+  if (name && !command) text = @"";
+  if (!name && (!text.length || [text characterAtIndex:0] < 0x20 || ([text characterAtIndex:0] >= 0xF700 && [text characterAtIndex:0] <= 0xF8FF))) return NO;
+  [gTakenKeys addObject:@(code)];
+  NSString *mods = command ? @"cmd" : (flags & kCGEventFlagMaskAlternate) && name ? @"alt" : @"";
+  liveEmit(@{ @"ev": @"typed", @"text": text, @"key": name ?: (id)NSNull.null, @"mods": mods, @"t": @(liveNow()) });
+  return YES;
+}
+
+static BOOL reviewTapNeeded(void) {
+  return atomic_load(&gReviewState) != 0 || gSwallowedKeys || gPressTaken || atomic_load(&gCaptureKeys) || gTakenKeys.count;
+}
+
 // Keeps the review's Tab/Escape (and their key-ups and repeats) from
-// reaching the front app. Enabled only while a review is pending.
+// reaching the front app, and takes the user's typing while your own field
+// asks for it. Enabled only while one of the two is on.
 static CGEventRef reviewTapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *info) {
   (void)proxy; (void)info;
   if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
-    if (gReviewTap && (atomic_load(&gReviewState) != 0 || gSwallowedKeys)) CGEventTapEnable(gReviewTap, true);
+    if (gReviewTap && reviewTapNeeded()) CGEventTapEnable(gReviewTap, true);
     return event;
   }
   if (CGEventGetIntegerValueField(event, kCGEventSourceUserData) == kLiveSyntheticTag) return event;
+  if (type == kCGEventLeftMouseDown) {
+    CGPoint at = CGEventGetLocation(event);
+    BOOL allow = CGRectContainsPoint(gAllowRect, at), deny = CGRectContainsPoint(gDenyRect, at);
+    if (allow || deny) {
+      int expected = 1;
+      if (!atomic_compare_exchange_strong(&gReviewState, &expected, allow ? 2 : 3)) return event;
+    } else if (!CGRectContainsPoint(gCardRect, at)) return event;
+    // Beside the buttons a click decides nothing, and nothing under the card gets it.
+    gPressTaken = YES;
+    return NULL;
+  }
+  if (type == kCGEventLeftMouseUp) {
+    if (!gPressTaken) return event;
+    gPressTaken = NO;
+    if (!reviewTapNeeded() && gReviewTap) CGEventTapEnable(gReviewTap, false);
+    return NULL;
+  }
   CGKeyCode code = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
   uint32_t bit = code == 48 ? 1u : code == 53 ? 2u : 0u;
+  BOOL reviewing = bit && (atomic_load(&gReviewState) != 0 || (gSwallowedKeys & bit));
+  if (!reviewing && captureTakesKey(event, type, code)) {
+    if (!reviewTapNeeded() && gReviewTap) CGEventTapEnable(gReviewTap, false);
+    return NULL;
+  }
   if (!bit) return event;
   if (type == kCGEventKeyDown) {
     if (gSwallowedKeys & bit) return NULL;  // auto-repeat of a key the review took
@@ -703,18 +843,216 @@ static CGEventRef reviewTapCallback(CGEventTapProxy proxy, CGEventType type, CGE
   }
   if (type == kCGEventKeyUp && (gSwallowedKeys & bit)) {
     gSwallowedKeys &= ~bit;
-    if (!gSwallowedKeys && atomic_load(&gReviewState) == 0 && gReviewTap) CGEventTapEnable(gReviewTap, false);
+    if (!reviewTapNeeded() && gReviewTap) CGEventTapEnable(gReviewTap, false);
     return NULL;
   }
   return event;
 }
 
+static void hiddenKeysSync(void);
+
 static void reviewTapEnable(BOOL on) {
   dispatch_async(dispatch_get_main_queue(), ^{
+    hiddenKeysSync();
     if (!gReviewTap) return;
     if (on) CGEventTapEnable(gReviewTap, true);
-    else if (!gSwallowedKeys) CGEventTapEnable(gReviewTap, false);
+    else if (!reviewTapNeeded()) CGEventTapEnable(gReviewTap, false);
   });
+}
+
+// An input method (Japanese, Chinese…) composes inside the focused field, so
+// single keys taken here would not become its words.
+static void captureKeys(id requestId, BOOL on) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (on) {
+      TISInputSourceRef source = TISCopyCurrentKeyboardInputSource();
+      CFStringRef kind = source ? TISGetInputSourceProperty(source, kTISPropertyInputSourceType) : NULL;
+      BOOL plain = kind && CFEqual(kind, kTISTypeKeyboardLayout);
+      if (source) CFRelease(source);
+      if (!gReviewTap || !plain) {
+        liveReply(requestId, NO, gReviewTap ? @"input_method" : @"no_user_watch",
+                  gReviewTap ? @"This input method needs a focused field." : @"The keyboard cannot be watched.", nil);
+        return;
+      }
+      if (IsSecureEventInputEnabled()) {
+        liveReply(requestId, NO, @"secure_input", @"macOS hides key presses now; a focused field is needed.", nil);
+        return;
+      }
+    }
+    atomic_store(&gCaptureKeys, on);
+    if (on) CGEventTapEnable(gReviewTap, true);
+    else if (gReviewTap && !reviewTapNeeded()) CGEventTapEnable(gReviewTap, false);
+    liveReply(requestId, YES, nil, nil, nil);
+  });
+}
+
+// ---------------------------------------------------------------- keys macOS hides
+
+// While a password field anywhere has the keyboard (secure input), listeners
+// hear no key at all. A hot key still arrives, so for that long the keys that
+// stop or answer the agent are taken that way. `pressed` returns NO for a press
+// that was not meant for it; the front app then gets it as usual. Two helpers
+// can listen at once and both hear the key: while the leading one has keys
+// taken, only that one hands them on. Main thread.
+static BOOL (*gHiddenWanted)(CGKeyCode code);
+static BOOL (*gHiddenPressed)(CGKeyCode code, int64_t tag, pid_t source);
+static struct { CGKeyCode code; EventHotKeyRef ref; } gHiddenKeys[] = { { 53, NULL }, { 48, NULL } };
+static const OSType kHiddenKeySignature = 'GldK';
+static dispatch_source_t gHiddenTimer, gHiddenDrain;
+static BOOL gHiddenLeads = NO;
+static int gHiddenLock = -1; // held by the leading helper while it has keys taken
+
+// A lock on this file ends with the process that holds it.
+static int hiddenKeysLock(int how) {
+  NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"glide-hidden-keys.lock"];
+  int file = open(path.fileSystemRepresentation, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+  if (file >= 0 && flock(file, how | LOCK_NB) == 0) return file;
+  if (file >= 0) close(file);
+  return -1;
+}
+
+static void hiddenKeyPassOn(CGKeyCode code) {
+  pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+  if (front <= 0) return;
+  for (int down = 1; down >= 0; down -= 1) {
+    CGEventRef event = CGEventCreateKeyboardEvent(NULL, code, down);
+    if (!event) return;
+    CGEventSetFlags(event, kCGEventFlagMaskNonCoalesced);
+    CGEventSetIntegerValueField(event, kCGEventSourceUserData, kLiveSyntheticTag);
+    CGEventPostToPid(front, event);
+    CFRelease(event);
+  }
+}
+
+static OSStatus hiddenKeyEvent(EventHandlerCallRef next, EventRef event, void *info) {
+  (void)next; (void)info;
+  EventHotKeyID key = { 0, 0 };
+  GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL, sizeof(key), NULL, &key);
+  if (key.signature != kHiddenKeySignature) return eventNotHandledErr;
+  CGEventRef press = CopyEventCGEvent(event);
+  int64_t tag = press ? CGEventGetIntegerValueField(press, kCGEventSourceUserData) : 0;
+  pid_t source = press ? (pid_t)CGEventGetIntegerValueField(press, kCGEventSourceUnixProcessID) : 0;
+  if (press) CFRelease(press);
+  if (gHiddenPressed((CGKeyCode)key.id, tag, source)) return noErr;
+  if (!gHiddenLeads) {
+    int file = hiddenKeysLock(LOCK_SH);
+    if (file < 0) return noErr; // the leading helper hands it on
+    close(file);
+  }
+  hiddenKeyPassOn((CGKeyCode)key.id);
+  return noErr;
+}
+
+static dispatch_source_t hiddenTimer(uint64_t ms, dispatch_block_t work) {
+  dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+  dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, ms * NSEC_PER_MSEC), ms * NSEC_PER_MSEC, ms * NSEC_PER_MSEC / 4);
+  dispatch_source_set_event_handler(timer, work);
+  dispatch_resume(timer);
+  return timer;
+}
+
+static void hiddenKeysSync(void) {
+  if (!gHiddenWanted) return;
+  BOOL any = NO;
+  for (size_t index = 0; index < sizeof(gHiddenKeys) / sizeof(gHiddenKeys[0]); index += 1) {
+    CGKeyCode code = gHiddenKeys[index].code;
+    BOOL want = gHiddenWanted(code) && IsSecureEventInputEnabled();
+    if (want && !gHiddenKeys[index].ref) {
+      EventHotKeyID key = { kHiddenKeySignature, code };
+      if (RegisterEventHotKey(code, 0, key, GetEventDispatcherTarget(), 0, &gHiddenKeys[index].ref) != noErr) gHiddenKeys[index].ref = NULL;
+    } else if (!want && gHiddenKeys[index].ref) {
+      UnregisterEventHotKey(gHiddenKeys[index].ref);
+      gHiddenKeys[index].ref = NULL;
+    }
+    any = any || gHiddenKeys[index].ref;
+  }
+  if (gHiddenLeads && any && gHiddenLock < 0) gHiddenLock = hiddenKeysLock(LOCK_EX);
+  else if (!any && gHiddenLock >= 0) { close(gHiddenLock); gHiddenLock = -1; }
+  if (any && !gHiddenDrain) {
+    // A plain run loop does not deliver hot keys by itself.
+    gHiddenDrain = hiddenTimer(12, ^{
+      EventTypeSpec kind = { kEventClassKeyboard, kEventHotKeyPressed };
+      EventRef event = NULL;
+      while (ReceiveNextEvent(1, &kind, kEventDurationNoWait, true, &event) == noErr) {
+        SendEventToEventTarget(event, GetEventDispatcherTarget());
+        ReleaseEvent(event);
+      }
+    });
+  } else if (!any && gHiddenDrain) {
+    dispatch_source_cancel(gHiddenDrain);
+    gHiddenDrain = nil;
+  }
+}
+
+static void hiddenKeysWatch(BOOL (*wanted)(CGKeyCode code), BOOL (*pressed)(CGKeyCode code, int64_t tag, pid_t source), BOOL leads) {
+  gHiddenLeads = leads;
+  gHiddenWanted = wanted;
+  gHiddenPressed = pressed;
+  EventTypeSpec kind = { kEventClassKeyboard, kEventHotKeyPressed };
+  InstallEventHandler(GetEventDispatcherTarget(), hiddenKeyEvent, 1, &kind, NULL, NULL);
+  if (!gHiddenTimer) gHiddenTimer = hiddenTimer(150, ^{ hiddenKeysSync(); });
+}
+
+// ---------------------------------------------------------------- the front app
+
+static void noteFrontApp(NSRunningApplication *app) {
+  if (!app) return;
+  pid_t pid = app.processIdentifier;
+  BOOL own = [gOwnPids containsObject:@(pid)];
+  atomic_store(&gOwnFront, own ? 1 : 0);
+  if (!own) atomic_store(&gLastFrontPid, pid);
+}
+
+static void startFrontWatch(void) {
+  noteFrontApp(NSWorkspace.sharedWorkspace.frontmostApplication);
+  [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceDidActivateApplicationNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+    noteFrontApp(note.userInfo[NSWorkspaceApplicationKey]);
+  }];
+}
+
+// Any thread but the main one. YES once that app is in front.
+static BOOL activateLastFront(double waitSeconds) {
+  pid_t pid = atomic_load(&gLastFrontPid);
+  if (pid <= 0) return NO;
+  AXUIElementRef app = AXUIElementCreateApplication(pid);
+  AXUIElementSetMessagingTimeout(app, 0.4f);
+  AXError error = AXUIElementSetAttributeValue(app, kAXFrontmostAttribute, kCFBooleanTrue);
+  CFRelease(app);
+  if (error != kAXErrorSuccess) [[NSRunningApplication runningApplicationWithProcessIdentifier:pid] activateWithOptions:0];
+  double until = liveNow() + waitSeconds;
+  while (atomic_load(&gOwnFront) && liveNow() < until) usleep(5000);
+  return atomic_load(&gOwnFront) == 0;
+}
+
+// Twice within a second stops the agent; once is the user at the keyboard.
+static void userEscape(double now) {
+  if (now - gLastEscape < 1.0) {
+    gLastEscape = 0;
+    inkCursorHideForUser();
+    atomic_fetch_add(&gGeneration, 1);
+    dispatch_async(gInputQueue, ^{ liveReleaseAll(); });
+    liveEmit(@{ @"ev": @"escape2", @"t": @(now) });
+    return;
+  }
+  gLastEscape = now;
+  userActivity(@"key");
+}
+
+static BOOL liveHiddenKeyWanted(CGKeyCode code) {
+  return atomic_load(&gReviewState) != 0 || (code == 53 && atomic_load(&gArmed));
+}
+
+static BOOL liveHiddenKeyPressed(CGKeyCode code, int64_t tag, pid_t source) {
+  (void)source;
+  if (tag == kLiveSyntheticTag) return NO; // the agent's own key, for the app
+  double now = liveNow();
+  int expected = 1;
+  if (atomic_compare_exchange_strong(&gReviewState, &expected, code == 48 ? 2 : 3)) {
+    if (code == 53) gLastEscape = now;
+    return YES;
+  }
+  if (code == 53) userEscape(now);
+  return NO;
 }
 
 static CGEventRef userTapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *info) {
@@ -729,21 +1067,13 @@ static CGEventRef userTapCallback(CGEventTapProxy proxy, CGEventType type, CGEve
     case kCGEventKeyDown: {
       CGKeyCode code = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
       if (reviewClaimsKey(event, code, now)) return event;
-      if (code == 53) {
-        if (now - gLastEscape < 1.0) {
-          gLastEscape = 0;
-          inkCursorHideForUser();
-          atomic_fetch_add(&gGeneration, 1);
-          dispatch_async(gInputQueue, ^{ liveReleaseAll(); });
-          liveEmit(@{ @"ev": @"escape2", @"t": @(now) });
-          return event;
-        }
-        gLastEscape = now;
-      }
-      userActivity(@"key");
+      if (code == 53) userEscape(now);
+      else userActivity(@"key");
       break;
     }
     case kCGEventFlagsChanged:
+      // Shift for a capital letter of a message to the agent.
+      if (atomic_load(&gCaptureKeys)) break;
       userActivity(@"key");
       break;
     case kCGEventLeftMouseDown: case kCGEventRightMouseDown: case kCGEventOtherMouseDown:
@@ -783,13 +1113,155 @@ static void startUserWatch(void) {
   CGEventTapEnable(gTap, true);
   // Created after the listener, so it sits ahead of it; idle until a review.
   gReviewTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
-    CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp), reviewTapCallback, NULL);
+    CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) | CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventLeftMouseUp),
+    reviewTapCallback, NULL);
   if (gReviewTap) {
     CFRunLoopSourceRef reviewSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, gReviewTap, 0);
     CFRunLoopAddSource(CFRunLoopGetMain(), reviewSource, kCFRunLoopCommonModes);
     CFRelease(reviewSource);
     CGEventTapEnable(gReviewTap, false);
   }
+}
+
+// ---------------------------------------------------------------- system shortcuts
+
+// Names for macOS's own keyboard shortcuts, with their ids in the user's
+// shortcut settings and the factory keys.
+typedef struct { const char *name; int identifier; CGKeyCode code; CGEventFlags flags; } GlideSystemKey;
+#define REN_CMD kCGEventFlagMaskCommand
+#define REN_CTRL kCGEventFlagMaskControl
+#define REN_ALT kCGEventFlagMaskAlternate
+#define REN_SHIFT kCGEventFlagMaskShift
+#define REN_FN kCGEventFlagMaskSecondaryFn
+static const GlideSystemKey kSystemKeys[] = {
+  { "menu_bar", 7, 120, REN_CTRL | REN_FN }, { "dock", 8, 99, REN_CTRL | REN_FN }, { "toolbar", 10, 96, REN_CTRL | REN_FN },
+  { "floating_window", 11, 97, REN_CTRL | REN_FN }, { "active_window", 9, 118, REN_CTRL | REN_FN }, { "status_menus", 57, 100, REN_CTRL | REN_FN },
+  { "keyboard_navigation", 13, 98, REN_CTRL | REN_FN }, { "next_window", 27, 50, REN_CMD },
+  { "zoom", 15, 28, REN_CMD | REN_ALT }, { "zoom_in", 17, 24, REN_CMD | REN_ALT }, { "zoom_out", 19, 27, REN_CMD | REN_ALT },
+  { "invert_colors", 21, 28, REN_CMD | REN_ALT | REN_CTRL }, { "more_contrast", 25, 47, REN_CMD | REN_ALT | REN_CTRL }, { "less_contrast", 26, 43, REN_CMD | REN_ALT | REN_CTRL },
+  { "screenshot", 28, 20, REN_CMD | REN_SHIFT }, { "screenshot_clipboard", 29, 20, REN_CMD | REN_SHIFT | REN_CTRL },
+  { "screenshot_area", 30, 21, REN_CMD | REN_SHIFT }, { "screenshot_area_clipboard", 31, 21, REN_CMD | REN_SHIFT | REN_CTRL }, { "screenshot_options", 184, 23, REN_CMD | REN_SHIFT },
+  { "mission_control", 32, 126, REN_CTRL | REN_FN }, { "app_windows", 33, 125, REN_CTRL | REN_FN }, { "show_desktop", 36, 103, REN_FN },
+  { "space_left", 79, 123, REN_CTRL | REN_FN }, { "space_right", 81, 124, REN_CTRL | REN_FN }, { "dock_hiding", 52, 2, REN_CMD | REN_ALT },
+  { "character_viewer", 50, 49, REN_CMD | REN_CTRL }, { "voiceover", 59, 96, REN_CMD | REN_FN },
+  { "previous_input_source", 60, 49, REN_CTRL }, { "next_input_source", 61, 49, REN_CTRL | REN_ALT },
+  { "spotlight", 64, 49, REN_CMD }, { "finder_search", 65, 49, REN_CMD | REN_ALT }, { "look_up", 70, 2, REN_CMD | REN_CTRL }, { "help", 98, 44, REN_CMD | REN_SHIFT },
+};
+
+static void liveSymbolic(NSDictionary *request) {
+  id requestId = request[@"id"];
+  NSString *name = [request[@"name"] isKindOfClass:[NSString class]] ? [request[@"name"] lowercaseString] : @"";
+  size_t count = sizeof(kSystemKeys) / sizeof(kSystemKeys[0]);
+  for (size_t index = 0; index < count; index += 1) {
+    GlideSystemKey entry = kSystemKeys[index];
+    if (![name isEqualToString:@(entry.name)]) continue;
+    CGKeyCode code = entry.code;
+    CGEventFlags flags = entry.flags;
+    NSDictionary *all = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("AppleSymbolicHotKeys"), CFSTR("com.apple.symbolichotkeys")));
+    NSDictionary *own = [all isKindOfClass:[NSDictionary class]] ? all[[@(entry.identifier) stringValue]] : nil;
+    if ([own isKindOfClass:[NSDictionary class]]) {
+      if (own[@"enabled"] && ![own[@"enabled"] boolValue]) {
+        liveReply(requestId, NO, @"shortcut_off", [NSString stringWithFormat:@"The user has turned the %@ shortcut off in System Settings. Use another way.", name], nil);
+        return;
+      }
+      NSArray *parameters = [own[@"value"] isKindOfClass:[NSDictionary class]] ? own[@"value"][@"parameters"] : nil;
+      if ([parameters isKindOfClass:[NSArray class]] && parameters.count >= 3 && [parameters[1] integerValue] != 65535) {
+        code = (CGKeyCode)[parameters[1] unsignedShortValue];
+        flags = (CGEventFlags)([parameters[2] unsignedLongLongValue] & (REN_CMD | REN_CTRL | REN_ALT | REN_SHIFT | REN_FN));
+      }
+    }
+    if (gHeldFlags || gHeldKeys.count || gHeldButtons) { liveReply(requestId, NO, @"held", @"Write release before a system shortcut.", nil); return; }
+    CGEventFlags now = 0;
+    for (size_t mod = 0; mod < sizeof(kLiveModifiers) / sizeof(kLiveModifiers[0]); mod += 1) {
+      if (flags & kLiveModifiers[mod].flag) { now |= kLiveModifiers[mod].flag; postKeyEvent(kLiveModifiers[mod].code, YES, now); }
+    }
+    postKeyEvent(code, YES, flags);
+    usleep(12000);
+    postKeyEvent(code, NO, flags);
+    for (size_t mod = sizeof(kLiveModifiers) / sizeof(kLiveModifiers[0]); mod-- > 0;) {
+      if (flags & kLiveModifiers[mod].flag) { now &= ~kLiveModifiers[mod].flag; postKeyEvent(kLiveModifiers[mod].code, NO, now); }
+    }
+    liveReply(requestId, YES, nil, nil, nil);
+    return;
+  }
+  NSMutableArray *known = [NSMutableArray array];
+  for (size_t index = 0; index < count; index += 1) [known addObject:@(kSystemKeys[index].name)];
+  liveReply(requestId, NO, @"unknown_shortcut", [NSString stringWithFormat:@"Unknown system shortcut \"%@\". Known: %@.", name, [known componentsJoinedByString:@", "]], nil);
+}
+
+// ---------------------------------------------------------------- paste
+
+// Hands the text over only when an app asks for it, so a paste is known to
+// have been read instead of hoped to have been.
+@interface GlidePasteSource : NSObject <NSPasteboardItemDataProvider>
+@property(nonatomic, copy) NSString *text;
+@property(nonatomic, copy) NSString *html;
+@property(atomic) double readAt;
+@end
+@implementation GlidePasteSource
+- (void)pasteboard:(NSPasteboard *)pasteboard item:(NSPasteboardItem *)item provideDataForType:(NSPasteboardType)type {
+  (void)pasteboard;
+  self.readAt = liveNow();
+  if ([type isEqualToString:NSPasteboardTypeHTML]) [item setString:self.html ?: @"" forType:type];
+  else [item setString:self.text ?: @"" forType:type];
+}
+@end
+
+static void livePaste(NSDictionary *request, unsigned long long generation) {
+  id requestId = request[@"id"];
+  NSString *text = [request[@"text"] isKindOfClass:[NSString class]] ? request[@"text"] : @"";
+  NSString *html = [request[@"html"] isKindOfClass:[NSString class]] ? request[@"html"] : nil;
+  if (!text.length && !html.length) { liveReply(requestId, NO, @"usage", @"paste needs text.", nil); return; }
+  if (gHeldFlags) { liveReply(requestId, NO, @"held", @"Release held modifiers before paste.", nil); return; }
+  GlidePasteSource *source = [[GlidePasteSource alloc] init];
+  source.text = text;
+  source.html = html;
+  NSMutableArray<NSPasteboardItem *> *saved = [NSMutableArray array];
+  __block NSInteger mine = 0;
+  dispatch_sync(dispatch_get_main_queue(), ^{
+    NSPasteboard *board = NSPasteboard.generalPasteboard;
+    NSUInteger bytes = 0;
+    for (NSPasteboardItem *item in board.pasteboardItems) {
+      NSPasteboardItem *copy = [[NSPasteboardItem alloc] init];
+      for (NSPasteboardType type in item.types) {
+        NSData *data = [item dataForType:type];
+        if (!data || bytes + data.length > 64 * 1024 * 1024) continue;
+        bytes += data.length;
+        [copy setData:data forType:type];
+      }
+      if (copy.types.count) [saved addObject:copy];
+    }
+    NSPasteboardItem *item = [[NSPasteboardItem alloc] init];
+    NSMutableArray *types = [NSMutableArray arrayWithObject:NSPasteboardTypeString];
+    if (html.length) [types insertObject:NSPasteboardTypeHTML atIndex:0];
+    [item setDataProvider:source forTypes:types];
+    // Clipboard managers leave these alone.
+    [item setString:@"" forType:@"org.nspasteboard.TransientType"];
+    [item setString:@"" forType:@"org.nspasteboard.AutoGeneratedType"];
+    [board clearContents];
+    [board writeObjects:@[ item ]];
+    mine = board.changeCount;
+  });
+  usleep(15000);
+  source.readAt = 0;
+  NSString *error = nil;
+  liveTapKey(@"v", @"cmd", &error);
+  double until = liveNow() + fmax(0.5, fmin(8, numberField(request, @"waitMs", 2500) / 1000.0));
+  while (source.readAt <= 0 && liveNow() < until && atomic_load(&gGeneration) == generation) usleep(4000);
+  BOOL read = source.readAt > 0;
+  // An app may ask for a second flavour right after the first.
+  while (read && liveNow() - source.readAt < 0.15) usleep(10000);
+  __block BOOL conflict = NO;
+  dispatch_sync(dispatch_get_main_queue(), ^{
+    NSPasteboard *board = NSPasteboard.generalPasteboard;
+    conflict = board.changeCount != mine;
+    if (conflict) return; // the user copied something meanwhile: that stays
+    [board clearContents];
+    if (saved.count) [board writeObjects:saved];
+  });
+  if (read) liveReply(requestId, YES, nil, nil, @{ @"characters": @(text.length) });
+  else if (atomic_load(&gGeneration) != generation) liveReply(requestId, NO, @"cancelled", @"Interrupted before the app read the paste.", nil);
+  else liveReply(requestId, NO, @"paste_unread", conflict ? @"Something else changed the clipboard, so the paste may have gone wrong. Check the field." : @"No app read the paste: no text field has the keyboard, or this app does not paste with cmd+v. Click the field first, or use text.", nil);
 }
 
 // ---------------------------------------------------------------- capture
@@ -910,6 +1382,7 @@ static NSDictionary *displayJSON(CGDirectDisplayID displayID, CGRect bounds, dou
 }
 
 @class GlideLiveCapture;
+static double inkBackingScale(CGDirectDisplayID displayID, CGRect bounds);
 
 @interface GlideDisplaySlot : NSObject <SCStreamOutput, SCStreamDelegate>
 @property(nonatomic, weak) GlideLiveCapture *owner;
@@ -951,6 +1424,10 @@ static NSDictionary *displayJSON(CGDirectDisplayID displayID, CGRect bounds, dou
 - (void)focus:(CGDirectDisplayID)displayID reply:(id)requestId;
 - (void)refreshDisplays;
 - (void)stopAllWithin:(double)seconds;
+- (void)zoom:(CGRect)area maxEdge:(double)maxEdge reply:(id)requestId;
+- (void)record:(NSDictionary *)request;
+- (void)stopRecording:(id)requestId;
+- (void)listen:(BOOL)on;
 @end
 
 @implementation GlideDisplaySlot {
@@ -1009,7 +1486,59 @@ static NSDictionary *displayJSON(CGDirectDisplayID displayID, CGRect bounds, dou
 }
 @end
 
+// One movie file. The stream writes it by itself; stopping waits until the
+// file is complete.
+@interface GlideMovie : NSObject <SCStreamDelegate, SCRecordingOutputDelegate>
+@property(nonatomic, strong) SCStream *stream;
+@property(nonatomic, strong) id output;
+@property(nonatomic, copy) NSString *path;
+@property(atomic, copy) NSString *failure;
+- (BOOL)finishWithin:(double)seconds;
+@end
+@implementation GlideMovie { dispatch_semaphore_t _done; }
+- (instancetype)init { if ((self = [super init])) _done = dispatch_semaphore_create(0); return self; }
+- (void)recordingOutputDidFinishRecording:(SCRecordingOutput *)output API_AVAILABLE(macos(15.0)) { (void)output; dispatch_semaphore_signal(_done); }
+- (void)recordingOutput:(SCRecordingOutput *)output didFailWithError:(NSError *)error API_AVAILABLE(macos(15.0)) {
+  (void)output;
+  self.failure = error.localizedDescription;
+  liveEmit(@{ @"ev": @"error", @"code": @"record_failed", @"error": error.localizedDescription ?: @"The recording stopped." });
+  dispatch_semaphore_signal(_done);
+}
+- (BOOL)finishWithin:(double)seconds {
+  [self.stream stopCaptureWithCompletionHandler:^(NSError *error) { (void)error; }];
+  BOOL finished = dispatch_semaphore_wait(_done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC))) == 0;
+  return finished && !self.failure;
+}
+@end
+
+// The Mac's sound as 16 kHz mono samples, in chunks of about 100 ms.
+@interface GlideEars : NSObject <SCStreamOutput>
+@property(nonatomic, strong) SCStream *stream;
+@end
+@implementation GlideEars { NSMutableData *_samples; }
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)buffer ofType:(SCStreamOutputType)type {
+  (void)stream;
+  if (type != SCStreamOutputTypeAudio || !CMSampleBufferIsValid(buffer)) return;
+  AudioBufferList list;
+  CMBlockBufferRef block = NULL;
+  if (CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(buffer, NULL, &list, sizeof(list), NULL, NULL, 0, &block) != noErr) return;
+  if (!_samples) _samples = [NSMutableData data];
+  const float *from = list.mBuffers[0].mData;
+  size_t count = list.mBuffers[0].mDataByteSize / sizeof(float);
+  for (size_t index = 0; from && index < count; index += 1) {
+    int16_t value = (int16_t)lrintf(fmaxf(-1, fminf(1, from[index])) * 32767);
+    [_samples appendBytes:&value length:sizeof(value)];
+  }
+  if (block) CFRelease(block);
+  if (_samples.length < 3200) return;
+  liveEmit(@{ @"ev": @"audio", @"pcm": [_samples base64EncodedStringWithOptions:0], @"t": @(liveNow()) });
+  _samples.length = 0;
+}
+@end
+
 @implementation GlideLiveCapture {
+  GlideMovie *_movie;
+  GlideEars *_ears;
   NSMutableDictionary<NSNumber *, GlideDisplaySlot *> *_slots;
   NSArray<SCRunningApplication *> *_excluded;
   BOOL _selfExcluded;
@@ -1405,7 +1934,7 @@ static NSDictionary *displayJSON(CGDirectDisplayID displayID, CGRect bounds, dou
   CGDirectDisplayID mainID = main.displayID;
   size_t width = _pictureW, height = _pictureH;
   double quality = self.quality;
-  NSString *path = [self.directory stringByAppendingPathComponent:[NSString stringWithFormat:@"frame-%llu.jpg", seq % 4]];
+  NSString *path = [self.directory stringByAppendingPathComponent:[NSString stringWithFormat:@"frame-%llu.jpg", seq % 12]];
   _encoding = YES;
   dispatch_async(_encodeQueue, ^{
     NSString *temp = [path stringByAppendingString:@".tmp"];
@@ -1513,9 +2042,150 @@ static NSDictionary *displayJSON(CGDirectDisplayID displayID, CGRect bounds, dou
   [self compositeIfNeeded:liveNow()];
 }
 
+// A sharp picture of one area, at the display's own pixels: the stream's
+// picture is too small for fine print. Desktop points.
+- (void)zoom:(CGRect)area maxEdge:(double)maxEdge reply:(id)requestId {
+  if (@available(macOS 14.0, *)) {} else { liveReply(requestId, NO, @"unsupported", @"A close look needs macOS 14 or later.", nil); return; }
+  dispatch_async(_framesQueue, ^{
+    GlideDisplaySlot *hit = nil;
+    CGRect part = CGRectNull;
+    for (GlideDisplaySlot *slot in self->_slots.allValues) {
+      if (slot.mirrorOf || !slot.display) continue;
+      CGRect common = CGRectIntersection(slot.bounds, area);
+      if (!CGRectIsNull(common) && common.size.width * common.size.height > (CGRectIsNull(part) ? 0 : part.size.width * part.size.height)) { hit = slot; part = common; }
+    }
+    if (!hit || part.size.width < 4 || part.size.height < 4) { liveReply(requestId, NO, @"off_display", @"That area is outside every display.", nil); return; }
+    if (@available(macOS 14.0, *)) {
+      SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:hit.display excludingApplications:self->_excluded ?: @[] exceptingWindows:@[]];
+      double scale = inkBackingScale(hit.displayID, hit.bounds);
+      double factor = fmin(scale, maxEdge / fmax(part.size.width, part.size.height));
+      // A tiny area is enlarged, so a small word fills enough of the picture.
+      if (fmax(part.size.width, part.size.height) * factor < 480) factor = 480 / fmax(part.size.width, part.size.height);
+      SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
+      config.sourceRect = CGRectMake(part.origin.x - hit.bounds.origin.x, part.origin.y - hit.bounds.origin.y, part.size.width, part.size.height);
+      config.width = (size_t)llround(part.size.width * factor);
+      config.height = (size_t)llround(part.size.height * factor);
+      config.showsCursor = NO;
+      config.scalesToFit = YES;
+      config.colorSpaceName = kCGColorSpaceSRGB;
+      static unsigned long long serial = 0;
+      NSString *path = [self.directory stringByAppendingPathComponent:[NSString stringWithFormat:@"zoom-%llu.jpg", ++serial % 4]];
+      [SCScreenshotManager captureImageWithFilter:filter configuration:config completionHandler:^(CGImageRef image, NSError *error) {
+        BOOL written = NO;
+        if (image) {
+          CGImageDestinationRef destination = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], CFSTR("public.jpeg"), 1, NULL);
+          if (destination) {
+            CGImageDestinationAddImage(destination, image, (__bridge CFDictionaryRef)@{ (__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @0.8 });
+            written = CGImageDestinationFinalize(destination);
+            CFRelease(destination);
+          }
+        }
+        if (written) liveReply(requestId, YES, nil, nil, @{ @"path": path, @"w": @(CGImageGetWidth(image)), @"h": @(CGImageGetHeight(image)), @"area": rectJSON(part) });
+        else liveReply(requestId, NO, @"capture_failed", error.localizedDescription ?: @"Could not take the close look.", nil);
+      }];
+    }
+  });
+}
+
+// ---- movie of the main display
+
+- (void)record:(NSDictionary *)request {
+  id requestId = request[@"id"];
+  NSString *path = [request[@"path"] isKindOfClass:[NSString class]] ? request[@"path"] : nil;
+  if (@available(macOS 15.0, *)) {} else { liveReply(requestId, NO, @"unsupported", @"Recording needs macOS 15 or later.", nil); return; }
+  if (!path.length) { liveReply(requestId, NO, @"usage", @"record needs a path.", nil); return; }
+  dispatch_async(_framesQueue, ^{
+    if (self->_movie) { liveReply(requestId, NO, @"already_recording", @"A recording is running.", nil); return; }
+    GlideDisplaySlot *main = nil;
+    [self regionsMain:&main pointer:NULL];
+    if (main.mirrorOf) main = main.mirrorOf;
+    if (!main.display) { liveReply(requestId, NO, @"no_display", @"No display to record.", nil); return; }
+    if (@available(macOS 15.0, *)) {
+      GlideMovie *movie = [[GlideMovie alloc] init];
+      NSError *error = nil;
+      SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:main.display excludingApplications:self->_excluded ?: @[] exceptingWindows:@[]];
+      double factor = fmin(inkBackingScale(main.displayID, main.bounds), 1920 / fmax(main.bounds.size.width, main.bounds.size.height));
+      SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
+      config.width = (size_t)llround(main.bounds.size.width * factor) & ~(size_t)1;
+      config.height = (size_t)llround(main.bounds.size.height * factor) & ~(size_t)1;
+      config.minimumFrameInterval = CMTimeMake(1, 30);
+      config.showsCursor = YES;
+      config.capturesAudio = [request[@"audio"] isKindOfClass:[NSNumber class]] && [request[@"audio"] boolValue];
+      config.captureMicrophone = [request[@"mic"] isKindOfClass:[NSNumber class]] && [request[@"mic"] boolValue];
+      SCRecordingOutputConfiguration *output = [[SCRecordingOutputConfiguration alloc] init];
+      output.outputURL = [NSURL fileURLWithPath:path];
+      output.videoCodecType = AVVideoCodecTypeH264;
+      output.outputFileType = AVFileTypeMPEG4;
+      movie.output = [[SCRecordingOutput alloc] initWithConfiguration:output delegate:movie];
+      movie.stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:movie];
+      movie.path = path;
+      if (![movie.stream addRecordingOutput:movie.output error:&error]) { liveReply(requestId, NO, @"record_failed", error.localizedDescription ?: @"Could not start the recording.", nil); return; }
+      self->_movie = movie;
+      [movie.stream startCaptureWithCompletionHandler:^(NSError *startError) {
+        if (startError) {
+          dispatch_async(self->_framesQueue, ^{ if (self->_movie == movie) self->_movie = nil; });
+          liveReply(requestId, NO, @"record_failed", startError.localizedDescription, nil);
+        } else liveReply(requestId, YES, nil, nil, @{ @"path": path });
+      }];
+    }
+  });
+}
+
+- (void)stopRecording:(id)requestId {
+  dispatch_async(_framesQueue, ^{
+    GlideMovie *movie = self->_movie;
+    self->_movie = nil;
+    if (!movie) { liveReply(requestId, NO, @"not_recording", @"No recording is running.", nil); return; }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+      BOOL ok = [movie finishWithin:5];
+      liveReply(requestId, ok, ok ? nil : @"record_failed", ok ? nil : (movie.failure ?: @"The movie did not finish in time."), @{ @"path": movie.path });
+    });
+  });
+}
+
+// ---- what the Mac plays, for words the agent should know about
+
+- (void)listen:(BOOL)on {
+  dispatch_async(_framesQueue, ^{
+    if (!on) {
+      SCStream *stream = self->_ears.stream;
+      self->_ears = nil;
+      if (stream) [stream stopCaptureWithCompletionHandler:^(NSError *error) { (void)error; }];
+      return;
+    }
+    GlideDisplaySlot *any = nil;
+    for (GlideDisplaySlot *slot in self->_slots.allValues) if (slot.display) any = slot;
+    if (self->_ears || !any) return;
+    GlideEars *ears = [[GlideEars alloc] init];
+    SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
+    config.width = 2;
+    config.height = 2;
+    config.minimumFrameInterval = CMTimeMake(2, 1);
+    config.capturesAudio = YES;
+    config.sampleRate = 16000;
+    config.channelCount = 1;
+    config.excludesCurrentProcessAudio = YES;
+    SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:any.display excludingApplications:self->_excluded ?: @[] exceptingWindows:@[]];
+    ears.stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:nil];
+    NSError *error = nil;
+    if (![ears.stream addStreamOutput:ears type:SCStreamOutputTypeAudio sampleHandlerQueue:dispatch_queue_create("glide.live.ears", DISPATCH_QUEUE_SERIAL) error:&error]) {
+      liveEmit(@{ @"ev": @"error", @"code": @"listen_failed", @"error": error.localizedDescription ?: @"Could not listen to the Mac's sound." });
+      return;
+    }
+    self->_ears = ears;
+    [ears.stream startCaptureWithCompletionHandler:^(NSError *startError) {
+      if (startError) liveEmit(@{ @"ev": @"error", @"code": @"listen_failed", @"error": startError.localizedDescription });
+    }];
+  });
+}
+
 - (void)stopAllWithin:(double)seconds {
   __block NSMutableArray<SCStream *> *streams = [NSMutableArray array];
+  __block GlideMovie *movie = nil;
+  dispatch_sync(_framesQueue, ^{ movie = self->_movie; self->_movie = nil; });
+  [movie finishWithin:4];
   dispatch_sync(_framesQueue, ^{
+    if (self->_ears.stream) [streams addObject:self->_ears.stream];
     if (self->_timer) { dispatch_source_cancel(self->_timer); self->_timer = nil; }
     for (GlideDisplaySlot *slot in self->_slots.allValues) if (slot.stream) [streams addObject:slot.stream];
   });
@@ -1761,6 +2431,52 @@ static CATextLayer *inkTextLayer(NSString *text, NSFont *font, InkRGBA color, CG
   return layer;
 }
 
+// "Save [[sf:checkmark.circle]]": system symbols inside a label. nil when
+// the text has none.
+static NSAttributedString *inkSymbolText(NSString *text, NSFont *font, InkRGBA color) {
+  if (![text containsString:@"[[sf:"]) return nil;
+  NSRegularExpression *pattern = [NSRegularExpression regularExpressionWithPattern:@"\\[\\[sf:([a-zA-Z0-9.\\-]{1,60})\\]\\]" options:0 error:nil];
+  NSColor *tint = [NSColor colorWithSRGBRed:color.r green:color.g blue:color.b alpha:color.a];
+  NSDictionary *plain = @{ NSFontAttributeName: font, NSForegroundColorAttributeName: tint };
+  NSMutableAttributedString *out = [[NSMutableAttributedString alloc] init];
+  NSUInteger at = 0;
+  for (NSTextCheckingResult *match in [pattern matchesInString:text options:0 range:NSMakeRange(0, text.length)]) {
+    [out appendAttributedString:[[NSAttributedString alloc] initWithString:[text substringWithRange:NSMakeRange(at, match.range.location - at)] attributes:plain]];
+    at = NSMaxRange(match.range);
+    NSImage *symbol = [NSImage imageWithSystemSymbolName:[text substringWithRange:[match rangeAtIndex:1]] accessibilityDescription:nil];
+    NSImageSymbolConfiguration *style = [[NSImageSymbolConfiguration configurationWithPointSize:font.pointSize weight:NSFontWeightSemibold]
+      configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithHierarchicalColor:tint]];
+    symbol = [symbol imageWithSymbolConfiguration:style];
+    if (!symbol) continue; // an unknown name leaves nothing behind
+    NSTextAttachment *attachment = [[NSTextAttachment alloc] init];
+    attachment.image = symbol;
+    attachment.bounds = NSMakeRect(0, round(font.descender * 0.6), symbol.size.width, symbol.size.height);
+    [out appendAttributedString:[NSAttributedString attributedStringWithAttachment:attachment]];
+  }
+  [out appendAttributedString:[[NSAttributedString alloc] initWithString:[text substringFromIndex:at] attributes:plain]];
+  return out;
+}
+
+static CALayer *inkRichLayer(NSAttributedString *text, CGRect frame, double scale) {
+  CALayer *layer = [CALayer layer];
+  layer.frame = frame;
+  layer.contentsScale = scale;
+  size_t width = (size_t)ceil(frame.size.width * scale), height = (size_t)ceil(frame.size.height * scale);
+  CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef context = CGBitmapContextCreate(NULL, width, height, 8, 0, space, (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+  CGColorSpaceRelease(space);
+  if (!context) return layer;
+  CGContextScaleCTM(context, scale, scale);
+  [NSGraphicsContext saveGraphicsState];
+  NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:context flipped:NO];
+  [text drawWithRect:NSMakeRect(0, 0, frame.size.width, frame.size.height) options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading context:nil];
+  [NSGraphicsContext restoreGraphicsState];
+  CGImageRef image = CGBitmapContextCreateImage(context);
+  CGContextRelease(context);
+  layer.contents = (__bridge_transfer id)image;
+  return layer;
+}
+
 static void inkAnimateIn(CALayer *layer, BOOL stroke) {
   CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
   fade.fromValue = @0;
@@ -1803,9 +2519,19 @@ static NSArray<NSArray *> *inkBuild(NSDictionary *spec, BOOL animate, NSString *
     double size = 15;
     inkNumber(spec, @"size", &size);
     size = fmax(9, fmin(48, size));
-    NSFont *font = [NSFont systemFontOfSize:size weight:NSFontWeightSemibold];
-    CGSize textSize = inkMeasure(text, font, 460);
-    double padX = round(size * 0.7), padY = round(size * 0.4);
+    BOOL plain = [spec[@"plain"] isKindOfClass:[NSNumber class]] && [spec[@"plain"] boolValue];
+    NSFont *font = [NSFont systemFontOfSize:size weight:[spec[@"weight"] isEqual:@"regular"] ? NSFontWeightRegular : NSFontWeightSemibold];
+    InkRGBA textColor = plain ? color : (InkRGBA){ 1, 1, 1, 1 };
+    double wrap = 460;
+    inkNumber(spec, @"maxWidth", &wrap);
+    wrap = fmax(60, fmin(900, wrap));
+    NSAttributedString *rich = inkSymbolText(text, font, textColor);
+    CGSize textSize = inkMeasure(text, font, wrap);
+    if (rich) {
+      NSRect measured = [rich boundingRectWithSize:NSMakeSize(wrap, 4000) options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading];
+      textSize = CGSizeMake(ceil(measured.size.width) + 2, ceil(measured.size.height));
+    }
+    double padX = plain ? 0 : round(size * 0.7), padY = plain ? 0 : round(size * 0.4);
     double width = textSize.width + 2 * padX, height = textSize.height + 2 * padY;
     CGRect global = CGRectMake(x, y, width, height);
     for (GlideOverlay *overlay in gOverlays.allValues) {
@@ -1813,18 +2539,46 @@ static NSArray<NSArray *> *inkBuild(NSDictionary *spec, BOOL animate, NSString *
       CGPoint corner = inkLocal(overlay, x, y);
       CALayer *platter = [CALayer layer];
       platter.frame = CGRectMake(corner.x, corner.y - height, width, height);
-      platter.backgroundColor = (__bridge CGColorRef)inkCG((InkRGBA){ 0.07, 0.07, 0.09, 1 }, 0.84);
-      platter.cornerRadius = fmin(10, height / 2);
-      platter.borderColor = (__bridge CGColorRef)inkCG(color, 0.9);
-      platter.borderWidth = 1.5;
+      if (!plain) {
+        platter.backgroundColor = (__bridge CGColorRef)inkCG((InkRGBA){ 0.07, 0.07, 0.09, 1 }, 0.84);
+        platter.cornerRadius = fmin(10, height / 2);
+        platter.borderColor = (__bridge CGColorRef)inkCG(color, 0.9);
+        platter.borderWidth = 1.5;
+      }
       platter.shadowColor = (__bridge CGColorRef)inkCG((InkRGBA){ 0, 0, 0, 1 }, 1);
       platter.shadowOpacity = 0.3;
       platter.shadowRadius = 4;
       platter.shadowOffset = CGSizeMake(0, -1);
       platter.contentsScale = overlay.scale;
-      [platter addSublayer:inkTextLayer(text, font, (InkRGBA){ 1, 1, 1, 1 }, CGRectMake(padX, padY, textSize.width, textSize.height), overlay.scale)];
+      CGRect inner = CGRectMake(padX, padY, textSize.width, textSize.height);
+      [platter addSublayer:rich ? inkRichLayer(rich, inner, overlay.scale) : inkTextLayer(text, font, textColor, inner, overlay.scale)];
       if (animate) inkAnimateIn(platter, NO);
       [built addObject:@[ overlay, platter ]];
+    }
+    return built;
+  }
+  if ([shape isEqualToString:@"platter"]) {
+    double x1 = 0, y1 = 0, x2 = 0, y2 = 0, radius = 14;
+    if (!inkNumber(spec, @"x1", &x1) || !inkNumber(spec, @"y1", &y1) || !inkNumber(spec, @"x2", &x2) || !inkNumber(spec, @"y2", &y2)) { *error = @"platter needs x1, y1, x2 and y2."; return nil; }
+    inkNumber(spec, @"radius", &radius);
+    CGRect area = CGRectStandardize(CGRectMake(x1, y1, x2 - x1, y2 - y1));
+    InkRGBA tint = { 0.07, 0.07, 0.09, 1 };
+    BOOL tinted = inkParseColor(spec[@"tint"], &tint);
+    for (GlideOverlay *overlay in gOverlays.allValues) {
+      if (!CGRectIntersectsRect(area, overlay.bounds)) continue;
+      CGPoint corner = inkLocal(overlay, area.origin.x, area.origin.y);
+      CALayer *card = [CALayer layer];
+      card.frame = CGRectMake(corner.x, corner.y - area.size.height, area.size.width, area.size.height);
+      card.backgroundColor = (__bridge CGColorRef)inkCG(tint, tinted ? 0.78 : 0.86);
+      card.cornerRadius = fmax(0, fmin(radius, fmin(area.size.width, area.size.height) / 2));
+      card.borderColor = (__bridge CGColorRef)inkCG((InkRGBA){ 1, 1, 1, 1 }, 0.16);
+      card.borderWidth = 1;
+      card.shadowColor = (__bridge CGColorRef)inkCG((InkRGBA){ 0, 0, 0, 1 }, 1);
+      card.shadowOpacity = 0.35;
+      card.shadowRadius = 14;
+      card.shadowOffset = CGSizeMake(0, -6);
+      if (animate) inkAnimateIn(card, NO);
+      [built addObject:@[ overlay, card ]];
     }
     return built;
   }
@@ -1859,6 +2613,16 @@ static NSArray<NSArray *> *inkBuild(NSDictionary *spec, BOOL animate, NSString *
     }
     CGPathAddEllipseInRect(path, NULL, CGRectMake(cx - r, cy - r, 2 * r, 2 * r));
     closed = YES;
+  } else if ([shape isEqualToString:@"arc"]) {
+    double cx = 0, cy = 0, r = 0, from = 0, to = 0;
+    if (!inkNumber(spec, @"cx", &cx) || !inkNumber(spec, @"cy", &cy) || !inkNumber(spec, @"r", &r) || !inkNumber(spec, @"start", &from) || !inkNumber(spec, @"end", &to) || r <= 0 || r > 20000) {
+      CGPathRelease(path);
+      *error = @"arc needs cx, cy, r, start and end.";
+      return nil;
+    }
+    // Degrees, clockwise as seen on screen, 0 pointing right.
+    double sweep = fmax(-360, fmin(360, to - from));
+    CGPathAddRelativeArc(path, NULL, cx, cy, r, from * M_PI / 180, sweep * M_PI / 180);
   } else if ([shape isEqualToString:@"rect"]) {
     double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
     if (!inkNumber(spec, @"x1", &x1) || !inkNumber(spec, @"y1", &y1) || !inkNumber(spec, @"x2", &x2) || !inkNumber(spec, @"y2", &y2)) {
@@ -1878,6 +2642,8 @@ static NSArray<NSArray *> *inkBuild(NSDictionary *spec, BOOL animate, NSString *
       *error = @"polyline needs 2 to 500 points as [[x,y],...].";
       return nil;
     }
+    BOOL smooth = points.count > 2 && [spec[@"smooth"] isKindOfClass:[NSNumber class]] && [spec[@"smooth"] boolValue];
+    CGPoint all[500];
     for (NSUInteger index = 0; index < points.count; index += 1) {
       CGPoint point;
       if (!inkPoint(points[index], &point)) {
@@ -1885,11 +2651,17 @@ static NSArray<NSArray *> *inkBuild(NSDictionary *spec, BOOL animate, NSString *
         *error = [NSString stringWithFormat:@"polyline point %lu is not [x,y].", (unsigned long)index];
         return nil;
       }
-      if (index == 0) CGPathMoveToPoint(path, NULL, point.x, point.y); else CGPathAddLineToPoint(path, NULL, point.x, point.y);
+      all[index] = point;
+      if (index == 0) CGPathMoveToPoint(path, NULL, point.x, point.y); else if (!smooth) CGPathAddLineToPoint(path, NULL, point.x, point.y);
+    }
+    // A pen line passes through every point without corners.
+    for (NSUInteger index = 0; smooth && index + 1 < points.count; index += 1) {
+      CGPoint before = all[index ? index - 1 : 0], a = all[index], b = all[index + 1], after = all[index + 2 < points.count ? index + 2 : index + 1];
+      CGPathAddCurveToPoint(path, NULL, a.x + (b.x - before.x) / 6, a.y + (b.y - before.y) / 6, b.x - (after.x - a.x) / 6, b.y - (after.y - a.y) / 6, b.x, b.y);
     }
   } else {
     CGPathRelease(path);
-    *error = @"Unknown shape. Use label, line, arrow, circle, rect or polyline.";
+    *error = @"Unknown shape. Use label, line, arrow, circle, arc, rect, polyline or platter.";
     return nil;
   }
   id fill = closed ? spec[@"fill"] : nil;
@@ -1922,6 +2694,15 @@ static NSArray<NSArray *> *inkBuild(NSDictionary *spec, BOOL animate, NSString *
     layer.shadowOffset = CGSizeMake(0, -0.5);
     layer.contentsScale = overlay.scale;
     if (animate) inkAnimateIn(layer, YES);
+    double drawMs = 0;
+    if (animate && inkNumber(spec, @"drawMs", &drawMs) && drawMs > 0) {
+      CABasicAnimation *write = [CABasicAnimation animationWithKeyPath:@"strokeEnd"];
+      write.fromValue = @0;
+      write.toValue = @1;
+      write.duration = fmin(4, drawMs / 1000);
+      write.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+      [layer addAnimation:write forKey:@"draw"];
+    }
     [built addObject:@[ overlay, layer ]];
   }
   CGPathRelease(path);
@@ -1962,6 +2743,7 @@ static void inkRemoveReviewLayers(void) {
     [overlay.review removeFromSuperlayer];
     overlay.review = nil;
   }
+  gAllowRect = gDenyRect = gCardRect = CGRectZero;
   [CATransaction commit];
 }
 
@@ -2142,7 +2924,7 @@ static void inkCursorTouch(CGPoint point, BOOL press) {
   });
 }
 
-static void inkShowReview(CGPoint point, double ms, NSString *label, unsigned long long token) {
+static void inkShowReview(CGPoint point, double ms, NSString *label, BOOL approve, unsigned long long token) {
   dispatch_async(dispatch_get_main_queue(), ^{
     inkEnsureOverlays();
     inkRemoveReviewLayers();
@@ -2191,8 +2973,10 @@ static void inkShowReview(CGPoint point, double ms, NSString *label, unsigned lo
     NSFont *hintFont = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
     NSString *hint = @"Tab: go now  ·  Esc: stop";
     CGSize labelSize = inkMeasure(label, labelFont, 360);
-    CGSize hintSize = inkMeasure(hint, hintFont, 360);
-    const double padX = 12, padTop = 9, gap = 3, barGap = 8, barH = 3, padBottom = 9;
+    // A decision has two buttons to click; a countdown only names its keys.
+    const double buttonW = 104, buttonH = 28, buttonGap = 8;
+    CGSize hintSize = approve ? CGSizeMake(2 * buttonW + buttonGap, buttonH) : inkMeasure(hint, hintFont, 360);
+    const double padX = 12, padTop = 9, gap = approve ? 9 : 3, barGap = 8, barH = 3, padBottom = 9;
     double width = fmax(180, fmax(labelSize.width, hintSize.width) + 2 * padX);
     double height = padTop + labelSize.height + gap + hintSize.height + barGap + barH + padBottom;
     double gx = point.x + 24, gy = point.y + 20;
@@ -2214,8 +2998,33 @@ static void inkShowReview(CGPoint point, double ms, NSString *label, unsigned lo
     platter.contentsScale = overlay.scale;
     [platter addSublayer:inkTextLayer(label, labelFont, (InkRGBA){ 1, 1, 1, 1 },
       CGRectMake(padX, height - padTop - labelSize.height, labelSize.width, labelSize.height), overlay.scale)];
-    [platter addSublayer:inkTextLayer(hint, hintFont, (InkRGBA){ 1, 1, 1, 0.72 },
-      CGRectMake(padX, height - padTop - labelSize.height - gap - hintSize.height, hintSize.width, hintSize.height), overlay.scale)];
+    double rowY = height - padTop - labelSize.height - gap - hintSize.height;
+    if (approve) {
+      NSFont *buttonFont = [NSFont systemFontOfSize:12.5 weight:NSFontWeightSemibold];
+      NSArray<NSString *> *names = @[ @"Allow  \u21E5", @"Don\u2019t  esc" ];
+      for (NSUInteger index = 0; index < 2; index += 1) {
+        double left = padX + index * (buttonW + buttonGap);
+        CALayer *button = [CALayer layer];
+        button.frame = CGRectMake(left, rowY, buttonW, buttonH);
+        button.cornerRadius = 7;
+        button.contentsScale = overlay.scale;
+        button.backgroundColor = (__bridge CGColorRef)(index == 0 ? inkCG(accent, 1) : inkCG((InkRGBA){ 1, 1, 1, 1 }, 0.16));
+        CGSize size = inkMeasure(names[index], buttonFont, buttonW);
+        [button addSublayer:inkTextLayer(names[index], buttonFont, (InkRGBA){ 1, 1, 1, 1 },
+          CGRectMake((buttonW - size.width) / 2, (buttonH - size.height) / 2, size.width, size.height), overlay.scale)];
+        [platter addSublayer:button];
+        CGRect place = CGRectMake(gx + left, gy + height - rowY - buttonH, buttonW, buttonH);
+        if (index == 0) gAllowRect = place; else gDenyRect = place;
+      }
+      // Off the control while the user decides: a click where the pointer
+      // happens to be must not do the very thing they are asked about. It waits
+      // on the card's corner, where a click decides nothing.
+      gCardRect = CGRectMake(gx, gy, width, height);
+      CGPoint pointer = liveCursor();
+      if (hypot(pointer.x - point.x, pointer.y - point.y) < 40) postMoveTo(CGPointMake(gx + width - 6, gy + 6), pointer);
+    } else {
+      [platter addSublayer:inkTextLayer(hint, hintFont, (InkRGBA){ 1, 1, 1, 0.72 }, CGRectMake(padX, rowY, hintSize.width, hintSize.height), overlay.scale)];
+    }
     CALayer *track = [CALayer layer];
     track.frame = CGRectMake(padX, padBottom, width - 2 * padX, barH);
     track.backgroundColor = (__bridge CGColorRef)inkCG((InkRGBA){ 1, 1, 1, 1 }, 0.16);
@@ -2281,7 +3090,7 @@ static NSDictionary *inkState(void) {
   }
   return @{ @"overlays": list, @"drawings": @(gInkOrder.count), @"cursorEnabled": @(atomic_load(&gCursorEnabled)),
             @"cursorShown": @(gCursorShown), @"reviewShown": @((BOOL)(gReviewShown != 0)),
-            @"reviewKeyTap": @((BOOL)(gReviewTap != NULL)) };
+            @"reviewKeyTap": @((BOOL)(gReviewTap != NULL)), @"allow": rectJSON(gAllowRect), @"deny": rectJSON(gDenyRect), @"card": rectJSON(gCardRect) };
 }
 
 // ---------------------------------------------------------------- accessibility probe
@@ -2414,6 +3223,174 @@ static void axProbe(id requestId, double x, double y) {
   liveReply(requestId, YES, nil, nil, extra);
 }
 
+// ---------------------------------------------------------------- the front window as text
+
+static CFTypeRef axCopy(AXUIElementRef element, CFStringRef name) {
+  CFTypeRef value = NULL;
+  if (AXUIElementCopyAttributeValue(element, name, &value) != kAXErrorSuccess) { if (value) CFRelease(value); return NULL; }
+  return value;
+}
+
+static pid_t axFrontPid(void) {
+  NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+  pid_t pid = front.processIdentifier;
+  if (!front || [gOwnPids containsObject:@(pid)]) pid = atomic_load(&gLastFrontPid);
+  return pid;
+}
+
+// The window the user works in: the focused one, else the main one.
+static AXUIElementRef axFrontWindow(AXUIElementRef app) {
+  for (NSString *name in @[ (__bridge NSString *)kAXFocusedWindowAttribute, (__bridge NSString *)kAXMainWindowAttribute ]) {
+    CFTypeRef window = axCopy(app, (__bridge CFStringRef)name);
+    if (window && CFGetTypeID(window) == AXUIElementGetTypeID()) return (AXUIElementRef)window;
+    if (window) CFRelease(window);
+  }
+  return NULL;
+}
+
+typedef struct { NSUInteger max, visited; double until; CGRect clip; BOOL cut; } GlideTreeWalk;
+
+static NSString *axPick(NSDictionary *info, NSArray<NSString *> *keys) {
+  for (NSString *key in keys) {
+    NSString *text = [[info[key] componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@" "];
+    text = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    if (text.length) return text;
+  }
+  return @"";
+}
+
+// Plain text inside an element without a name of its own (a link, a row).
+static void axGather(AXUIElementRef element, int depth, NSMutableArray<NSString *> *words, GlideTreeWalk *walk) {
+  if (depth > 4 || words.count >= 6 || liveNow() > walk->until) return;
+  CFTypeRef children = axCopy(element, kAXChildrenAttribute);
+  if (!children) return;
+  if (CFGetTypeID(children) == CFArrayGetTypeID()) {
+    CFIndex count = MIN(CFArrayGetCount(children), 12);
+    for (CFIndex index = 0; index < count && words.count < 6; index += 1) {
+      AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(children, index);
+      walk->visited += 1;
+      NSDictionary *info = axDescribe(child, NULL);
+      NSString *text = axPick(info, @[ @"title", @"value", @"description" ]);
+      if (text.length) { if (![words containsObject:text]) [words addObject:text]; }
+      else axGather(child, depth + 1, words, walk);
+    }
+  }
+  CFRelease(children);
+}
+
+static void axWalk(AXUIElementRef element, int depth, NSString *above, NSMutableArray *out, GlideTreeWalk *walk) {
+  if (depth > 40) return;
+  if (out.count >= walk->max || walk->visited > 4000 || liveNow() > walk->until) { walk->cut = YES; return; }
+  walk->visited += 1;
+  NSDictionary *info = axDescribe(element, NULL);
+  if (!info) return;
+  NSString *role = [info[@"role"] hasPrefix:@"AX"] ? [info[@"role"] substringFromIndex:2] : info[@"role"] ?: @"";
+  NSDictionary *box = info[@"frame"];
+  CGRect frame = box ? CGRectMake([box[@"x"] doubleValue], [box[@"y"] doubleValue], [box[@"w"] doubleValue], [box[@"h"] doubleValue]) : CGRectNull;
+  // Scrolled out of sight: nothing in it can be seen or clicked.
+  if (box && frame.size.width > 0 && frame.size.height > 0 && !CGRectIntersectsRect(frame, walk->clip)) return;
+  static NSSet<NSString *> *controls, *texts, *silent;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    controls = [NSSet setWithArray:@[ @"Button", @"Link", @"TextField", @"TextArea", @"CheckBox", @"RadioButton", @"PopUpButton", @"ComboBox", @"MenuItem", @"MenuButton",
+                                      @"Slider", @"Incrementor", @"DisclosureTriangle", @"ColorWell", @"DateField", @"Switch", @"Tab", @"Row", @"Cell" ]];
+    texts = [NSSet setWithArray:@[ @"StaticText", @"Heading" ]];
+    silent = [NSSet setWithArray:@[ @"ScrollBar", @"ValueIndicator", @"Splitter", @"GrowArea" ]];
+  });
+  if ([silent containsObject:role]) return;
+  BOOL control = [controls containsObject:role], text = [texts containsObject:role], image = [role isEqualToString:@"Image"];
+  NSString *label = axPick(info, text ? @[ @"value", @"title", @"description" ] : @[ @"title", @"description" ]);
+  BOOL container = [role isEqualToString:@"Row"] || [role isEqualToString:@"Cell"];
+  BOOL descend = !text && !image;
+  if (control && !label.length && ![role hasPrefix:@"Text"]) {
+    NSMutableArray<NSString *> *words = [NSMutableArray array];
+    axGather(element, 0, words, walk);
+    label = [words componentsJoinedByString:@" · "];
+    if (!container) descend = NO;
+  }
+  NSString *value = control && ![label isEqualToString:info[@"value"]] ? axPick(info, @[ @"value" ]) : @"";
+  BOOL visible = box && frame.size.width >= 2 && frame.size.height >= 2;
+  BOOL repeats = text && [above isEqualToString:label];
+  if (visible && !repeats && (label.length || value.length || [role hasPrefix:@"Text"]) && (text || image || (control && !container))) {
+    NSMutableDictionary *entry = [@{ @"role": role, @"label": axClip(label, 160), @"frame": box } mutableCopy];
+    if (value.length) entry[@"value"] = axClip(value, [role isEqualToString:@"TextArea"] ? 1200 : 200);
+    CFTypeRef enabled = control ? axCopy(element, kAXEnabledAttribute) : NULL;
+    if (enabled && CFGetTypeID(enabled) == CFBooleanGetTypeID() && !CFBooleanGetValue(enabled)) entry[@"disabled"] = @YES;
+    if (enabled) CFRelease(enabled);
+    [out addObject:entry];
+  }
+  if (!descend) return;
+  CFTypeRef children = [role isEqualToString:@"Table"] || [role isEqualToString:@"Outline"] ? axCopy(element, kAXVisibleRowsAttribute) : NULL;
+  if (!children) children = axCopy(element, kAXChildrenAttribute);
+  if (!children) return;
+  if (CFGetTypeID(children) == CFArrayGetTypeID()) {
+    CFIndex count = MIN(CFArrayGetCount(children), 400);
+    for (CFIndex index = 0; index < count; index += 1) axWalk((AXUIElementRef)CFArrayGetValueAtIndex(children, index), depth + 1, label, out, walk);
+  }
+  CFRelease(children);
+}
+
+static void axTree(id requestId, NSUInteger max, double ms, pid_t wanted) {
+  if (!AXIsProcessTrusted()) { liveReply(requestId, NO, @"ax_unavailable", @"Accessibility is not allowed for the input helper.", nil); return; }
+  pid_t pid = wanted > 0 ? wanted : axFrontPid();
+  if (pid <= 0) { liveReply(requestId, NO, @"ax_none", @"No app is in front.", nil); return; }
+  AXUIElementRef app = AXUIElementCreateApplication(pid);
+  AXUIElementSetMessagingTimeout(app, 0.4f);
+  // Chromium and Electron apps describe their pages only when asked to.
+  static NSMutableSet<NSNumber *> *asked;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ asked = [NSMutableSet set]; });
+  BOOL first = NO;
+  @synchronized (asked) { if (![asked containsObject:@(pid)]) { [asked addObject:@(pid)]; first = YES; } }
+  if (first) AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+  AXUIElementRef window = axFrontWindow(app);
+  NSRunningApplication *running = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+  if (!window) { CFRelease(app); liveReply(requestId, NO, @"ax_none", [NSString stringWithFormat:@"%@ has no window to read.", running.localizedName ?: @"The front app"], nil); return; }
+  NSDictionary *info = axDescribe(window, NULL);
+  NSDictionary *box = info[@"frame"];
+  NSMutableArray *out = [NSMutableArray array];
+  GlideTreeWalk walk = { max, 0, liveNow() + ms / 1000, CGRectInfinite, NO };
+  if (box) walk.clip = CGRectMake([box[@"x"] doubleValue], [box[@"y"] doubleValue], [box[@"w"] doubleValue], [box[@"h"] doubleValue]);
+  axWalk(window, 0, @"", out, &walk);
+  if (first && out.count < 12 && !walk.cut) {
+    usleep(350000); // the page's description is being built now
+    [out removeAllObjects];
+    walk.visited = 0;
+    walk.until = liveNow() + ms / 1000;
+    axWalk(window, 0, @"", out, &walk);
+  }
+  CFRelease(window);
+  CFRelease(app);
+  liveReply(requestId, YES, nil, nil, @{ @"app": running.localizedName ?: @"", @"window": info[@"title"] ?: @"", @"elements": out, @"cut": @(walk.cut) });
+}
+
+static void axFocus(id requestId) {
+  pid_t pid = AXIsProcessTrusted() ? axFrontPid() : 0;
+  if (pid <= 0) { liveReply(requestId, NO, @"ax_unavailable", @"The front app cannot be read.", nil); return; }
+  AXUIElementRef app = AXUIElementCreateApplication(pid);
+  AXUIElementSetMessagingTimeout(app, 0.25f);
+  NSMutableDictionary *extra = [NSMutableDictionary dictionary];
+  NSRunningApplication *running = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+  if (running.localizedName) extra[@"app"] = running.localizedName;
+  extra[@"pid"] = @(pid);
+  CFTypeRef focused = axCopy(app, kAXFocusedUIElementAttribute);
+  if (focused && CFGetTypeID(focused) == AXUIElementGetTypeID()) extra[@"focused"] = axDescribe((AXUIElementRef)focused, NULL) ?: @{};
+  if (focused) CFRelease(focused);
+  AXUIElementRef window = axFrontWindow(app);
+  if (window) {
+    CFTypeRef name = axCopy(window, kAXTitleAttribute);
+    NSString *title = axText(name);
+    if (name) CFRelease(name);
+    if (title.length) extra[@"window"] = axClip(title, 160);
+    CFTypeRef button = axCopy(window, kAXDefaultButtonAttribute);
+    if (button && CFGetTypeID(button) == AXUIElementGetTypeID()) extra[@"defaultButton"] = axDescribe((AXUIElementRef)button, NULL) ?: @{};
+    if (button) CFRelease(button);
+    CFRelease(window);
+  }
+  CFRelease(app);
+  liveReply(requestId, YES, nil, nil, extra);
+}
+
 // ---------------------------------------------------------------- start
 
 static void startCapture(NSDictionary *request) {
@@ -2459,6 +3436,8 @@ static void startCapture(NSDictionary *request) {
   capture.allDisplays = all;
   capture.requestedDisplay = wanted;
   capture.excludePids = [request[@"excludePids"] isKindOfClass:[NSArray class]] ? request[@"excludePids"] : @[];
+  gOwnPids = [NSSet setWithArray:[capture.excludePids arrayByAddingObject:@(getpid())]];
+  startFrontWatch();
   capture.debugExtra = (int)fmax(0, fmin(3, numberField(request, @"debugExtraDisplays", 0)));
   gCapture = capture;
   // Give the new windows a moment to reach the window server before the
@@ -2486,6 +3465,9 @@ static void displaysReconfigured(CGDirectDisplayID display, CGDisplayChangeSumma
       if (token != gReconfigureToken) return;
       if (gOverlays) inkSyncOverlays();
       [gCapture refreshDisplays];
+      uint32_t count = 0;
+      CGGetActiveDisplayList(0, NULL, &count);
+      liveEmit(@{ @"ev": @"displays", @"count": @(count) });
     });
   });
 }
@@ -2538,6 +3520,41 @@ static void handleLine(NSData *line) {
     double x = numberField(request, @"x", NAN), y = numberField(request, @"y", NAN);
     if (!isfinite(x) || !isfinite(y)) { liveReply(requestId, NO, @"usage", @"axAt needs x and y in desktop points.", nil); return; }
     dispatch_async(gAXQueue, ^{ @autoreleasepool { axProbe(requestId, x, y); } });
+    return;
+  }
+  if ([op isEqualToString:@"tree"] || [op isEqualToString:@"focus"]) {
+    id requestId = request[@"id"];
+    BOOL tree = [op isEqualToString:@"tree"];
+    NSUInteger max = (NSUInteger)fmax(10, fmin(600, numberField(request, @"max", 220)));
+    double ms = fmax(100, fmin(3000, numberField(request, @"ms", 700)));
+    pid_t pid = (pid_t)numberField(request, @"pid", 0); // QA: an app that is not in front
+    dispatch_async(gAXQueue, ^{ @autoreleasepool { if (tree) axTree(requestId, max, ms, pid); else axFocus(requestId); } });
+    return;
+  }
+  if ([op isEqualToString:@"captureKeys"]) { captureKeys(request[@"id"], [request[@"on"] boolValue]); return; }
+  if ([op isEqualToString:@"activateLast"]) {
+    id requestId = request[@"id"];
+    dispatch_async(gAXQueue, ^{ BOOL ok = activateLastFront(1.0); liveReply(requestId, ok, ok ? nil : @"not_front", ok ? nil : @"The app did not come to the front.", nil); });
+    return;
+  }
+  if ([op isEqualToString:@"cursorAngle"]) {
+    double degrees = fmax(-360, fmin(360, numberField(request, @"deg", 0)));
+    dispatch_async(dispatch_get_main_queue(), ^{
+      inkEnsureOverlays();
+      for (GlideOverlay *overlay in gOverlays.allValues) overlay.cursor.transform = CATransform3DMakeRotation(-degrees * M_PI / 180, 0, 0, 1);
+    });
+    liveReply(request[@"id"], YES, nil, nil, nil);
+    return;
+  }
+  if ([@[ @"zoom", @"record", @"recordStop", @"listen" ] containsObject:op]) {
+    GlideLiveCapture *capture = gCapture;
+    id requestId = request[@"id"];
+    if (!capture) { liveReply(requestId, NO, @"not_started", @"Start the capture first.", nil); return; }
+    if ([op isEqualToString:@"record"]) [capture record:request];
+    else if ([op isEqualToString:@"recordStop"]) [capture stopRecording:requestId];
+    else if ([op isEqualToString:@"listen"]) { [capture listen:[request[@"on"] boolValue]]; liveReply(requestId, YES, nil, nil, nil); }
+    else [capture zoom:CGRectMake(numberField(request, @"x", 0), numberField(request, @"y", 0), numberField(request, @"w", 0), numberField(request, @"h", 0))
+               maxEdge:fmax(320, fmin(2400, numberField(request, @"maxEdge", 1400))) reply:requestId];
     return;
   }
   if ([op isEqualToString:@"draw"] || [op isEqualToString:@"erase"]) {
@@ -2604,13 +3621,14 @@ static int liveDeskRun(int argc, const char *argv[]) {
   AXUIElementSetMessagingTimeout(system, 0.3f); // process-wide: no probe waits longer
   CFRelease(system);
   startUserWatch();
+  hiddenKeysWatch(liveHiddenKeyWanted, liveHiddenKeyPressed, YES);
   CGDisplayRegisterReconfigurationCallback(displaysReconfigured, NULL);
   pthread_t reader;
   pthread_create(&reader, NULL, stdinReader, NULL);
   pthread_detach(reader);
   liveEmit(@{ @"ev": @"ready", @"pid": @(getpid()), @"accessibility": @(AXIsProcessTrusted()) });
-  CFRunLoopRun();
-  return 0;
+  // Never returns: a hot key that arrives stops the run loop it lands in.
+  for (;;) CFRunLoopRun();
 }
 
 int main(int argc, const char *argv[]) {

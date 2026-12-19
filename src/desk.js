@@ -17,7 +17,7 @@
 // desktop points: map picture pixels with toPoint first.
 
 const { EventEmitter } = require("node:events");
-const { spawn } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 const os = require("node:os");
 const fs = require("node:fs");
 
@@ -69,6 +69,7 @@ class LiveDesk extends EventEmitter {
     this.pending = new Map();
     this.frame = null;
     this.frameWaiters = new Set();
+    this.recent = []; // the newest pictures still on disk
     this.spots = []; // what changed, per picture
     this.display = null;
     this.picture = null;
@@ -86,6 +87,7 @@ class LiveDesk extends EventEmitter {
     displays = "all", agentCursor = false, cursorColor = "#7c5cff",
   } = {}) {
     if (this.ready) return this.ready;
+    this.startOptions = { fps, maxEdge, quality, heartbeatMs, textDelayUs, display, displays, agentCursor, cursorColor };
     this.ready = new Promise((resolve, reject) => {
       let settled = false;
       const finish = (error, value) => {
@@ -103,15 +105,18 @@ class LiveDesk extends EventEmitter {
       this.on("started", onStarted);
       this.on("fatal", onFatal);
       try {
+        fs.mkdirSync(this.frameDir, { recursive: true });
         this.child = this.spawnImpl(this.helperPath, ["live"], { env: sanitizedEnv(), stdio: ["pipe", "pipe", "ignore"] });
       } catch (error) {
         finish(error);
         return;
       }
-      this.child.stdout.setEncoding("utf8");
-      this.child.stdout.on("data", (chunk) => this.#onData(chunk));
-      this.child.once("error", (error) => { this.emit("fatal", error); this.#closed(error); });
-      this.child.once("close", (code) => {
+      const child = this.child;
+      child.stdout.setEncoding("utf8");
+      child.stdout.on("data", (chunk) => { if (this.child === child) this.#onData(chunk); });
+      child.once("error", (error) => { if (this.child !== child) return; this.emit("fatal", error); this.#closed(error); });
+      child.once("close", (code) => {
+        if (this.child !== child) return;
         this.emit("fatal", new Error(`The live helper exited (${code}).`));
         this.#closed(new Error("The live helper exited."));
       });
@@ -123,6 +128,21 @@ class LiveDesk extends EventEmitter {
       });
     });
     return this.ready;
+  }
+
+  // A fresh helper after the old one died, with the same options.
+  restart() {
+    const old = this.child;
+    this.child = null;
+    try { old?.kill?.("SIGKILL"); } catch { /* gone */ }
+    this.#closed(new Error("The live helper was restarted."));
+    this.closed = false;
+    this.ready = null;
+    this.buffer = "";
+    this.frame = null;
+    this.recent = [];
+    this.spots = [];
+    return this.start(this.startOptions);
   }
 
   #write(payload) {
@@ -152,6 +172,7 @@ class LiveDesk extends EventEmitter {
       return;
     }
     switch (message.ev) {
+      case "ready": this.accessibility = Number(message.accessibility) !== 0; break;
       case "started":
         this.display = message.display;
         this.picture = message.picture;
@@ -166,6 +187,8 @@ class LiveDesk extends EventEmitter {
         this.frame = { ...message, receivedAt: Date.now() };
         this.spots.push({ seq: message.seq, spot: message.spot === undefined ? undefined : message.spot || null });
         if (this.spots.length > 400) this.spots.splice(0, 200);
+        this.recent.push(this.frame);
+        if (this.recent.length > 10) this.recent.shift(); // the helper keeps 12 files
         if (Array.isArray(message.layout)) this.layout = message.layout;
         for (const waiter of [...this.frameWaiters]) waiter(this.frame);
         this.emit("frame", this.frame);
@@ -173,6 +196,9 @@ class LiveDesk extends EventEmitter {
       }
       case "user": this.emit("user", message); break;
       case "escape2": this.emit("escape2", message); break;
+      case "typed": this.emit("typed", message); break;
+      case "audio": this.emit("audio", message); break;
+      case "displays": this.emit("displays", message); break;
       case "error":
         if (["screen_recording", "no_display", "stream_start", "stream_output", "unsupported"].includes(message.code)) {
           this.emit("fatal", Object.assign(new Error(message.error || "Live capture failed."), { code: message.code }));
@@ -230,8 +256,8 @@ class LiveDesk extends EventEmitter {
   }
 
   // Draws on the ink overlay (desktop points). spec: { id?, shape:
-  // "label"|"line"|"arrow"|"circle"|"rect"|"polyline", ...fields, color?,
-  // width?, fill?, size? }. The same id replaces the earlier drawing.
+  // "label"|"line"|"arrow"|"circle"|"arc"|"rect"|"polyline"|"platter",
+  // ...fields, color?, width?, fill?, size? }. The same id replaces the earlier drawing.
   // Fire-and-forget by default (resolves at once with the drawing id); with
   // { reply: true } it resolves with the helper's answer.
   draw(spec = {}, { reply = false, timeoutMs = 1000 } = {}) {
@@ -255,15 +281,61 @@ class LiveDesk extends EventEmitter {
   // {ok:true, result:"elapsed"} when the time runs out, {ok:false,
   // code:"review_cancelled"} on Escape, {ok:false, code:"cancelled"} when
   // the user takes over.
-  review({ x, y, ms = 3000, label = "" } = {}) {
-    const wait = clamp(Number(ms) || 3000, 500, 15000);
-    return this.request({ op: "review", x, y, ms: wait, label: String(label || "") }, wait + 8000);
+  // With `approve` only Tab goes on: no answer is {ok:false, code:"not_approved"}.
+  review({ x, y, ms = 3000, label = "", approve = false } = {}) {
+    const wait = clamp(Number(ms) || 3000, 500, approve ? 60000 : 15000);
+    return this.request({ op: "review", x, y, ms: wait, label: String(label || ""), ...(approve ? { approve: true } : {}) }, wait + 8000);
   }
 
   // The accessibility element at desktop point x,y: {ok, element:{role,
   // subrole, title, description, value, help, frame, appName, bundleId, pid}}.
   axAt(x, y, timeoutMs = 800) {
     return this.request({ op: "axAt", x, y }, timeoutMs);
+  }
+
+  // Text and controls of the front window: {ok, app, window, elements:
+  // [{role, label, value?, disabled?, frame}], cut}. Desktop points.
+  tree({ max = 260, ms = 700 } = {}) { return this.request({ op: "tree", max, ms }, ms + 4000); }
+
+  // The front app, its focused element and the window's default button.
+  focus(timeoutMs = 1200) { return this.request({ op: "focus" }, timeoutMs); }
+
+  // A sharp picture of one area (desktop points): {ok, path, w, h, area}.
+  zoom({ x, y, w, h }, { maxEdge = 1400 } = {}) { return this.request({ op: "zoom", x, y, w, h, maxEdge }, 5000); }
+
+  paste(text, { html = "" } = {}) { return this.request({ op: "paste", text, ...(html ? { html } : {}) }, 12000); }
+
+  system(name) { return this.request({ op: "symbolic", name }, 3000); }
+
+  record(file, { audio = false, mic = false } = {}) { return this.request({ op: "record", path: file, audio, mic }, 8000); }
+
+  stopRecording() { return this.request({ op: "recordStop" }, 8000); }
+
+  // What the Mac plays, as "audio" events (16 kHz mono PCM16, base64).
+  listen(on) { return this.request({ op: "listen", on: Boolean(on) }, 2000); }
+
+  // The user's typing arrives as "typed" events instead of in the front app.
+  captureKeys(on) { return this.request({ op: "captureKeys", on: Boolean(on) }, 1500); }
+
+  activateLast() { return this.request({ op: "activateLast" }, 2500); }
+
+  // Opens an app by name and brings it to the front.
+  openApp(name) {
+    return new Promise((resolve) => {
+      execFile("/usr/bin/open", ["-a", String(name)], { timeout: 15000 }, (error, _out, stderr) => {
+        if (!error) { resolve({ ok: true }); return; }
+        const missing = /unable to find application/i.test(String(stderr));
+        resolve({ ok: false, code: missing ? "app_missing" : "open_failed", error: missing ? `There is no app called "${name}" on this Mac.` : `"${name}" did not open.` });
+      });
+    });
+  }
+
+  // A picture from about `ms` before the newest one, still on disk.
+  earlierFrame(ms = 300) {
+    const newest = this.recent[this.recent.length - 1];
+    if (!newest) return null;
+    const older = this.recent.filter((frame) => frame.path && newest.t - frame.t >= (ms / 1000) * 0.6);
+    return older.length ? older[older.length - 1] : null;
   }
 
   // Pins the main display of the composite; 0 follows the pointer again.

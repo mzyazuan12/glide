@@ -13,6 +13,16 @@ const MAX_TEXT = 2000;
 const MAX_SLEEP_MS = 10000;
 const MAX_HOLD_MS = 10000;
 
+// macOS's own shortcuts by name (native/LiveDesk.m knows the keys, and the
+// ones the user changed).
+const SYSTEM_SHORTCUTS = [
+  "mission_control", "app_windows", "show_desktop", "space_left", "space_right", "spotlight", "finder_search",
+  "screenshot", "screenshot_area", "screenshot_clipboard", "screenshot_area_clipboard", "screenshot_options",
+  "next_window", "active_window", "menu_bar", "dock", "toolbar", "floating_window", "status_menus", "keyboard_navigation",
+  "zoom", "zoom_in", "zoom_out", "invert_colors", "more_contrast", "less_contrast", "dock_hiding", "character_viewer",
+  "voiceover", "previous_input_source", "next_input_source", "look_up", "help",
+];
+
 const GRAMMAR_HELP = [
   "move X,Y [SPEED]      pointer to picture pixel X,Y (SPEED: fast, slow or pixels per second)",
   "move +DX,-DY          pointer by an offset in picture pixels",
@@ -28,21 +38,39 @@ const GRAMMAR_HELP = [
   "let KEY               let a held key go",
   "release               let every held key and button go",
   "text LITERAL          type the rest of the line exactly (\\n for Enter, \\t for Tab)",
+  "paste LITERAL         put long text in at once through the clipboard; fails when the app did not take it",
+  `system NAME           a macOS shortcut by name: ${SYSTEM_SHORTCUTS.slice(0, 9).join(", ")}…`,
+  "open NAME             open an app by its name and bring it to the front",
   "sleep MS              wait",
   "wait until T          wait until monotonic time T (seconds, from the message header)",
   "confirm MS X,Y LABEL  show the user what you are about to do at X,Y for MS ms before doing it",
   "peek N                show display N (from the header) large in the next picture",
+  "inspect [X1,Y1 X2,Y2] a sharp close-up of that area (or everything) with the next picture, for print too small to read",
+  "read [WORDS]          the front window's text and controls as a list with their picture positions (only lines with WORDS, if given)",
+  "motion on / motion off   while on, every picture comes with one from a moment earlier, so you can judge speed and direction",
   "point X,Y [COLOR] : TEXT          point the user at the thing at X,Y: outlines that control and puts TEXT beside it",
   "label X,Y [COLOR] : TEXT          free text with its top-left corner at X,Y (ink: the user sees it, you do not)",
   "arrow X1,Y1 X2,Y2 [COLOR] / line X1,Y1 X2,Y2 [COLOR]",
-  "circle X,Y R [COLOR] / rect X1,Y1 X2,Y2 [COLOR]",
+  "circle X,Y R [COLOR] / rect X1,Y1 X2,Y2 [COLOR] / arc X,Y R START END (degrees, clockwise from the right)",
+  "polyline X,Y X,Y … [COLOR] straight pieces / pen X,Y X,Y … a drawn curve through the points",
+  "platter X1,Y1 X2,Y2 [COLOR]       a card to write on; put labels on it with: label X,Y plain size 16 : TEXT",
+  "                      any shape: width N; circle and rect: fill COLOR; label: size N, plain, [[sf:NAME]] for a system symbol",
   "erase [ID]            remove ink (all when no ID); add id NAME to any ink line to name it",
   "look                  stop this reply and wait for the next picture",
-  "note TEXT             keep a short note across pictures",
+  "note TEXT             keep a short note across pictures (note clear N drops one)",
   "say TEXT              one short line to the user",
   "done TEXT             the task is finished: what you did",
   "fail TEXT             you cannot finish: why",
   "# TEXT                a private comment (ignored)",
+].join("\n");
+
+// Only when the run has a task list behind it (tasks.js).
+const TASK_HELP = [
+  "task add TITLE : DETAILS   queue something for after the current task (the user asked for a separate thing)",
+  "task start N / task pause N WHY / task drop N / task done N WHAT   change a task from the header's list",
+  "remember TEXT         keep a lasting preference of the user for later runs (only what they asked you to remember)",
+  "forget N              drop remembered line N",
+  "recall WORDS          look in earlier tasks, their notes and results",
 ].join("\n");
 
 function finite(value) {
@@ -177,8 +205,13 @@ function parseLine(line, { picture = null } = {}) {
       if (Math.abs(dy) > 20000 || Math.abs(dx) > 20000) return { error: "Scroll amount is too large." };
       return { kind: "action", op: "scroll", dy, dx, at };
     }
-    case "key": case "press": case "hotkey": {
+    case "system": case "shortcut": case "key": case "press": case "hotkey": {
       const combo = restRaw.trim().toLowerCase();
+      const name = combo.replace(/[\s-]+/g, "_");
+      if (verb === "system" || verb === "shortcut" || (SYSTEM_SHORTCUTS.includes(name) && name.includes("_"))) {
+        if (!SYSTEM_SHORTCUTS.includes(name)) return { error: `Unknown system shortcut "${combo.slice(0, 40)}". Use one of: ${SYSTEM_SHORTCUTS.join(", ")}.` };
+        return { kind: "action", op: "system", name };
+      }
       if (!combo || /\s/.test(combo.replace(/\s*\+\s*/g, "+"))) return { error: "Use key COMBO, such as key enter or key cmd+shift+t (one chord per line)." };
       const parts = combo.replace(/\s*\+\s*/g, "+").split("+").filter(Boolean);
       const key = parts.pop();
@@ -213,6 +246,48 @@ function parseLine(line, { picture = null } = {}) {
       if (value.length > MAX_TEXT) return { error: `text is limited to ${MAX_TEXT} characters per line.` };
       return { kind: "action", op: "text", text: unescapeText(value) };
     }
+    case "paste": {
+      let value = /^\S+\s([\s\S]*)$/.exec(body)?.[1] ?? "";
+      if (/^"[\s\S]*"$/.test(value) && value.length >= 2) value = value.slice(1, -1);
+      if (!value) return { error: "paste needs the text after it." };
+      return { kind: "action", op: "paste", text: unescapeText(value) };
+    }
+    case "inspect": case "zoom": {
+      if (!tokens.length) return { kind: "action", op: "inspect", area: null };
+      const from = absolutePoint(tokens[0], picture, "area");
+      if (from.error) return from;
+      const to = absolutePoint(tokens[1], picture, "area");
+      if (to.error) return { error: "Use inspect X1,Y1 X2,Y2 (two corners), or inspect alone." };
+      const area = { x: Math.min(from.point.x, to.point.x), y: Math.min(from.point.y, to.point.y), w: Math.abs(from.point.x - to.point.x), h: Math.abs(from.point.y - to.point.y) };
+      if (area.w < 4 || area.h < 4) return { error: "That area is too small; give two opposite corners." };
+      return { kind: "action", op: "inspect", area };
+    }
+    case "motion":
+      if (!/^(on|off)$/i.test(restRaw.trim())) return { error: "Use motion on or motion off." };
+      return { kind: "motion", on: /^on$/i.test(restRaw.trim()) };
+    case "open": case "launch": {
+      const name = restRaw.trim().replace(/^"(.*)"$/, "$1").replace(/\.app$/i, "");
+      if (!name || name.length > 80 || /^[-.~]|[\/:]/.test(name)) return { error: "open takes the name of an app. For a web page, use the browser's address bar (key cmd+l)." };
+      return { kind: "action", op: "open", name };
+    }
+    case "read":
+      return { kind: "action", op: "read", words: restRaw.trim().slice(0, 80) };
+    case "angle": {
+      const degrees = parseNumber(tokens[0]);
+      if (!(Math.abs(degrees) <= 360)) return { error: "Use angle DEGREES from -360 to 360." };
+      return { kind: "action", op: "angle", degrees };
+    }
+    case "task": case "tasks":
+      return parseTask(restRaw);
+    case "remember":
+      return restRaw.trim() ? { kind: "memory", op: "remember", text: restRaw.trim().slice(0, 400) } : { error: "remember needs text." };
+    case "forget": {
+      const index = parseNumber(tokens[0]);
+      if (!(Number.isInteger(index) && index >= 1)) return { error: "Use forget N with the number of a remembered line." };
+      return { kind: "memory", op: "forget", index };
+    }
+    case "recall":
+      return restRaw.trim() ? { kind: "action", op: "recall", words: restRaw.trim().slice(0, 120) } : { error: "recall needs words to look for." };
     case "wait":
     case "sleep": {
       if (verb === "wait" && /^until$/i.test(tokens[0] || "")) {
@@ -238,10 +313,12 @@ function parseLine(line, { picture = null } = {}) {
       return { kind: "action", op: "peek", index };
     }
     case "point": case "highlight": case "label": case "arrow": case "line": case "circle": case "rect": case "box": case "erase":
+    case "arc": case "polyline": case "pen": case "draw": case "platter": case "card":
       return parseInk(verb, restRaw, picture);
     case "look": case "observe": case "refresh":
       return { kind: "look" };
     case "note":
+      if (/^clear(\s+\d+)?$/i.test(restRaw.trim())) return { kind: "noteClear", index: tokens[1] ? Number(tokens[1]) : null };
       return restRaw.trim() ? { kind: "note", text: restRaw.trim().slice(0, 300) } : { error: "note needs text." };
     case "say": case "tell":
       return restRaw.trim() ? { kind: "say", text: restRaw.trim().slice(0, 400) } : { error: "say needs text." };
@@ -250,8 +327,34 @@ function parseLine(line, { picture = null } = {}) {
     case "fail": case "stuck": case "giveup":
       return { kind: "fail", text: restRaw.trim().slice(0, 800) };
     default:
-      return { error: `Unknown command "${verb}". Commands: move, nudge, click, double, down, up, drag, scroll, key, hold, let, release, text, sleep, point, label, arrow, circle, rect, erase, look, note, say, done, fail.` };
+      return { error: `Unknown command "${verb}". Commands: move, nudge, click, double, down, up, drag, scroll, key, hold, let, release, text, sleep, paste, open, system, inspect, read, motion, point, label, arrow, circle, rect, arc, polyline, pen, platter, erase, look, note, say, done, fail.` };
   }
+}
+
+const TASK_VERBS = new Map([
+  ["add", "add"], ["queue", "add"], ["later", "add"], ["new", "add"],
+  ["start", "start"], ["activate", "start"], ["resume", "start"],
+  ["pause", "pause"], ["stop", "pause"], ["drop", "drop"], ["dismiss", "drop"], ["remove", "drop"],
+  ["done", "done"], ["finish", "done"], ["title", "title"], ["rename", "title"], ["list", "list"],
+]);
+
+function parseTask(restRaw) {
+  const rest = String(restRaw || "").trim();
+  if (!rest || /^list$/i.test(rest)) return { kind: "task", op: "list" };
+  const [, word, tail = ""] = /^(\S+)(?:\s+([\s\S]*))?$/.exec(rest);
+  const op = TASK_VERBS.get(word.toLowerCase());
+  if (!op) return { error: "Use task add TITLE : DETAILS, or task start, pause, done or drop with a task number." };
+  if (op === "list") return { kind: "task", op };
+  if (op === "add") {
+    if (!tail.trim()) return { error: "Use task add TITLE : DETAILS." };
+    const colon = tail.indexOf(":");
+    const title = (colon > 0 ? tail.slice(0, colon) : tail).trim().slice(0, 120);
+    const request = (colon > 0 ? tail.slice(colon + 1) : tail).trim().slice(0, 2000) || title;
+    return { kind: "task", op, title, request };
+  }
+  const match = /^#?(\d+)(?:\s+([\s\S]*))?$/.exec(tail.trim());
+  if (!match) return { error: `Use task ${word} N with a task number from the header.` };
+  return { kind: "task", op, id: Number(match[1]), text: (match[2] || "").trim().slice(0, 400) };
 }
 
 // Ink the user sees on screen and the model never does.
@@ -278,14 +381,21 @@ function parseInk(verb, restRaw, picture) {
     if (!text) return { error: "label needs text after the colon." };
   }
   const tokens = tokenize(body);
+  const shape = { box: "rect", highlight: "point", draw: "pen", card: "platter" }[verb] || verb;
   let id = null;
   let color = null;
   let width = null;
+  let fill = null;
+  let size = null;
+  let plain = false;
   const rest = [];
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
     if (token.toLowerCase() === "id" && tokens[index + 1]) { id = tokens[++index].slice(0, 40); continue; }
     if (token.toLowerCase() === "width" && tokens[index + 1]) { width = parseNumber(tokens[++index]); continue; }
+    if (token.toLowerCase() === "size" && tokens[index + 1]) { size = parseNumber(tokens[++index]); continue; }
+    if (token.toLowerCase() === "plain") { plain = true; continue; }
+    if (token.toLowerCase() === "fill") { fill = COLOR_TOKEN.test(tokens[index + 1] || "") ? tokens[++index].toLowerCase() : true; continue; }
     if (COLOR_TOKEN.test(token)) { color = token.toLowerCase(); continue; }
     rest.push(token);
   }
@@ -298,22 +408,30 @@ function parseInk(verb, restRaw, picture) {
     points.push(point.point);
   }
   const numbers = rest.filter((token) => !parsePair(token)).map(parseNumber);
-  const shape = verb === "box" ? "rect" : pointing ? "point" : verb;
   if (shape === "point") {
     if (points.length !== 1) return { error: "Use point X,Y [COLOR] : TEXT." };
     return { kind: "action", op: "ink", shape, points, text, color, id };
   }
   if (shape === "label") {
     if (points.length !== 1) return { error: "Use label X,Y [COLOR] : TEXT." };
-    return { kind: "action", op: "ink", shape, points, text, color, id };
+    return { kind: "action", op: "ink", shape, points, text, color, id, ...(size > 0 ? { size } : {}), ...(plain ? { plain } : {}) };
   }
   if (shape === "circle") {
     const radius = numbers[0];
     if (points.length !== 1 || !(radius > 0)) return { error: "Use circle X,Y R [COLOR]." };
-    return { kind: "action", op: "ink", shape, points, radius, color, width, id };
+    return { kind: "action", op: "ink", shape, points, radius, color, width, id, ...(fill ? { fill } : {}) };
+  }
+  if (shape === "arc") {
+    const [radius, start, end] = numbers;
+    if (points.length !== 1 || !(radius > 0) || !finite(start) || !finite(end)) return { error: "Use arc X,Y R START END [COLOR], with the angles in degrees." };
+    return { kind: "action", op: "ink", shape, points, radius, start, end, color, width, id };
+  }
+  if (shape === "polyline" || shape === "pen") {
+    if (points.length < 2 || points.length > 200) return { error: `Use ${shape} with 2 to 200 points: ${shape} X1,Y1 X2,Y2 X3,Y3 [COLOR].` };
+    return { kind: "action", op: "ink", shape, points, color, width, id };
   }
   if (points.length !== 2) return { error: `Use ${shape} X1,Y1 X2,Y2 [COLOR].` };
-  return { kind: "action", op: "ink", shape, points, color, width, id };
+  return { kind: "action", op: "ink", shape, points, color, width, id, ...(fill ? { fill } : {}) };
 }
 
 const MODIFIERS = new Map([
@@ -364,6 +482,8 @@ function partialText(line) {
 
 module.exports = {
   GRAMMAR_HELP,
+  TASK_HELP,
+  SYSTEM_SHORTCUTS,
   parseLine,
   parsePair,
   moveDurationMs,

@@ -5,7 +5,7 @@ root="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$root/bin"
 xcrun clang -fobjc-arc -fmodules -O2 -Wall \
   "$root/native/livedesk.m" \
-  -framework AppKit -framework Carbon -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework QuartzCore \
+  -framework AppKit -framework AVFoundation -framework Carbon -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework QuartzCore \
   -framework Foundation -framework ImageIO -framework ApplicationServices -weak_framework ScreenCaptureKit \
   -o "$root/bin/livedesk.tmp"
 codesign --force --sign - --identifier dev.glide.livedesk "$root/bin/livedesk.tmp" >/dev/null
