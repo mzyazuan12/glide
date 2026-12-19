@@ -144,24 +144,55 @@ test("a parse error stops the reply and the model sees why", async () => {
   assert.match(model.calls[1].at(-1).content[0].text, /Unknown command "i"/);
 });
 
-test("user input pauses the loop and skips queued commands", async () => {
-  const desk = new FakeDesk();
-  let firstSleep = true;
-  desk.onRequest = async (payload) => {
-    if (payload.op === "sleep" && firstSleep) {
-      firstSleep = false;
-      desk.emit("user", { kind: "mouse" });
-      return { ok: false, code: "cancelled", error: "Interrupted." };
-    }
-    return { ok: true, t: ++desk.clock };
+test("the user's keyboard stops the reply; their mouse stops only what needs the pointer", async () => {
+  const takenBy = async (kind) => {
+    const desk = new FakeDesk();
+    desk.onRequest = async (payload) => {
+      if (payload.op === "key") desk.emit("user", { kind, t: 40 });
+      return { ok: true, t: ++desk.clock };
+    };
+    const model = scriptedModel(["key a\ntext words being typed\nclick 200,200\ntext more", "done resumed"], { lineDelayMs: 5 });
+    const session = new LiveControlSession({ desk, model, options: { maxSeconds: 10, resumeAfterMs: 50 } });
+    const result = await session.run({ task: "t" });
+    assert.equal(result.status, "done");
+    assert.equal(result.timing.interruptions, 1);
+    return { ops: desk.requests.map((request) => request.text || request.op), told: model.calls[1].at(-1).content[0].text };
   };
-  const model = scriptedModel(["sleep 50\ntext typed-after-takeover\ntext more", "done resumed"], { lineDelayMs: 5 });
-  const session = new LiveControlSession({ desk, model, options: { maxSeconds: 10, resumeAfterMs: 50 } });
-  const result = await session.run({ task: "t" });
-  assert.equal(result.status, "done");
-  assert.ok(!desk.requests.some((request) => request.op === "text"), "queued text never ran after the takeover");
-  assert.equal(result.timing.interruptions, 1);
-  assert.match(model.calls[1].at(-1).content[0].text, /The user used the mouse/);
+  const typed = await takenBy("key");
+  assert.ok(!typed.ops.some((op) => /words|more|click/.test(op)), "nothing queued ran after the user typed");
+  assert.match(typed.told, /The user used the keyboard/);
+  const moved = await takenBy("mouse");
+  assert.ok(moved.ops.includes("words being typed"), "typing goes on under a moving mouse");
+  assert.ok(!moved.ops.some((op) => /more|click/.test(op)), "the click and what follows give way");
+  assert.match(moved.told, /The user moved the mouse, so "click 200,200"/);
+  assert.match(moved.told, /2 of 3 commands ran|2 of 4 commands ran/);
+});
+
+test("long text is typed while it is written, exactly once and in order", async () => {
+  const desk = new FakeDesk();
+  const words = "The quick brown fox jumps over the lazy dog. Then it \\\\ rests.  ";
+  const model = { calls: 0, async *stream() {
+    if (model.calls++) { yield { text: "done ok\n" }; return; }
+    for (const piece of `text ${words}\ntext "quoted words stay whole"\nkey enter\n`.match(/[\s\S]{1,7}/g)) { await new Promise((resolve) => setTimeout(resolve, 2)); yield { text: piece }; }
+  } };
+  await new LiveControlSession({ desk, model, options: { typeAheadChars: 10 } }).run({ task: "t" });
+  const sent = desk.requests.filter((request) => ["text", "key"].includes(request.op));
+  const { parseLine } = require("../src/grammar");
+  const typed = sent.filter((request) => request.op === "text").map((request) => request.text);
+  assert.ok(typed.length >= 4, "in pieces");
+  assert.equal(typed.join(""), `${parseLine(`text ${words}`, { picture: desk.picture }).text}quoted words stay whole`);
+  assert.equal(sent.at(-1).op, "key");
+});
+
+test("a pause counts the time since the last command", async () => {
+  const desk = new FakeDesk();
+  const model = scriptedModel(["key a", "sleep 60\nsleep 5000\nkey b", "done ok"], { lineDelayMs: 80 });
+  const began = Date.now();
+  await new LiveControlSession({ desk, model }).run({ task: "t" });
+  const sleeps = desk.requests.filter((request) => request.op === "sleep").map((request) => request.ms);
+  assert.equal(sleeps.length, 1, "60 ms had passed while the reply was on its way");
+  assert.ok(sleeps[0] > 4000 && sleeps[0] <= 5000);
+  assert.ok(Date.now() - began < 2000);
 });
 
 test("Escape twice ends the session", async () => {
@@ -186,6 +217,30 @@ test("identical replies on an unchanging screen end the run", async () => {
   assert.equal(result.status, "failed");
   assert.match(result.summary, /repeating/);
   assert.match(model.calls[3].at(-1).content[0].text, /exact reply 3 times/);
+});
+
+test("a small effect, like a counter going up, is an effect", async () => {
+  const desk = new FakeDesk();
+  desk.frame.change = 0; // far too small for the coarse measure
+  desk.changedBetween = () => ({ x: 604, y: 450, w: 9, h: 11 });
+  const model = scriptedModel([...Array(12).fill("click 500,450"), "done twelve"], { lineDelayMs: 1 });
+  const session = new LiveControlSession({ desk, model, options: { maxSeconds: 10 } });
+  const result = await session.run({ task: "press +1 twelve times" });
+  assert.equal(result.status, "done");
+  assert.equal(desk.requests.filter((request) => request.op === "click").length, 12);
+  const told = (call) => model.calls[call].at(-1).content[0].text;
+  assert.match(told(1), /Changed on screen since your last picture: 9x11 at 604,450/);
+  assert.doesNotMatch(told(9), /did not change/);
+  assert.match(told(9), /exact reply 9 times\. Go on only if/);
+});
+
+test("the desk adds up what changed between two pictures", () => {
+  const { LiveDesk } = require("../src/desk");
+  const desk = new LiveDesk({ helperPath: "/nowhere" });
+  desk.spots = [{ seq: 1, spot: { x: 0, y: 0, w: 900, h: 900 } }, { seq: 2, spot: null }, { seq: 3, spot: { x: 10, y: 20, w: 5, h: 5 } }, { seq: 4, spot: { x: 30, y: 10, w: 10, h: 4 } }];
+  assert.deepEqual(desk.changedBetween(1, 4), { x: 10, y: 10, w: 30, h: 15 });
+  assert.equal(desk.changedBetween(1, 2), null);
+  assert.equal(desk.changedBetween(1, 6), undefined, "a picture is missing");
 });
 
 test("only the newest pictures stay in the model's context", async () => {
@@ -275,3 +330,97 @@ test("clicking a display thumbnail peeks instead of clicking, and ink maps to de
   assert.match(model.calls[0].at(-1).content[0].text, /Other displays .*1 at 1000,0 280x160/);
 });
 
+test("grammar: point takes words, a colour and an id, or nothing but the place", () => {
+  assert.deepEqual(parseLine("point 640,300 : Save your work", { picture: PICTURE }), { kind: "action", op: "ink", shape: "point", points: [{ x: 640, y: 300 }], text: "Save your work", color: null, id: null });
+  assert.deepEqual(parseLine("point at 10,20 red id a : Time: 12:30", { picture: PICTURE }), { kind: "action", op: "ink", shape: "point", points: [{ x: 10, y: 20 }], text: "Time: 12:30", color: "red", id: "a" });
+  assert.equal(parseLine("highlight 10,20", { picture: PICTURE }).text, null);
+  assert.match(parseLine("point the button", { picture: PICTURE }).error, /Use point/);
+  assert.match(parseLine("point 5000,20 : far", { picture: PICTURE }).error, /outside the picture/);
+});
+
+class InkDesk extends FakeDesk {
+  constructor(frames = []) { super(); this.frames = frames; this.drawn = new Map(); this.history = []; }
+  async axAt(x, y) {
+    const frame = this.frames.find((f) => x >= f.x && x < f.x + f.w && y >= f.y && y < f.y + f.h);
+    return frame ? { ok: true, element: { role: "AXButton", frame } } : { ok: false, code: "ax_none" };
+  }
+  async draw(spec) { this.drawn.set(spec.id, spec); this.history.push(spec.id); return { ok: true }; }
+  async erase(id) { if (id) this.drawn.delete(id); else this.drawn.clear(); return { ok: true }; }
+}
+
+test("point outlines the control under it, with its words beside it and clear of other marks", async () => {
+  const buttons = [0, 1, 2, 3].map((n) => ({ x: 100 + n * 60, y: 100, w: 50, h: 24 }));
+  const desk = new InkDesk(buttons);
+  // Aimed a few pixels off centre on purpose.
+  const model = scriptedModel([`${buttons.map((b, n) => `point ${b.x + 9},${b.y + 19} id b${n} : Button number ${n}`).join("\n")}\ndone Labelled four buttons.`], { lineDelayMs: 1 });
+  const result = await new LiveControlSession({ desk, model }).run({ task: "label the buttons" });
+  assert.equal(result.status, "done");
+  assert.equal(result.marks, 4);
+  assert.ok(result.marksStayMs >= 8000);
+  assert.equal(desk.requests.some((request) => ["move", "click", "down"].includes(request.op)), false, "pointing never touches the mouse");
+  const { labelSize, overlap } = require("../src/callouts");
+  const boxes = [];
+  buttons.forEach((button, n) => {
+    const ring = desk.drawn.get(`b${n}:ring`);
+    assert.deepEqual([ring.x1, ring.y1, ring.x2, ring.y2], [button.x - 4, button.y - 4, button.x + 54, button.y + 28]);
+    const label = desk.drawn.get(`b${n}:label`);
+    boxes.push({ x: label.x, y: label.y, ...labelSize(label.text) });
+  });
+  for (const box of boxes) {
+    for (const button of buttons) assert.equal(overlap(box, button), 0, "a label covers no button");
+    for (const other of boxes) if (other !== box) assert.equal(overlap(box, other), 0, "labels do not cover each other");
+  }
+});
+
+test("point without a known control marks the spot, and labels stay on screen at the edges", () => {
+  const { placeCallout, targetFrame } = require("../src/callouts");
+  const bounds = { x: 0, y: 0, w: 1440, h: 900 };
+  const loose = targetFrame({ x: 1430, y: 890 }, { element: { frame: { x: 0, y: 0, w: 1440, h: 900 } } }, bounds);
+  assert.equal(loose.exact, false, "a whole window is not the thing pointed at");
+  const { label } = placeCallout({ frame: loose, text: "Bottom right corner", bounds });
+  assert.ok(label.x >= 0 && label.y >= 0 && label.x + label.w <= 1440 && label.y + label.h <= 900);
+});
+
+test("erase and scrolling take the marks of a point down whole", async () => {
+  const desk = new InkDesk([{ x: 90, y: 90, w: 40, h: 20 }]);
+  const model = scriptedModel(["point 100,100 id a : One\npoint 300,300 id b : Two\nerase a\nlook", "scroll 200\ndone ok"], { lineDelayMs: 1 });
+  const session = new LiveControlSession({ desk, model });
+  const result = await session.run({ task: "x" });
+  assert.ok(desk.history.includes("a:ring") && desk.history.includes("b:label"));
+  assert.equal(desk.drawn.size, 0);
+  assert.equal(result.marks, 0);
+  assert.equal(result.marksStayMs, 0);
+});
+
+test("moving the mouse does not hold up pointing, but still comes before the first click", async () => {
+  const pointing = new InkDesk();
+  const marks = scriptedModel(["point 100,100 : One\npoint 300,300 : Two\npoint 500,500 : Three\ndone ok"], { lineDelayMs: 20 });
+  const timer = setInterval(() => pointing.emit("user", { kind: "mouse" }), 5);
+  const first = await new LiveControlSession({ desk: pointing, model: marks }).run({ task: "x" });
+  clearInterval(timer);
+  assert.equal(first.status, "done");
+  assert.equal(first.timing.replies, 1);
+  assert.equal(first.marks, 3);
+  assert.ok(first.timing.elapsedMs < 1000);
+
+  const clicking = new InkDesk();
+  const model = scriptedModel(["point 100,100 : One\nclick 200,200\ndone early", "click 200,200\ndone clicked"], { lineDelayMs: 10 });
+  const session = new LiveControlSession({ desk: clicking, model, options: { resumeAfterMs: 200 } });
+  setTimeout(() => clicking.emit("user", { kind: "mouse" }), 8);
+  const second = await session.run({ task: "x" });
+  assert.match(JSON.stringify(model.calls[1] || []), /user was moving the mouse/);
+  assert.equal(second.summary, "clicked");
+  assert.equal(clicking.requests.filter((request) => request.op === "click").length, 1);
+});
+
+test("scrolling while it points: one fresh reply once it settles, and no marks left from before", async () => {
+  const desk = new InkDesk();
+  const model = scriptedModel(["point 100,100 id old : Old place\npoint 300,300 : B\npoint 500,500 : C\ndone early", "point 100,200 id new : New place\ndone ok"], { lineDelayMs: 15 });
+  const timer = setInterval(() => desk.emit("user", { kind: "scroll" }), 20);
+  setTimeout(() => clearInterval(timer), 300);
+  const result = await new LiveControlSession({ desk, model }).run({ task: "x" });
+  assert.equal(result.summary, "ok");
+  assert.equal(model.calls.length, 2);
+  assert.equal(result.marks, 1);
+  assert.deepEqual([...desk.drawn.keys()], ["new:ring", "new:label"]);
+});

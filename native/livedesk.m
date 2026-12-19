@@ -56,7 +56,7 @@
 //   {"ev":"ready","pid":..,"accessibility":0|1}
 //   {"ev":"started","display":{id,x,y,w,h,scale},"picture":{"w":..,"h":..},"fps":..,
 //    "mode":"all"|"one","displays":[{id,x,y,w,h,scale}],"main":id,"layout":[...],"selfExcluded":bool}
-//   {"ev":"frame","seq":n,"path":"...","t":s,"w":..,"h":..,"change":f,"cursor":{x,y},"main":id,
+//   {"ev":"frame","seq":n,"path":"...","t":s,"w":..,"h":..,"change":f,"spot":{x,y,w,h,pixels}|null,"cursor":{x,y},"main":id,
 //    "layout":[{"displayId":..,"kind":"main"|"thumb","rect":{x,y,w,h},"bounds":{x,y,w,h},"stale":bool,"pointer":bool}]}
 //      rect: picture pixels; bounds: desktop points (CGDisplayBounds).
 //   {"ev":"user","kind":"mouse|click|key|scroll","t":s}
@@ -200,6 +200,7 @@ static NSDictionary *rectJSON(CGRect rect) {
 // ---------------------------------------------------------------- input state
 
 static dispatch_queue_t gInputQueue;
+static atomic_bool gPointerBusy = false;       // a move, click, drag or scroll is running
 static atomic_ullong gGeneration = 0;      // bumped by cancel / user input
 static atomic_bool gArmed = false;
 static double gLastUserReport = 0;
@@ -506,7 +507,16 @@ static void liveReview(NSDictionary *request, unsigned long long generation) {
   }
 }
 
+static void runInput(NSDictionary *request, unsigned long long generation);
+
 static void executeInput(NSDictionary *request, unsigned long long generation) {
+  BOOL pointer = [@[@"move", @"moveRel", @"down", @"up", @"click", @"scroll", @"review"] containsObject:request[@"op"] ?: @""];
+  atomic_store(&gPointerBusy, pointer);
+  runInput(request, generation);
+  atomic_store(&gPointerBusy, false);
+}
+
+static void runInput(NSDictionary *request, unsigned long long generation) {
   id requestId = request[@"id"];
   NSString *op = request[@"op"];
   if (atomic_load(&gGeneration) != generation) {
@@ -638,8 +648,13 @@ static uint32_t gSwallowedKeys = 0;       // main thread; bit 0 Tab, bit 1 Escap
 static void noteUser(NSString *kind) {
   if (!atomic_load(&gArmed)) return;
   double now = liveNow();
-  atomic_fetch_add(&gGeneration, 1);
-  dispatch_async(gInputQueue, ^{ liveReleaseAll(); });
+  // Moving the mouse stops what uses the pointer. Typing, keys and pauses go
+  // on: the two do not meet, and the caller decides about the next click.
+  BOOL meets = ![kind isEqualToString:@"mouse"] || atomic_load(&gPointerBusy) || gHeldButtons;
+  if (meets) {
+    atomic_fetch_add(&gGeneration, 1);
+    dispatch_async(gInputQueue, ^{ liveReleaseAll(); });
+  }
   if (now - gLastUserReport < 0.2) return;
   gLastUserReport = now;
   liveEmit(@{ @"ev": @"user", @"kind": kind, @"t": @(now) });
@@ -807,6 +822,51 @@ static int liveGridChanged(const uint8_t *previous, const uint8_t *next) {
   return changed;
 }
 
+// The grid above averages 21x24 pixels into one number, so a typed letter or a
+// counter going from 5 to 6 does not show in it. This compares every pixel.
+typedef struct { long pixels; int minX, minY, maxX, maxY; } GlideLiveDiff;
+
+@interface GlideLivePlane : NSObject
+// Differences from the picture of the last call, which this one replaces.
+// Pixels inside `without` (two rectangles) are not counted.
+- (GlideLiveDiff)diff:(const uint8_t *)base width:(size_t)width height:(size_t)height stride:(size_t)stride without:(const CGRect *)without;
+@end
+@implementation GlideLivePlane { NSMutableData *_luma; size_t _width, _height; }
+- (GlideLiveDiff)diff:(const uint8_t *)base width:(size_t)width height:(size_t)height stride:(size_t)stride without:(const CGRect *)without {
+  GlideLiveDiff diff = { 0, INT_MAX, INT_MAX, -1, -1 };
+  BOOL fresh = !_luma || _width != width || _height != height;
+  if (fresh) { _luma = [NSMutableData dataWithLength:width * height]; _width = width; _height = height; }
+  uint8_t *luma = _luma.mutableBytes;
+  uint8_t *line = malloc(width);
+  if (!line) return diff;
+  for (size_t y = 0; y < height; y += 1) {
+    const uint8_t *row = base + y * stride;
+    uint8_t *old = luma + y * width;
+    for (size_t x = 0; x < width; x += 1) line[x] = (uint8_t)((row[x * 4 + 2] * 2u + row[x * 4 + 1] * 5u + row[x * 4]) >> 3);
+    if (!fresh && memcmp(line, old, width) != 0) {
+      for (size_t x = 0; x < width; x += 1) {
+        if (abs((int)line[x] - (int)old[x]) <= 12) continue;
+        if (without && (CGRectContainsPoint(without[0], CGPointMake(x, y)) || CGRectContainsPoint(without[1], CGPointMake(x, y)))) continue;
+        diff.pixels += 1;
+        if ((int)x < diff.minX) diff.minX = (int)x;
+        if ((int)x > diff.maxX) diff.maxX = (int)x;
+        if ((int)y < diff.minY) diff.minY = (int)y;
+        if ((int)y > diff.maxY) diff.maxY = (int)y;
+      }
+    }
+    memcpy(old, line, width);
+  }
+  free(line);
+  if (fresh) diff = (GlideLiveDiff){ (long)(width * height), 0, 0, (int)width - 1, (int)height - 1 };
+  return diff;
+}
+@end
+
+// A text caret going on or off says nothing about what the agent did.
+static BOOL liveIsCaret(GlideLiveDiff diff) {
+  return diff.pixels > 0 && diff.maxX - diff.minX < 3 && diff.maxY - diff.minY < 40;
+}
+
 static void liveFreeCopy(void *info, const void *data, size_t size) {
   (void)info; (void)size;
   free((void *)data);
@@ -894,8 +954,7 @@ static NSDictionary *displayJSON(CGDirectDisplayID displayID, CGRect bounds, dou
 @end
 
 @implementation GlideDisplaySlot {
-  uint8_t _thumb[kThumbW * kThumbH];
-  BOOL _hasThumb;
+  GlideLivePlane *_plane;
   CGImageRef _image;
 }
 
@@ -929,11 +988,8 @@ static NSDictionary *displayJSON(CGDirectDisplayID displayID, CGRect bounds, dou
   size_t stride = CVPixelBufferGetBytesPerRow(buffer);
   BOOL changed = YES;
   if (base && width >= (size_t)kThumbW && height >= (size_t)kThumbH) {
-    uint8_t next[kThumbW * kThumbH];
-    liveLumaGrid(base, width, height, stride, next);
-    changed = !_hasThumb || liveGridChanged(_thumb, next) > 0;
-    memcpy(_thumb, next, sizeof(next));
-    _hasThumb = YES;
+    if (!_plane) _plane = [[GlideLivePlane alloc] init];
+    changed = [_plane diff:base width:width height:height stride:stride without:NULL].pixels > 0;
   }
   CGImageRef image = (base && (changed || !_image)) ? liveCopyImage(base, width, height, stride) : NULL;
   CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
@@ -961,6 +1017,8 @@ static NSDictionary *displayJSON(CGDirectDisplayID displayID, CGRect bounds, dou
   CGContextRef _context;
   uint8_t _thumb[kThumbW * kThumbH];
   BOOL _hasThumb;
+  GlideLivePlane *_plane;
+  CGPoint _lastPointer; // picture pixels
   double _lastEmit;
   BOOL _sampleSinceEmit;
   unsigned long long _seq;
@@ -1319,7 +1377,23 @@ static NSDictionary *displayJSON(CGDirectDisplayID displayID, CGRect bounds, dou
   double change = _hasThumb ? (double)liveGridChanged(_thumb, next) / (kThumbW * kThumbH) : 1;
   memcpy(_thumb, next, sizeof(next));
   _hasThumb = YES;
-  if (change <= 0 && !layoutChanged && !heartbeatDue) return;
+  // The pointer is in the picture. Where it was and is does not count, unless it
+  // stayed put: then what changed under it is the app's doing (a checkbox).
+  CGPoint arrow = CGPointMake(-1000, -1000);
+  for (GlideRegion *region in regions) {
+    if (!region.main || region.slot.bounds.size.width <= 0) continue;
+    CGPoint at = liveCursor();
+    arrow.x = region.rect.origin.x + (at.x - region.slot.bounds.origin.x) * region.rect.size.width / region.slot.bounds.size.width;
+    arrow.y = region.rect.origin.y + (at.y - region.slot.bounds.origin.y) * region.rect.size.height / region.slot.bounds.size.height;
+  }
+  BOOL moved = hypot(arrow.x - _lastPointer.x, arrow.y - _lastPointer.y) > 1;
+  CGRect arrows[2] = { CGRectMake(arrow.x - 8, arrow.y - 8, 28, 32), CGRectMake(_lastPointer.x - 8, _lastPointer.y - 8, 28, 32) };
+  _lastPointer = arrow;
+  if (!_plane) _plane = [[GlideLivePlane alloc] init];
+  GlideLiveDiff diff = [_plane diff:CGBitmapContextGetData(_context) width:_pictureW height:_pictureH stride:CGBitmapContextGetBytesPerRow(_context) without:moved ? arrows : NULL];
+  BOOL caret = liveIsCaret(diff);
+  if (change <= 0 && !moved && (diff.pixels == 0 || caret) && !layoutChanged && !heartbeatDue) return;
+  NSDictionary *spot = diff.pixels > 0 && !caret ? @{ @"x": @(diff.minX), @"y": @(diff.minY), @"w": @(diff.maxX - diff.minX + 1), @"h": @(diff.maxY - diff.minY + 1), @"pixels": @(diff.pixels) } : nil;
   CGImageRef image = CGBitmapContextCreateImage(_context);
   if (!image) return;
   _lastEmit = now;
@@ -1347,7 +1421,7 @@ static NSDictionary *displayJSON(CGDirectDisplayID displayID, CGRect bounds, dou
     if (written && rename(temp.fileSystemRepresentation, path.fileSystemRepresentation) == 0) {
       liveEmit(@{
         @"ev": @"frame", @"seq": @(seq), @"path": path, @"t": @(now), @"w": @(width), @"h": @(height),
-        @"change": @(change), @"encodeMs": @((liveNow() - now) * 1000.0),
+        @"change": @(change), @"spot": spot ?: NSNull.null, @"encodeMs": @((liveNow() - now) * 1000.0),
         @"cursor": @{ @"x": @(cursor.x), @"y": @(cursor.y) },
         @"main": @(mainID), @"layout": layout,
       });

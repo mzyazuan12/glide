@@ -69,6 +69,7 @@ class LiveDesk extends EventEmitter {
     this.pending = new Map();
     this.frame = null;
     this.frameWaiters = new Set();
+    this.spots = []; // what changed, per picture
     this.display = null;
     this.picture = null;
     this.layout = null;
@@ -163,6 +164,8 @@ class LiveDesk extends EventEmitter {
         break;
       case "frame": {
         this.frame = { ...message, receivedAt: Date.now() };
+        this.spots.push({ seq: message.seq, spot: message.spot === undefined ? undefined : message.spot || null });
+        if (this.spots.length > 400) this.spots.splice(0, 200);
         if (Array.isArray(message.layout)) this.layout = message.layout;
         for (const waiter of [...this.frameWaiters]) waiter(this.frame);
         this.emit("frame", this.frame);
@@ -274,6 +277,24 @@ class LiveDesk extends EventEmitter {
 
   latestFrame() { return this.frame; }
 
+  // What changed in the pictures after `from` up to `to` (sequence numbers), in
+  // picture pixels: {x,y,w,h}, null when nothing did, undefined when unknown.
+  // The pointer itself and a blinking caret are left out.
+  changedBetween(from, to) {
+    const rows = this.spots.filter((row) => row.seq > from && row.seq <= to);
+    if (rows.some((row) => row.spot === undefined) || to - from > rows.length) return undefined;
+    let box = null;
+    for (const { spot } of rows) {
+      if (!spot) continue;
+      const right = Math.max(box ? box.x + box.w : 0, spot.x + spot.w);
+      const bottom = Math.max(box ? box.y + box.h : 0, spot.y + spot.h);
+      const x = Math.min(box ? box.x : spot.x, spot.x);
+      const y = Math.min(box ? box.y : spot.y, spot.y);
+      box = { x, y, w: right - x, h: bottom - y };
+    }
+    return box;
+  }
+
   // First frame captured after monotonic time `after` (helper clock), or the
   // newest frame when none arrives in time: the screen did not change.
   waitForFrame({ after = 0, timeoutMs = 800 } = {}) {
@@ -360,7 +381,28 @@ class LiveDesk extends EventEmitter {
     return display.w / picture.w;
   }
 
+  // Keeps the ink up after a run, with no input of ours: until the time is
+  // over, the user clicks, scrolls or presses Escape twice, or the screen
+  // under it changes. Then the helper exits.
+  linger(ms) {
+    if (!this.child || this.closed) return;
+    const end = () => this.stop();
+    clearTimeout(this.lingerTimer);
+    this.lingerTimer = setTimeout(end, ms);
+    this.lingerTimer.unref?.();
+    this.on("user", (event) => { if (event?.kind === "click" || event?.kind === "scroll") end(); });
+    this.on("escape2", end);
+    // A jump of the picture to another display is not a change of this one.
+    let main = this.frame?.main;
+    this.on("frame", (frame) => {
+      if (frame.main === main && (frame.change ?? 0) > 0.4) end();
+      main = frame.main;
+    });
+    this.arm(true);
+  }
+
   stop() {
+    clearTimeout(this.lingerTimer);
     if (!this.child) return;
     try { this.child.stdin.end(); } catch { /* closed */ }
     const child = this.child;

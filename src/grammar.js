@@ -32,7 +32,8 @@ const GRAMMAR_HELP = [
   "wait until T          wait until monotonic time T (seconds, from the message header)",
   "confirm MS X,Y LABEL  show the user what you are about to do at X,Y for MS ms before doing it",
   "peek N                show display N (from the header) large in the next picture",
-  "label X,Y [COLOR] : TEXT          ink for the user (they see it, you do not)",
+  "point X,Y [COLOR] : TEXT          point the user at the thing at X,Y: outlines that control and puts TEXT beside it",
+  "label X,Y [COLOR] : TEXT          free text with its top-left corner at X,Y (ink: the user sees it, you do not)",
   "arrow X1,Y1 X2,Y2 [COLOR] / line X1,Y1 X2,Y2 [COLOR]",
   "circle X,Y R [COLOR] / rect X1,Y1 X2,Y2 [COLOR]",
   "erase [ID]            remove ink (all when no ID); add id NAME to any ink line to name it",
@@ -236,7 +237,7 @@ function parseLine(line, { picture = null } = {}) {
       if (!(Number.isInteger(index) && index >= 0 && index <= 16)) return { error: "Use peek N with a display number from the header (0 follows the pointer again)." };
       return { kind: "action", op: "peek", index };
     }
-    case "label": case "arrow": case "line": case "circle": case "rect": case "box": case "erase":
+    case "point": case "highlight": case "label": case "arrow": case "line": case "circle": case "rect": case "box": case "erase":
       return parseInk(verb, restRaw, picture);
     case "look": case "observe": case "refresh":
       return { kind: "look" };
@@ -249,7 +250,7 @@ function parseLine(line, { picture = null } = {}) {
     case "fail": case "stuck": case "giveup":
       return { kind: "fail", text: restRaw.trim().slice(0, 800) };
     default:
-      return { error: `Unknown command "${verb}". Commands: move, nudge, click, double, down, up, drag, scroll, key, hold, let, release, text, sleep, look, note, say, done, fail.` };
+      return { error: `Unknown command "${verb}". Commands: move, nudge, click, double, down, up, drag, scroll, key, hold, let, release, text, sleep, point, label, arrow, circle, rect, erase, look, note, say, done, fail.` };
   }
 }
 
@@ -259,6 +260,16 @@ const COLOR_TOKEN = /^(?:#[0-9a-f]{6}(?:[0-9a-f]{2})?|red|orange|yellow|green|bl
 function parseInk(verb, restRaw, picture) {
   let text = null;
   let body = String(restRaw || "");
+  const pointing = verb === "point" || verb === "highlight";
+  if (pointing) {
+    // "point at 640,300 red : Save" and a bare "point 640,300" both work.
+    body = body.replace(/^\s*(?:at|to)\s+/i, "");
+    const colon = body.indexOf(":");
+    if (colon >= 0) {
+      text = body.slice(colon + 1).trim().slice(0, 200) || null;
+      body = body.slice(0, colon);
+    }
+  }
   if (verb === "label") {
     const colon = body.indexOf(":");
     if (colon < 0) return { error: "Use label X,Y [COLOR] : TEXT." };
@@ -287,7 +298,11 @@ function parseInk(verb, restRaw, picture) {
     points.push(point.point);
   }
   const numbers = rest.filter((token) => !parsePair(token)).map(parseNumber);
-  const shape = verb === "box" ? "rect" : verb;
+  const shape = verb === "box" ? "rect" : pointing ? "point" : verb;
+  if (shape === "point") {
+    if (points.length !== 1) return { error: "Use point X,Y [COLOR] : TEXT." };
+    return { kind: "action", op: "ink", shape, points, text, color, id };
+  }
   if (shape === "label") {
     if (points.length !== 1) return { error: "Use label X,Y [COLOR] : TEXT." };
     return { kind: "action", op: "ink", shape, points, text, color, id };
@@ -332,8 +347,19 @@ function moveDurationMs(distance, speed, preset = "balanced") {
   if (speed === Infinity) return 0;
   if (finite(speed) && speed > 0) return Math.min(5000, (distance / speed) * 1000);
   if (preset === "fast") return 0;
-  if (preset === "deliberate") return Math.min(900, 120 + 160 * Math.log2(1 + distance / 150));
-  return Math.min(320, 40 + 70 * Math.log2(1 + distance / 150));
+  // Far moves are quicker per point than near ones; a 600-point move runs at
+  // the preset's rate (points per second).
+  const rate = preset === "deliberate" ? 2600 : 5200;
+  return (1000 * 600 * Math.log(1 + distance / 100)) / Math.log(7) / rate;
+}
+
+// The words of a `text` line that is still being written, as far as they are
+// certain: a trailing space (it may be the line's end) or half an escape
+// stays back, and a quoted text waits for its closing quote.
+function partialText(line) {
+  const match = /^\s*(?:text|type|write)\s([\s\S]*)$/i.exec(String(line || ""));
+  if (!match || /^"/.test(match[1])) return "";
+  return unescapeText(match[1].replace(/[\s\\]+$/, "")).slice(0, MAX_TEXT);
 }
 
 module.exports = {
@@ -341,5 +367,6 @@ module.exports = {
   parseLine,
   parsePair,
   moveDurationMs,
+  partialText,
   normalizeKey,
 };

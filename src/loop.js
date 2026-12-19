@@ -11,8 +11,9 @@
 // against a simulated screen.
 
 const fs = require("node:fs");
-const { parseLine, moveDurationMs, GRAMMAR_HELP } = require("./grammar");
+const { parseLine, moveDurationMs, partialText, GRAMMAR_HELP } = require("./grammar");
 const { LineStream } = require("./line-stream");
+const { placeCallout, targetFrame, lingerMs, overlap, LABEL_SIZE } = require("./callouts");
 
 const DEFAULTS = Object.freeze({
   maxSeconds: 180,
@@ -21,7 +22,8 @@ const DEFAULTS = Object.freeze({
   maxTokens: 700,
   settleMs: 120,          // a picture must be this much newer than the last action
   frameWaitMs: 700,       // no newer picture by then: the screen did not change
-  resumeAfterMs: 1500,    // quiet time after the user's own input before resuming
+  resumeAfterMs: 350,     // quiet time after the user's own input before resuming; the next picture is always newer than that input
+  typeAheadChars: 16,     // long text is typed while it is still being written
   imagesKept: 2,          // pictures kept in the model's context
   exchangesKept: 8,       // command/feedback exchanges kept in context
   pointerPreset: "balanced",
@@ -54,7 +56,8 @@ function liveSystemPrompt({ task, picture, extraRules = "" }) {
     "- The moment the picture shows the goal reached, write done with one sentence about what you did; do not look again to make sure. If it cannot be done, write fail with the reason.",
     "- Write look only while something you started is still changing (loading, animating). Never send look twice in a row on a screen that did not change.",
     "- say is for something the user must know now; keep it to one short line.",
-    "- To show the user something, use ink (label, arrow, circle, rect). Ink is drawn on their screen only; it never appears in your pictures.",
+    "- To show the user something, use point: one line per thing, aimed at its center. Glide outlines the control and places the words, so never work out label positions yourself. Use arrow, circle, rect and label for anything point does not cover. Ink is drawn on their screen only; it never appears in your pictures, so do not look for it or draw it again.",
+    "- When the task is to point at, label, highlight or explain things on screen, do not click them: write every point line in one reply, then done. The marks stay up after you finish. If the task also asks you to act, act first, then point at what is on screen at the end.",
     "- Before a click that sends, pays, deletes or publishes, write confirm 3000 X,Y LABEL first so the user can stop it. Clicks on such buttons are also paused automatically.",
     "- Other displays, when there are any, appear as small thumbnails listed in the header; write peek N to see one large.",
     extraRules ? `- ${extraRules}` : "",
@@ -62,6 +65,11 @@ function liveSystemPrompt({ task, picture, extraRules = "" }) {
     `Task: ${task}`,
   ].filter((line) => line !== null).join("\n");
 }
+
+// Commands that move or press the pointer: the user's own mouse stops these.
+const POINTER_OPS = new Set(["move", "moveBy", "nudge", "click", "down", "up", "drag", "scroll"]);
+
+const TAKEN = Object.freeze({ ok: false, code: "cancelled", error: "the user moved the mouse, so this was not done" });
 
 function median(values) {
   const sorted = values.filter((value) => Number.isFinite(value)).sort((a, b) => a - b);
@@ -91,12 +99,19 @@ class LiveControlSession {
     this.turnAbort = null;
     this.stopped = null;          // reason once the session must end
     this.userInputAt = 0;
+    this.disturbedAt = 0;
+    this.usesInput = false;       // it has moved, clicked or typed in this run
     this.pendingFeedback = [];
-    this.repeat = { text: "", count: 0 };
+    this.repeat = { text: "", count: 0, sent: 0 }; // sent in a row; count: without any effect
+    this.sent = null;             // the last reply and the picture it answered
     this.idleReplies = 0;         // replies in a row that ran no command
     this.steering = [];           // what the user said during the run
     this.task = "";
     this.lastFirstTokenMs = null;
+    this.actedAt = 0;             // when the last command finished
+    this.pointerTaken = false;    // the user moved the mouse during this reply
+    this.held = new Set();        // keys and buttons it is holding down
+    this.marks = new Map();       // ink on screen: id -> { drawIds, boxes, pointed, characters }
   }
 
   #emit(event) {
@@ -139,6 +154,17 @@ class LiveControlSession {
       this.stop("user_took_over");
       return;
     }
+    // Drawing needs neither the mouse nor the keyboard: a user who only
+    // moves the mouse is not in the way until the model wants to use it itself.
+    if (event?.kind === "mouse" && !this.usesInput) return;
+    // A picture from before the user's input says nothing about what they did.
+    if (Number.isFinite(event?.t)) this.lastActionT = Math.max(this.lastActionT, event.t);
+    // Their mouse and the model's typing do not meet: only its next pointer command
+    // gives way (see #giveWay).
+    if (event?.kind === "mouse" && this.turnAbort && !this.turnAbort.signal.aborted) { this.pointerTaken = true; return; }
+    this.disturbedAt = this.now();
+    // The page moved under what was outlined: those marks are wrong now.
+    if (event?.kind === "scroll") for (const [id, mark] of [...this.marks]) if (mark.pointed) void this.#eraseMark(id);
     if (this.turnAbort && !this.turnAbort.signal.aborted) {
       this.turnInterrupted = true;
       this.pendingFeedback.push(`The user used the ${event?.kind === "key" ? "keyboard" : event?.kind || "mouse"} while your commands were running; the rest of that reply was skipped and held keys were released. Look at the new picture before continuing.`);
@@ -216,6 +242,8 @@ class LiveControlSession {
       notes: this.notes,
       lastReplies: this.exchanges.slice(-4).map((exchange) => exchange.reply.slice(0, 300)),
       finalFrame: frame?.path || null,
+      marks: this.marks.size,
+      marksStayMs: lingerMs(this.marks.size, [...this.marks.values()].reduce((sum, mark) => sum + mark.characters, 0)),
       timing: {
         elapsedMs,
         replies: this.stats.replies,
@@ -232,9 +260,12 @@ class LiveControlSession {
   }
 
   async #waitForQuiet() {
-    while (!this.stopped && this.userInputAt && this.now() - this.userInputAt < this.options.resumeAfterMs) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
+    // Before the model has touched the mouse or keyboard, only a screen the user is
+    // changing (scrolling, clicking, typing) is worth a short wait.
+    const quiet = () => (this.usesInput
+      ? !this.userInputAt || this.now() - this.userInputAt >= this.options.resumeAfterMs
+      : !this.disturbedAt || this.now() - this.disturbedAt >= Math.min(400, this.options.resumeAfterMs));
+    while (!this.stopped && !quiet()) await new Promise((resolve) => setTimeout(resolve, 50));
   }
 
   async #messages(frame, startedAt) {
@@ -253,6 +284,7 @@ class LiveControlSession {
     if (thumbs.length) {
       header.push(`Other displays (thumbnails, may be stale): ${thumbs.map((region, index) => `${index + 1} at ${Math.round(region.rect.x)},${Math.round(region.rect.y)} ${Math.round(region.rect.w)}x${Math.round(region.rect.h)}`).join("; ")}. The large view is the display with the pointer; peek N shows another.`);
     }
+    if (this.held.size) header.push(`Still held down: ${[...this.held].join(", ")}.`);
     if (this.steering.length) header.push(`What the user said during the run, in order: ${this.steering.map((item) => `"${item.slice(0, 200)}"`).join(", ")}.`);
     if (this.lastTurnSummary) header.push(this.lastTurnSummary);
     for (const line of this.pendingFeedback.splice(0)) header.push(line);
@@ -271,10 +303,31 @@ class LiveControlSession {
     return { messages: [{ role: "system", content: this.system }, ...history, current], current, headerText: header.join("\n") };
   }
 
+  // What the last reply did to the screen, told to the model with the next
+  // picture: judged only now, because an app needs a moment to show it. True
+  // when the same commands have had no effect for too long.
+  #judgeLastReply(frame) {
+    const { sent } = this;
+    if (!sent || !frame) return false;
+    this.sent = null;
+    let box = frame.seq === sent.seq ? null : this.desk.changedBetween?.(sent.seq, frame.seq);
+    if (box === undefined && (frame.change ?? 1) < 0.002) box = null; // an older helper tells only how much
+    const same = Boolean(sent.reply) && sent.reply === this.repeat.text;
+    this.repeat = { text: sent.reply, count: same && box === null ? this.repeat.count + 1 : 1, sent: same ? this.repeat.sent + 1 : 1 };
+    const spot = box ? `${Math.round(box.w)}x${Math.round(box.h)} at ${Math.round(box.x)},${Math.round(box.y)}` : "";
+    const tell = (line) => this.pendingFeedback.push(line);
+    if (box) tell(`Changed on screen since your last picture: ${spot}.`);
+    else if (box === null) tell(`Nothing changed on screen since your last picture.${sent.reply && sent.idle ? " If the goal is reached, write done now; otherwise act." : ""}`);
+    if (this.repeat.count >= 3) tell(`You have sent this exact reply ${this.repeat.count} times and the screen did not change. Do something different, or write fail.`);
+    else if (box && this.repeat.sent >= 8) tell(`You have sent this exact reply ${this.repeat.sent} times. Go on only if that change is the effect you want; several commands fit in one reply.`);
+    return this.repeat.count >= 6;
+  }
+
   async #turn(startedAt) {
     const options = this.options;
     const frame = await this.desk.waitForFrame({ after: this.lastActionT + options.settleMs / 1000, timeoutMs: options.frameWaitMs });
     if (this.stopped) return { terminal: null };
+    if (this.#judgeLastReply(frame)) return { terminal: { status: "failed", summary: "Stopped: the same commands kept repeating without any effect on the screen." } };
     const { messages, current, headerText } = await this.#messages(frame, startedAt);
     // Coordinates in this reply refer to this picture's layout, even if the
     // main display switches while the reply runs.
@@ -290,13 +343,40 @@ class LiveControlSession {
     let finished = false;
     let actions = 0;
     let lineNo = 0;
+    let ran = 0;
     const turnStart = this.now();
     let firstTokenAt = null;
+    this.pointerTaken = false;
+    const gone = () => failure || this.stopped || this.turnInterrupted;
+    const fail = (label, result) => {
+      this.stats.failures += 1;
+      if (!failure) failure = { line: label, error: result.error || result.code || "failed", code: result.code };
+      abort.abort();
+    };
+    // A long `text` line is typed as it is written, not after its newline.
+    let typed = 0;
+    const typeAhead = () => {
+      if (finished || failure) return;
+      const words = partialText(lines.open);
+      if (words.length - typed < options.typeAheadChars) return;
+      const piece = words.slice(typed);
+      typed = words.length;
+      this.usesInput = true;
+      chain = chain.then(async () => {
+        if (gone()) return;
+        const result = await this.#execute({ op: "text", text: piece });
+        if (result?.t) this.lastActionT = Math.max(this.lastActionT, result.t);
+        this.actedAt = this.now();
+        if (result?.ok === false) fail(`text ${piece}`, result);
+      });
+    };
 
     const handle = (line) => {
       if (finished || failure) return;
       lineNo += 1;
       const parsed = parseLine(line, { picture: this.picture });
+      if (typed && parsed.op === "text") parsed.text = parsed.text.slice(typed);
+      typed = 0;
       if (parsed.kind === "skip") return;
       kept.push(line.trim());
       if (parsed.error) {
@@ -327,18 +407,33 @@ class LiveControlSession {
           actions += 1;
           const label = line.trim();
           chain = chain.then(async () => {
-            if (failure || this.stopped || this.turnInterrupted) return;
+            if (gone()) return;
+            if (this.pointerTaken && POINTER_OPS.has(parsed.op)) {
+              this.turnInterrupted = true;
+              this.disturbedAt = this.now();
+              this.pendingFeedback.push(`The user moved the mouse, so "${label.slice(0, 80)}" and everything after it were skipped; what came before it ran. Look at the new picture and continue.`);
+              this.#emit({ type: "status", status: "paused", message: "Paused: you have the mouse. Glide continues when you stop." });
+              abort.abort();
+              return;
+            }
+            if (!this.usesInput && !["ink", "erase"].includes(parsed.op)) {
+              this.usesInput = true;
+              if (this.userInputAt && this.now() - this.userInputAt < options.resumeAfterMs) {
+                this.turnInterrupted = true;
+                this.pendingFeedback.push("The user was moving the mouse when you wanted to use it, so your commands from there on were skipped. Look at the new picture and continue.");
+                this.#emit({ type: "status", status: "paused", message: "Waiting for you to let go of the mouse." });
+                return;
+              }
+            }
             const begin = this.now();
             const result = await this.#execute(parsed);
             this.stats.actionMs.push(this.now() - begin);
             this.stats.actions += 1;
+            this.actedAt = this.now();
             if (result?.t) this.lastActionT = Math.max(this.lastActionT, result.t);
             this.#emit({ type: "action", line: label, ok: result?.ok !== false });
-            if (result?.ok === false) {
-              this.stats.failures += 1;
-              if (!failure) failure = { line: label, error: result.error || result.code || "failed", code: result.code };
-              abort.abort();
-            }
+            if (result?.ok === false) fail(label, result);
+            else { ran += 1; this.#trackHeld(parsed); }
           });
           return;
         }
@@ -353,6 +448,7 @@ class LiveControlSession {
           if (firstTokenAt == null) firstTokenAt = this.now();
           for (const line of lines.push(event.text)) handle(line);
           if (finished || failure) break;
+          typeAhead();
         }
       }
       if (!finished && !failure) for (const line of lines.flush()) handle(line);
@@ -364,6 +460,8 @@ class LiveControlSession {
     }
     await chain;
     this.turnAbort = null;
+    // "done" written before the user stepped in covers commands that never ran.
+    if (this.turnInterrupted) terminal = null;
     this.stats.replies += 1;
     if (firstTokenAt != null) this.stats.firstTokenMs.push(firstTokenAt - turnStart);
     this.lastFirstTokenMs = firstTokenAt != null ? firstTokenAt - turnStart : null;
@@ -374,22 +472,14 @@ class LiveControlSession {
     if (this.exchanges.length > 40) this.exchanges.shift();
 
     const parts = [];
-    parts.push(`Your last reply: ${actions} command${actions === 1 ? "" : "s"} in ${seconds(this.now() - turnStart)}${firstTokenAt != null ? ` (first token after ${seconds(firstTokenAt - turnStart)})` : ""}.`);
+    if (failure || this.turnInterrupted) this.held.clear();
+    parts.push(`Your last reply: ${ran === actions ? `${actions} command${actions === 1 ? "" : "s"}` : `${ran} of ${actions} commands ran,`} in ${seconds(this.now() - turnStart)}${firstTokenAt != null ? ` (first token after ${seconds(firstTokenAt - turnStart)})` : ""}.`);
     if (failure) {
       parts.push(`Line "${failure.line.slice(0, 120)}" failed: ${failure.error}. Everything after it was skipped and held keys were released.`);
       if (failure.code !== "cancelled") await this.desk.request({ op: "release" }, 2000).catch(() => {});
     }
-    // The same reply over and over on a screen that does not change.
-    // ScreenCaptureKit sends no frame while nothing moves, so "no newer
-    // frame than the one shown" means unchanged as well.
-    const latest = this.desk.latestFrame();
-    const unchanged = !latest || latest.seq === frame?.seq || (latest.change ?? 1) < 0.002;
-    if (reply && reply === this.repeat.text && unchanged) this.repeat.count += 1;
-    else this.repeat = { text: reply, count: 1 };
-    if (this.repeat.count >= 3) parts.push(`You have sent this exact reply ${this.repeat.count} times and the screen did not change. Do something different, or write fail.`);
-    if (this.repeat.count >= 6) return { terminal: { status: "failed", summary: "Stopped: the same commands kept repeating without any effect on the screen." } };
+    this.sent = { reply, seq: frame?.seq ?? 0, idle: actions === 0 && !failure };
     if (!reply) parts.push("Your reply had no commands. Answer with commands only.");
-    if (reply && actions === 0 && !failure && unchanged) parts.push("Nothing changed on screen since the last picture. If the goal is reached, write done now; otherwise act.");
     // A model that stops acting without saying done (seen live with small
     // models after the goal was reached) must not idle until the time limit.
     this.idleReplies = actions === 0 && !failure && !terminal && !this.turnInterrupted ? this.idleReplies + 1 : 0;
@@ -399,6 +489,14 @@ class LiveControlSession {
     if (this.idleReplies === this.options.maxIdleReplies - 1) parts.push("You sent no command in your last replies. Write done if the goal is reached, otherwise the next command.");
     this.lastTurnSummary = parts.join("\n");
     return { terminal };
+  }
+
+  #trackHeld(action) {
+    if (action.op === "hold" && action.ms == null) this.held.add(action.key);
+    else if (action.op === "let") this.held.delete(action.key);
+    else if (action.op === "down") this.held.add(`${action.button || "left"} mouse button`);
+    else if (action.op === "up") this.held.delete(`${action.button || "left"} mouse button`);
+    else if (action.op === "release") this.held.clear();
   }
 
   // Runs one parsed action through the desk. Coordinates arrive in picture
@@ -456,6 +554,8 @@ class LiveControlSession {
         }
         const reviewed = await this.#reviewIfRisky(pointerNow());
         if (reviewed && !reviewed.ok) return reviewed;
+        // A click goes where the pointer is: not where the user just took it.
+        if (this.pointerTaken) return TAKEN;
         return desk.request({ op: "click", button: action.button, count: action.count });
       }
       case "review": {
@@ -477,7 +577,11 @@ class LiveControlSession {
         if (typeof desk.draw !== "function") return { ok: false, error: "Ink is not available here." };
         const scale = desk.pointsPerPixel();
         const points = action.points.map((point) => desk.toPoint(point.x, point.y));
-        const spec = { id: action.id || `ink${++this.inkSeq || (this.inkSeq = 1)}`, shape: action.shape, ...(action.color && action.color !== "accent" ? { color: action.color } : {}), ...(action.width ? { width: action.width } : {}) };
+        const id = action.id || `ink${++this.inkSeq || (this.inkSeq = 1)}`;
+        await this.#eraseMark(id);
+        if (action.shape === "point") return this.#point(id, points[0], action);
+        this.marks.set(id, { drawIds: [id], boxes: [], pointed: false, characters: (action.text || "").length });
+        const spec = { id, shape: action.shape, ...(action.color && action.color !== "accent" ? { color: action.color } : {}), ...(action.width ? { width: action.width } : {}) };
         if (action.shape === "label") Object.assign(spec, { x: points[0].x, y: points[0].y, text: action.text });
         else if (action.shape === "circle") Object.assign(spec, { cx: points[0].x, cy: points[0].y, r: action.radius * scale });
         else Object.assign(spec, { x1: points[0].x, y1: points[0].y, x2: points[1].x, y2: points[1].y });
@@ -485,7 +589,8 @@ class LiveControlSession {
         return { ok: true, t: this.#helperNow() };
       }
       case "erase":
-        if (typeof desk.erase === "function") await desk.erase(action.id || undefined);
+        if (action.id) await this.#eraseMark(action.id);
+        else { this.marks.clear(); await desk.erase?.(); }
         return { ok: true, t: this.#helperNow() };
       case "waitUntil": {
         const ms = (action.at - this.#helperNow()) * 1000;
@@ -499,6 +604,7 @@ class LiveControlSession {
       case "drag": {
         const start = await moveTo(action.from);
         if (!start.ok) return start;
+        if (this.pointerTaken) return TAKEN;
         // Apps (Chromium especially) read moves once per frame: dwell a
         // little after the press and before the release, or the drop lands
         // before the last move (seen live: drags that never dropped).
@@ -518,6 +624,8 @@ class LiveControlSession {
           const moved = await moveTo(action.at);
           if (!moved.ok) return moved;
         }
+        // What point marks outline is about to move away under them.
+        for (const [id, mark] of [...this.marks]) if (mark.pointed) await this.#eraseMark(id);
         const scale = desk.pointsPerPixel();
         // Positive DY scrolls down: the wheel turns toward the user.
         return desk.request({ op: "scroll", dy: -action.dy * scale, dx: -action.dx * scale });
@@ -535,12 +643,66 @@ class LiveControlSession {
       case "release":
         return desk.request({ op: "release" });
       case "text":
+        if (!action.text) return { ok: true, t: this.#helperNow() };
         return desk.request({ op: "text", text: action.text }, 5000 + action.text.length * 20);
-      case "sleep":
-        return desk.request({ op: "sleep", ms: action.ms }, action.ms + 5000);
+      case "sleep": {
+        // A pause after the last command: the time the next words took to
+        // arrive already counts toward it.
+        const left = action.ms - (this.actedAt ? this.now() - this.actedAt : 0);
+        if (left <= 1) return { ok: true, t: this.#helperNow() };
+        return desk.request({ op: "sleep", ms: Math.round(left) }, left + 5000);
+      }
       default:
         return { ok: false, error: `Unsupported action ${action.op}.` };
     }
+  }
+
+  async #eraseMark(id) {
+    const mark = this.marks.get(id);
+    if (!mark) return;
+    this.marks.delete(id);
+    for (const drawId of mark.drawIds) await this.desk.erase?.(drawId);
+  }
+
+  // Outlines the control at a desktop point and writes the words beside it.
+  // The control's own frame comes from Accessibility, so a point a few
+  // pixels off still outlines exactly the right thing.
+  async #point(id, at, action) {
+    const layout = this.turnLayout || this.desk.layout || [];
+    const region = (Array.isArray(layout) ? layout : []).find(({ bounds: b }) => b && at.x >= b.x && at.x < b.x + b.w && at.y >= b.y && at.y < b.y + b.h);
+    const bounds = region?.bounds || this.desk.display || { x: 0, y: 0, w: 1440, h: 900 };
+    const probe = typeof this.desk.axAt === "function" ? await this.desk.axAt(at.x, at.y, 250).catch(() => null) : null;
+    const frame = targetFrame(at, probe?.ok ? probe : null, bounds);
+    const mark = { drawIds: [], boxes: [], pointed: true, characters: (action.text || "").length, frame, bounds, text: action.text, color: action.color };
+    this.marks.set(id, mark);
+    await this.#drawPoint(id, mark);
+    // Words written earlier may sit on the control just outlined: move them.
+    for (const [otherId, other] of [...this.marks]) {
+      if (otherId !== id && other.pointed && other.boxes[1] && overlap(other.boxes[1], mark.boxes[0]) > 0) await this.#drawPoint(otherId, other);
+    }
+    return { ok: true, t: this.#helperNow() };
+  }
+
+  async #drawPoint(id, mark) {
+    const taken = [...this.marks].flatMap(([otherId, other]) => (otherId === id ? [] : other.boxes));
+    const { ring, label, leader } = placeCallout({ frame: mark.frame, text: mark.text, bounds: mark.bounds, taken });
+    const before = mark.drawIds;
+    const color = mark.color && mark.color !== "accent" ? { color: mark.color } : {};
+    const drawIds = [`${id}:ring`];
+    await this.desk.draw({ id: drawIds[0], shape: "rect", x1: ring.x, y1: ring.y, x2: ring.x + ring.w, y2: ring.y + ring.h, width: 3, ...color });
+    if (leader) {
+      drawIds.push(`${id}:line`);
+      await this.desk.draw({ id: `${id}:line`, shape: "line", ...leader, width: 2, ...color });
+    }
+    if (label) {
+      drawIds.push(`${id}:label`);
+      await this.desk.draw({ id: `${id}:label`, shape: "label", x: label.x, y: label.y, text: mark.text, size: LABEL_SIZE, ...color });
+    }
+    for (const drawId of before) if (!drawIds.includes(drawId)) await this.desk.erase?.(drawId);
+    mark.drawIds = drawIds;
+    mark.boxes = label ? [ring, label] : [ring];
+    // Later words keep off the line as well.
+    if (leader) mark.boxes.push({ x: Math.min(leader.x1, leader.x2) - 3, y: Math.min(leader.y1, leader.y2), w: Math.abs(leader.x1 - leader.x2) + 6, h: Math.abs(leader.y1 - leader.y2) });
   }
 
   async #peek(displayId) {

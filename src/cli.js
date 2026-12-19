@@ -26,7 +26,8 @@ Usage: glide "TASK" --model PROVIDER:MODEL [options]
 While it runs, type a line and press Enter to steer it ("use the blue one instead").
 
 Keys come from OPENAI_API_KEY, OPENROUTER_API_KEY, DEEPSEEK_API_KEY, ANTHROPIC_API_KEY or GLIDE_API_KEY.
-Move the mouse to pause. Press Escape twice to stop.`;
+Your mouse, keys and scrolling come first: Glide waits and then carries on.
+Press Escape twice to stop.`;
 
 function parseArgs(argv) {
   const options = { seconds: 180, fps: 12, pointer: "balanced", onUser: "pause", edge: 1024, json: false };
@@ -101,6 +102,14 @@ async function main() {
       console.log(`${t.actions} actions in ${(t.elapsedMs / 1000).toFixed(1)} s · ${t.replies} replies · first token ${t.medianFirstTokenMs ?? "-"} ms (median) · action ${t.medianActionMs ?? "-"} ms (median)`);
     }
     process.exitCode = result.status === "done" ? 0 : 2;
+    process.stdin.pause();
+    if (result.status === "done" && result.marks) {
+      // What it pointed out stays up long enough to read: until a click, a
+      // scroll, Esc twice, a changed screen, or the time is over.
+      if (!options.json) console.log(`The marks stay for up to ${Math.round(result.marksStayMs / 1000)} s; click to clear them.`);
+      desk.linger(result.marksStayMs);
+      while (!desk.closed && !controller.signal.aborted) await new Promise((resolve) => setTimeout(resolve, 100));
+    }
   } finally {
     desk.stop();
     process.stdin.pause();

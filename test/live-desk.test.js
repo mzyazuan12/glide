@@ -256,3 +256,28 @@ test("focusDisplay sends the display id; pending requests end when the helper ex
   assert.deepEqual(await desk.draw({ shape: "line", x1: 0, y1: 0, x2: 1, y2: 1 }), { ok: false, code: "helper_exited", error: "The live helper is not running.", drawId: "ink1" });
   desk.stop();
 });
+
+test("linger keeps the helper for the marks until a click, a changed screen or the time is up", async () => {
+  const ended = (desk) => desk.child === null;
+  const moved = await startedDesk();
+  moved.desk.linger(5000);
+  moved.helper.send({ ev: "user", kind: "mouse", t: 1 });
+  moved.helper.send({ ev: "frame", seq: 1, t: 5, w: 1280, h: 826, path: "/x.jpg", change: 0.05 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(ended(moved.desk), false, "moving the mouse to look at a mark keeps it");
+  assert.equal(moved.helper.written.some((line) => line.op === "erase"), false);
+  moved.helper.send({ ev: "user", kind: "click", t: 2 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(ended(moved.desk), true);
+
+  const changed = await startedDesk();
+  changed.desk.linger(5000);
+  changed.helper.send({ ev: "frame", seq: 2, t: 6, w: 1280, h: 826, path: "/x.jpg", change: 0.9 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(ended(changed.desk), true);
+
+  const timed = await startedDesk();
+  timed.desk.linger(20);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(ended(timed.desk), true);
+});

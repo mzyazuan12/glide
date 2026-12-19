@@ -6,7 +6,7 @@ It watches your screen as a stream and acts with the real mouse and keyboard whi
 <p align="center"><img src="docs/demo.gif" width="720" alt="Glide clearing a whole test page in real time: eight red targets, a form, a drag-and-drop and a scroll to the Finish button"></p>
 <p align="center"><sub>Real time, unedited, start to finish in 14.7 s: eight reaction targets (each appears only after the last is clicked), a form, a drag-and-drop and a scroll-to-find. Claude Haiku 5.5 on a local test page.</sub></p>
 
-Glide is an open-source take on the architecture OpenAI describes for Skydive in ChatGPT: a live screen feed goes in, a stream of short commands comes out, and each command runs the moment it is written. On top of that it has a multi-display view, ink only you can see, a review pause before risky clicks, and steering while it runs. Glide is an independent project. It is not affiliated with or endorsed by OpenAI, it contains no OpenAI code, and it works with the model you bring.
+Glide is an open-source take on how Skydive in ChatGPT works: a live screen feed goes in, a stream of short commands comes out, and each command runs the moment it is written. It is written from scratch, modelled on what OpenAI describes and on how the app behaves, and it is not a feature-for-feature copy. On top of that it has a multi-display view, ink only you can see, a review pause before risky clicks, and steering while it runs. Glide is an independent project. It is not affiliated with or endorsed by OpenAI, it contains no OpenAI code, and it works with the model you bring.
 
 ## Why it's fast
 
@@ -18,23 +18,25 @@ Most computer-use agents spend one model call per action: screenshot, think, one
 |---|---|---|
 | Seeing the screen | a capture after every action | ScreenCaptureKit streams continuously; the newest changed frame is already a JPEG |
 | Acting | one tool call, one action | one reply, many command lines, each run as soon as its line is complete |
-| Feedback | a separate tool result | comes with the next picture, along with the time |
-| Typing | per call | 0.25 ms per key event |
-| You | wait for it | move the mouse to pause, type to steer, press Esc twice to stop |
+| Feedback | a separate tool result | comes with the next picture: what ran, and which part of the screen changed |
+| Typing | per call | 0.25 ms per key event, and long text is typed while the model is still writing it |
+| Pauses | slept in full | the time the model took to answer already counts |
+| You | wait for it | use the mouse whenever you like, type to steer, press Esc twice to stop |
 
 What remains is the model's own response time, so pick a fast vision model:
 
 <p align="center"><img src="docs/speed.svg" width="860" alt="Time to first command by model: Claude Haiku 5.5 0.64 s, via OpenRouter 0.80 s, DeepSeek Flash 1.26 s, Gemini 3.1 Flash Lite 1.35 s with misses"></p>
 
-On a whole test page (eight reaction targets, a form, a drag-and-drop and a scroll-to-find), the best run with Claude Haiku 5.5 (the one in the video) took **14.7 s** end to end. That was 0.7–1.4 s per reaction target, a median of 0.56 s to the first token and 0.74 s per reply, 22 actions in 13 replies, with no failed commands. Glide's own cost per action is tens of milliseconds. The rest is the model.
+On a whole test page (eight reaction targets, a form, a drag-and-drop and a scroll-to-find), the best run with Claude Haiku 5.5 (the one in the video) took **14.7 s** end to end (measured with version 0.1). That was 0.7–1.4 s per reaction target, a median of 0.56 s to the first token and 0.74 s per reply, 22 actions in 13 replies, with no failed commands. Glide's own cost per action is tens of milliseconds. The rest is the model.
 
 ## Features
 
-- **Streams in, streams out.** Frames are change-gated, so a still screen sends nothing new. Commands run line by line as they arrive.
+- **Streams in, streams out.** A still screen sends nothing new. Pictures are compared pixel by pixel, so even one typed letter or a counter going up by one counts as a change, while a blinking text cursor does not. Commands run line by line as they arrive.
 - **All your displays.** The display with the pointer is shown large and the others as thumbnails. The model writes `peek N`, or clicks a thumbnail, to look at another display.
+- **Points things out.** `point X,Y : words` outlines the control under that spot (its frame comes from Accessibility) and writes the words beside it, clear of other marks and the screen edge. Pointing never touches your mouse, and the marks stay up after the run until you click or scroll.
 - **Ink only you can see.** `label`, `arrow`, `circle` and `rect` draw on a click-through overlay that is left out of the model's pictures.
 - **Review before risky clicks.** Before a click lands on a button called Send, Pay, Delete, Publish, Submit and similar, Glide shows a countdown ring on it. Tab means go now, Esc means stop. The pause is longer when your task never asked for that action. The model can also call it itself with `confirm`.
-- **You win.** Glide's own events are tagged. Any real mouse, key or scroll input cancels queued input, releases held keys and pauses the run. Esc twice ends it.
+- **You win.** Glide's own events are tagged, so it can tell yours apart. Your keys, clicks and scrolling stop the current reply and release held keys. Just moving the mouse only stops commands that need the pointer, so typing carries on. Glide continues about a third of a second after you stop, always from a picture taken after your input. Esc twice ends it.
 - **Steer while it works.** Type a line in the terminal while it runs ("use the blue one instead"). The current reply stops and your words go to the model with the next picture.
 - **Made for timing.** Every message carries the monotonic time and the picture's capture time. `wait until T`, `hold KEY MS` and raw `nudge` deltas let it play real-time games.
 - **Any model, no SDKs.** OpenAI, OpenRouter, DeepSeek, Anthropic, Ollama, or any OpenAI-compatible server.
@@ -70,11 +72,12 @@ move X,Y [SPEED]     move +DX,-DY     nudge DX,DY      click [X,Y] [right|middle
 double X,Y           down / up        drag X1,Y1 X2,Y2 [MS]
 scroll DY [at X,Y]   scroll DX,DY     key cmd+t        hold KEY [MS]    let KEY    release
 text LITERAL         sleep MS         wait until T     confirm MS X,Y LABEL       peek N
-label X,Y [COLOR] : TEXT    arrow X1,Y1 X2,Y2    circle X,Y R    rect X1,Y1 X2,Y2    erase [ID]
+point X,Y [COLOR] : TEXT    label X,Y [COLOR] : TEXT
+arrow X1,Y1 X2,Y2    circle X,Y R    rect X1,Y1 X2,Y2    erase [ID]
 look      note TEXT      say TEXT      done TEXT      fail TEXT
 ```
 
-A failed or unparsable line skips the rest of that reply and releases every held key and button. The error goes back to the model with the next picture. If the model sends three replies in a row with no command, the run ends as `stalled` instead of idling until the time limit.
+A failed or unparsable line skips the rest of that reply and releases every held key and button. The error goes back to the model with the next picture. If the model sends three replies in a row with no command, the run ends as `stalled` instead of idling until the time limit. If it keeps sending the same reply and nothing at all changes on screen, the run ends as `failed`.
 
 ## Safety
 
@@ -88,6 +91,7 @@ A failed or unparsable line skips the rest of that reply and releases every held
 - `src/desk.js`: the helper client (newest frame, clock, multi-display mapping).
 - `src/grammar.js`, `src/line-stream.js`: the command language and the streamed-line splitter.
 - `src/loop.js`: the control loop (review gate, steering, stall and repeat guards).
+- `src/callouts.js`: where a `point` outline and its words go.
 - `src/model.js`: SDK-free streaming clients.
 - `src/cli.js`: the command line.
 - `test/`: `npm test`. The tests drive the loop and the desk against simulated screens and helpers.
@@ -95,7 +99,8 @@ A failed or unparsable line skips the rest of that reply and releases every held
 ## Limits
 
 - macOS only.
-- Its speed is bounded by your model's time to first token. Skydive runs a model OpenAI serves for this job; Glide runs the one you pick.
+- Its speed is bounded by your model's time to first token. Skydive runs a model OpenAI serves for this job; Glide runs the one you pick, so don't expect the same speed or accuracy.
+- The model works from pictures. It does not also get the app's text and controls as a list.
 - Ink and review graphics are hidden from screen sharing on purpose. That also hides them from recordings made with ScreenCaptureKit.
 
 MIT licensed.

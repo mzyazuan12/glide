@@ -22,6 +22,11 @@ class LineStream {
     return lines;
   }
 
+  // The line being written, before its newline.
+  get open() {
+    return this.inThink || /^\s*</.test(this.buffer) ? "" : this.buffer;
+  }
+
   flush() {
     const rest = this.buffer;
     this.buffer = "";

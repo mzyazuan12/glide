@@ -1,6 +1,6 @@
 {
   "name": "glide-computer-use",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Fast live computer use for macOS: a continuous screen stream in, streamed command lines out, each executed the moment it is written.",
   "license": "MIT",
   "bin": { "glide": "src/cli.js" },
