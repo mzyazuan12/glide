@@ -424,3 +424,27 @@ test("scrolling while it points: one fresh reply once it settles, and no marks l
   assert.equal(result.marks, 1);
   assert.deepEqual([...desk.drawn.keys()], ["new:ring", "new:label"]);
 });
+
+// A screen that can read what is written on it, like the real helper.
+class ReadingDesk extends InkDesk {
+  constructor(lines) { super([]); this.lines = lines; this.flights = []; }
+  async words({ x, y, w, h, find }) {
+    const inside = this.lines.filter((line) => line.frame.x < x + w && line.frame.x + line.frame.w > x && line.frame.y < y + h && line.frame.y + line.frame.h > y);
+    return { ok: true, lines: inside.map((line) => (find && line.text.toLowerCase().includes(find.toLowerCase()) ? { ...line, found: line.text, hit: line.frame } : line)) };
+  }
+  async fly(x, y, ms) { this.flights.push({ x, y, ms }); return { ok: true }; }
+}
+
+test("point and click go to the words they name, not to where the model guessed", async () => {
+  const frame = { x: 420, y: 700, w: 118, h: 14 };
+  const desk = new ReadingDesk([{ text: "Bypass permissions", frame }, { text: "Ask permissions", frame: { x: 300, y: 700, w: 96, h: 14 } }]);
+  const model = scriptedModel(['point 402,712 "Bypass permissions" : This turns the questions off.\nclick 395,690 "Bypass permissions"\ndone There.'], { lineDelayMs: 1 });
+  const result = await new LiveControlSession({ desk, model }).run({ task: "point to bypass permissions" });
+  assert.equal(result.status, "done");
+  const ring = [...desk.drawn.values()].find((spec) => spec.shape === "mark");
+  assert.deepEqual([ring.x1 < 420, ring.x2 > 538, ring.x1 > 400, ring.y1 < 700, ring.y2 > 714], [true, true, true, true, true]);
+  assert.equal(desk.flights.length, 1, "the pointer flies there first");
+  assert.ok(desk.flights[0].x >= 420 && desk.flights[0].x <= 540);
+  const moved = desk.requests.filter((request) => request.op === "move")[0]; // the last one brings the mouse back
+  assert.deepEqual([moved.x, moved.y], [479, 707]);
+});

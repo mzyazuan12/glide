@@ -1,30 +1,38 @@
 # Glide
 
-Glide lets an AI model use your Mac. Tell it what you want, out loud or by typing, and it moves the mouse, clicks and types in your real apps while you watch.
+Glide lets an AI model use your Mac. Tell it what you want, out loud or by typing, and its yellow pointer clicks, types and shows you around in your real apps while you watch.
 
 ![Glide's yellow pointer above a lake at sunrise, next to the name Glide](docs/cover.jpg)
 
-It is a small glass bar at the top of your screen. Press Control+Space and talk:
+Glide is the pointer. It rests in a corner of your screen. Press Control+Space anywhere and it comes to your mouse, with a small bubble under it. Talk:
 
 > File the invoices in Taxes 2026, then tell Sam.
 
-Your words appear as you say them, and Glide starts getting ready while you are still speaking. Say something more halfway ("oh, and tell him they're early") and it adds that. When it can't know what you mean, it asks in the bar, and you answer by talking, typing or clicking one of the choices.
+Your words appear in the bubble as you say them, and Glide starts getting ready while you are still speaking. Then the pointer goes to work, and the bubble follows it with the step it is on. Say something more halfway ("oh, and tell him they're early") and it adds that. When it can't know what you mean, it asks in the bubble, and you answer by talking, typing or clicking one of the choices. Ask it to show you where something is, and it points there and explains.
 
-The yellow arrow is Glide's own pointer, so you can always tell its moves from yours. The clicks and key presses are real ones.
+![The pointer with its bubble: waiting for a task, working, asking which folder is meant, done, and a word it learned](docs/look.png)
 
-The whole control engine is here: the part that watches the screen, reads the model's commands, moves the mouse and types, and the checks that keep it safe. You plug in the model. That can be Claude, an OpenAI model, DeepSeek, anything on OpenRouter, or one running on your own machine with Ollama. There is no account and no server in the middle: your Mac talks straight to the model you choose.
+The yellow pointer is Glide's own, so you can always tell its moves from yours. The clicks and key presses are real ones.
 
-## Setup
+The whole control engine is here: the part that watches the screen, reads the model's commands, moves the mouse and types, and the checks that keep it safe. You bring the AI: the tool you already use, such as Claude Code or Codex, a key for any model, or one running on your own machine with Ollama. Glide has no account and no server of its own.
 
-You need a Mac with macOS 13 or later, [Node](https://nodejs.org) 20 or later, and a key for the model you want to use.
+## Get it
 
-**1. Install Apple's command line tools**, if you don't have them yet. They compile the app.
+You need a Mac with macOS 13 or later and an AI tool or a key.
+
+**On a Mac with Apple silicon**, paste this into Terminal:
 
 ```bash
-xcode-select --install
+curl -fsSL https://raw.githubusercontent.com/mzyazuan12/glide/main/install.sh | bash
 ```
 
-**2. Get Glide and build it.** This takes under a minute.
+It downloads the newest Glide from [Releases](https://github.com/mzyazuan12/glide/releases), puts it in your Applications folder and opens it. You can also download `Glide.zip` there yourself. Glide is not notarised by Apple, so a copy downloaded in the browser has to be opened the first time with a right-click on Glide.app and Open, or under System Settings › Privacy & Security › Open Anyway.
+
+Everything Glide needs is inside the app, Node included.
+
+### Build it yourself
+
+On an Intel Mac, or to change something, build it from the source. You need Apple's command line tools (`xcode-select --install`) and [Node](https://nodejs.org) 20 or later.
 
 ```bash
 git clone https://github.com/mzyazuan12/glide
@@ -33,9 +41,85 @@ cd glide
 open Glide.app
 ```
 
-You can move Glide.app to your Applications folder.
+It takes about a minute. `./build.sh release` also makes the `dist/Glide.zip` that is on the Releases page.
 
-**3. Pick a model and paste its key** in the window that opens. The key is kept in your Mac's keychain.
+## The first time
+
+Glide walks you through it, one step at a time, and its pointer shows what to press next.
+
+![The first-time setup: which AI steers it, what macOS has to allow, and a first try at talking](docs/setup.png)
+
+1. **Which AI steers it.** Glide lists the AI tools it found on your Mac: Claude Code, Codex, Grok Build (the new name of Cursor) and OpenCode. Pick one, or paste a key of your own. "Try it" asks one short question, so you know it answers.
+2. **What macOS has to allow.** Screen Recording, so it can see the screen, and Accessibility, so it can click and type. The Microphone only if you want to talk. Each row turns into a tick as soon as it's on, no restart needed.
+3. **A try at talking.** Say a sentence. If a word comes out wrong, click it and put it right: Glide remembers. Add the names you often say.
+4. **The shortcut.** Press it once to check that it works. If another app already uses Control+Space, pick another one.
+5. **A first task**, to pick from three, or one of your own.
+
+You can go through it again from the pointer's menu: right-click the yellow pointer.
+
+## Using it
+
+| | |
+|---|---|
+| Control+Space | Glide comes to your mouse and listens. Press again to put it away; while it works, to stop listening |
+| Click the yellow pointer | write what you want instead |
+| Return | do it. While it works: change what it is doing |
+| Option+Return | do this afterwards |
+| Esc | stop. While it works, Esc twice stops it from anywhere |
+| Drag the pointer | it rests wherever you leave it. Near a corner, or the middle of the top or bottom edge, it snaps there |
+| Right-click the pointer | settings, your words, where it rests, quit |
+
+The microphone switches itself off after a minute in which nobody says anything. In Settings you can keep it on, have the pointer open where it rests instead of at your mouse, or hide it while there is nothing to do.
+
+Waiting for you, Glide takes about 23 MB of memory, 35 MB while a settings window is open. The engine starts when you talk or type and leaves again a minute after the work is done. An AI tool needs memory of its own while it works, about 250 MB for Claude Code.
+
+## Listening
+
+Glide turns your voice into words on your Mac, with the speech recognition that comes with macOS. On macOS 26 and later it uses Apple's dictation model and tells it which names to expect: yours, the apps on your Mac, and names in the window in front of you.
+
+Each sentence gets its own recogniser, which hears all of it, pauses included, and the next one is ready before you start the next sentence. A sentence is over after about two thirds of a second of quiet, or nearly two when it clearly goes on ("open Safari and…").
+
+**It learns the words you use.** Put a word right once, and Glide writes it correctly from then on:
+
+- in the bubble, before you press Return,
+- by saying it: "no, I said Figma",
+- or in text Glide typed for you: for a minute after it types, it watches that one text field, and if you change a word it heard, it remembers the new one.
+
+It only learns names and unusual words, never everyday ones, and only when the new word sounds like the old one. A note in the bubble says what it learned, with an Undo. A word you take out is never learned again by itself. Under Settings › Your words you can add names, take them out, and set your own replacements ("when I say my address, write 12 Garden Street"). Everything stays in one file on your Mac, `~/.glide/words.json`.
+
+How often it got a word wrong, on 120 recordings: 40 commands full of app and people's names, each spoken plainly, with a pause in the middle and with room noise, by 8 English voices that come with macOS, with different accents. Played at the speed of speech, on an M1 Pro with macOS 27, 21 December 2026:
+
+| | Words wrong | Names right |
+|---|---|---|
+| Glide 0.5, its way of listening rebuilt in the same test | 23.2 % | 37 % |
+| Glide 0.6, nothing learned yet | 11.1 % | 46 % |
+| Glide 0.6, after it has learned the names in the test | 7.1 % | 79 % |
+
+With a pause in the middle of a sentence, 0.5 got 46 % of the words wrong and 0.6 gets 7 %. Recorded voices are clearer than people in a real room, so expect more mistakes than this.
+
+## Pointing
+
+Ask "where do I turn off notifications?" and the pointer flies there, a yellow outline closes around the right control and a note beside it explains. Several things at once are numbered. The marks stay until you click, scroll, or the screen changes.
+
+The model reads your screen from a smaller picture, so the point it names can be a little off, especially on small text. Glide puts it right before anything is drawn or clicked: it moves the point onto the control macOS knows is there, or onto the words the model said it meant, which Glide reads off the screen itself. That works in apps that tell macOS nothing about their buttons, too.
+
+On 7 screens (5 made-up pages and Calculator and Font Book) with 123 buttons, menus, list rows and icons, Claude Haiku 5.5 named a point on the right thing 96.7 % of the time. After Glide put it right: 99.2 %, and 9 of 10 points then sat within about a point of the middle of the thing.
+
+## The AI it uses
+
+Right-click the pointer, then Settings.
+
+| Use | Model at first | Tried |
+|---|---|---|
+| Claude Code | haiku | yes, first command after about 1 s |
+| Codex, also the one inside the ChatGPT app | gpt-6.1-terra | yes, first command after about 3 s |
+| Grok Build, also Cursor's older `cursor-agent`, and OpenCode | whatever is set there | not yet with real tasks. Please open an issue if something is off |
+
+**Thinking** sets how long it thinks before each step: quick, balanced or careful.
+
+Glide starts the tool the way it is installed and never sees your sign-in. What it does counts toward your plan there, under that company's terms. The tool only answers: its own abilities, like running commands or changing files, are switched off, and Glide closes it if it tries.
+
+**With a key instead**, choose "A key of my own". The key is kept in your Mac's keychain.
 
 | Model from | Write |
 |---|---|
@@ -45,48 +129,51 @@ You can move Glide.app to your Applications folder.
 | [OpenAI](https://platform.openai.com) | `openai:` and a model that reads images |
 | [Ollama](https://ollama.com) | `ollama:` and a model that reads images. No key needed |
 
-**4. Allow what macOS asks for.** In System Settings → Privacy & Security, turn on Glide under **Screen Recording** and **Accessibility**, then quit Glide and open it again. The **Microphone** question comes the first time you talk.
-
-**5. Press Control+Space and say what you want.** If another app already uses that shortcut, Glide takes the next free one. Settings shows which, and lets you change it.
-
-### In the bar
-
-| | |
-|---|---|
-| Control+Space | open the bar and listen. Again: stop listening, and put the bar away when nothing is being done |
-| Return | do what you typed. While it works: change what it is doing |
-| Option+Return | do this afterwards |
-| Esc | stop, or put the bar away |
-| Click the yellow arrow | settings, keep the microphone on, quit |
-
-The microphone switches itself off after a minute in which nobody says anything.
-
-Waiting for you, the bar takes less than 30 MB of memory. The engine starts when you talk or type and leaves again a minute after the work is done.
-
-### If something goes wrong
+## If something goes wrong
 
 | You see | Do this |
 |---|---|
-| `The screen stream did not start in time` | Screen Recording is off, or Glide hasn't been opened again since you turned it on. |
-| The pointer moves but nothing is clicked | Accessibility is off. |
-| Both are on and it still doesn't work | You built Glide again, so macOS sees a new app. Remove Glide from both lists with the − button and add it again. |
-| It hears nothing | Check Microphone in Privacy & Security, and which microphone is chosen under Sound. |
+| A permission is on in System Settings, but the setup still shows it off | Click "It is on already". After an update macOS sometimes keeps the answer for the old copy; this makes it ask again. |
+| The pointer moves but nothing is clicked | Accessibility is off. Right-click the pointer › Settings › Permissions. |
+| It says a tool isn't signed in | Open that tool once, sign in, and try again. |
+| It hears nothing | Check which microphone is chosen under System Settings › Sound. |
 | It writes down what a video says | The microphone hears your speakers. Use headphones, or type. |
-| `Build the native helper first` | Run `./build.sh` in the `glide` folder. |
+| It keeps getting a name wrong | Put it right once in the bubble, or add it under Your words. |
 
 ## From the terminal
 
-The same engine works without the bar.
+The same engine works without the app.
 
 ```bash
 npm link
-export ANTHROPIC_API_KEY=your-key
-glide "open Notes and write a shopping list for pancakes" --model anthropic:claude-haiku-5-5
+glide "open Notes and write a shopping list for pancakes" --model claude-code:haiku
 ```
 
-`npm link` gives you the `glide` command. If it says permission denied, use `node src/cli.js` in place of `glide`. The other keys are `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY` and `OPENAI_API_KEY`. Put your choice in `GLIDE_MODEL` to skip `--model`.
+`npm link` gives you the `glide` command. If it says permission denied, use `node src/cli.js` in place of `glide`. `codex:gpt-6.1-terra`, `grok:default` and `opencode:default` work the same way. With a key, use for example `anthropic:claude-haiku-5-5` and put the key in `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY` or `OPENAI_API_KEY`. Put your choice in `GLIDE_MODEL` to skip `--model`.
 
 Started this way, macOS counts it as your terminal app, so that is the one that needs Screen Recording and Accessibility.
+
+## Inside Claude
+
+The other way round works too: Claude can use Glide as a tool. Then the Claude you are chatting with steers the pointer, and you don't need a model key for it.
+
+For [Claude Code](https://claude.com/claude-code), after `./build.sh`:
+
+```bash
+claude mcp add glide -- node "$PWD/src/cli.js" mcp
+```
+
+Open a new chat in the same folder and say what you want:
+
+> Use Glide to open Notes and write a shopping list for pancakes.
+
+Add `--scope user` after `add` to have it in every folder. macOS counts Glide as the app the chat runs in, so that is the one that needs Screen Recording and Accessibility.
+
+You choose the model and how long it thinks in Claude itself. Less thinking makes it quicker, more makes it surer on tricky screens. It is slower than the app in any case, because each step arrives whole instead of word by word.
+
+If Claude asks before each step, choose to always allow Glide. Your clicks count as you taking over the Mac. Esc twice stops it here too, and buttons like Send or Delete wait for your yes unless you asked for them.
+
+The pictures of your screen become part of the chat: they go to Claude, and Claude Code keeps them on your Mac with the rest of that chat.
 
 ## Staying in control
 
@@ -126,7 +213,7 @@ Skydive is OpenAI's live computer use in ChatGPT. Glide is an independent, open 
 
 | | Skydive | Glide |
 |---|---|---|
-| Price | Part of ChatGPT Pro, from $100 a month | Free. You pay for the model you use |
+| Price | Part of ChatGPT Pro, from $100 a month | Free. It uses the AI plan or key you have |
 | Time | 5 hours a week on the $100 plan | No limit of its own |
 | Model | OpenAI's | Yours to choose |
 | Source code | Not published | Here, MIT licence |
@@ -140,6 +227,7 @@ Prices and limits are from [OpenAI's announcement](https://openai.com/index/meet
 ```
 glide "TASK" --model PROVIDER:MODEL
 
+  --effort low         how long an AI tool thinks: low, medium or high
   --seconds 180        stop after this long
   --fps 12             pictures a second; use 20 or more for anything that moves
   --pointer balanced   fast, balanced or deliberate
@@ -172,8 +260,9 @@ scroll DY [at X,Y]   scroll DX,DY     key cmd+t        hold KEY [MS]    let KEY 
 text LITERAL         paste LITERAL    open APP         system NAME      angle DEG
 sleep MS             wait until T     confirm MS X,Y LABEL       peek N
 read [WORDS]         inspect [X1,Y1 X2,Y2]             motion on|off
-point X,Y [COLOR] : TEXT    label X,Y [COLOR] : TEXT
+point X,Y ["WORDS"] [COLOR] : TEXT    label X,Y [COLOR] : TEXT    click X,Y "WORDS"
 arrow X1,Y1 X2,Y2    circle X,Y R    rect X1,Y1 X2,Y2    arc, polyline, pen, platter    erase [ID]
+stroke X,Y X,Y ... [curve]      hold KEY+KEY [MS]     window left|right|full|...
 task add|start|pause|drop|done|title|list        remember TEXT    forget N    recall WORDS
 look      note TEXT      say TEXT      ask QUESTION | CHOICE | CHOICE      done TEXT      fail TEXT
 ```
@@ -183,23 +272,28 @@ If a line fails, the rest of that reply is skipped, held keys are released, and 
 
 ## Privacy
 
-What you say is turned into words on your Mac, by the speech recognition that comes with macOS. The sound never leaves it. The words go to your model with the task.
+What you say is turned into words on your Mac. The sound never leaves it. The words go to your model with the task. The names Glide learned stay in `~/.glide/words.json` and are not sent anywhere: they only help the recogniser on your Mac.
 
-Pictures of your screen go to the model you picked and nowhere else. Glide doesn't keep them. Tasks and the things you asked it to remember stay in `~/.glide/tasks.json`. Movies are only made with `--record`.
+Pictures of your screen go to the AI you picked and nowhere else, and only while Glide works. Glide doesn't keep them. Tasks and the things you asked it to remember stay in `~/.glide/tasks.json`. Movies are only made with `--record`.
 
 ## The code
 
 | File | What it does |
 |---|---|
-| `native/glide-bar.swift` | the bar: the glass, the microphone, your words, settings |
-| `src/bar.js` | connects the bar to the engine |
-| `native/livedesk.m` | the helper: watches the screen, moves the mouse, types, draws the pointer |
+| `native/app/Companion.swift` | the pointer and its bubble |
+| `native/app/Ears.swift`, `Words.swift`, `Learning.swift` | listening, the words it knows, learning from your corrections |
+| `native/app/Setup.swift`, `SettingsWindow.swift`, `Parts.swift` | the first-time setup and the settings |
+| `src/bar.js` | connects the app to the engine |
+| `native/livedesk.m` | the helper: watches the screen, reads what is written on it, moves the mouse, types, draws the marks |
 | `src/loop.js` | the main loop |
+| `src/aim.js` | puts the model's points right |
 | `src/grammar.js`, `src/line-stream.js` | reads the model's lines as they arrive |
 | `src/desk.js` | talks to the helper |
-| `src/model.js` | talks to the model |
+| `src/agents.js` | uses the AI tools you already have |
+| `src/model.js` | talks to a model with your key |
 | `src/safety.js` | the second look at risky clicks |
 | `src/tasks.js`, `src/recorder.js`, `src/hearing.js`, `src/callouts.js` | tasks and memory, movies, sound, marks on screen |
+| `src/mcp.js` | Glide as a tool for Claude |
 | `src/host.js`, `src/cli.js` | one run from start to end, and the command line |
 
 `npm test` runs the tests. They use a pretend screen, so your mouse stays still.

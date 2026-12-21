@@ -11,9 +11,10 @@
 // against a simulated screen.
 
 const fs = require("node:fs");
-const { parseLine, moveDurationMs, partialText, GRAMMAR_HELP, TASK_HELP } = require("./grammar");
+const { parseLine, moveDurationMs, partialText, strokePath, GRAMMAR_HELP, TASK_HELP } = require("./grammar");
+const { aim, match, fromTree, fromWords } = require("./aim");
 const { LineStream } = require("./line-stream");
-const { placeCallout, targetFrame, lingerMs, overlap, LABEL_SIZE } = require("./callouts");
+const { placeCallout, targetFrame, tipOn, flightMs, lingerMs, overlap, LABEL_SIZE, LABEL_WRAP } = require("./callouts");
 const { riskyWord, askedFor, controlLabel } = require("./safety");
 const { titleFrom } = require("./tasks");
 
@@ -55,6 +56,7 @@ function liveSystemPrompt({ task, picture, extraRules = "", withTasks = false, p
     "Rules:",
     `- Coordinates are pixels of the newest picture (${picture.w}x${picture.h}, origin top-left). Aim at the center of what you click.`,
     "- Earlier commands may already have worked. Check the new picture before repeating anything; never repeat an action blindly.",
+    "- Drawing in an app: draw it big, 15 to 60 strokes in the right proportions, the outline first (curve for anything round), then the features that make it recognisable; look once and add what is missing.",
     "- Prefer keyboard shortcuts and typing over searching with the pointer. Use text for words; use key only for single keys and chords.",
     "- inspect, read and recall answer with the next picture, so end the reply there. Use inspect when print is too small to be sure of, read when you need exact words or the exact place of a control. Do not use them when the picture already shows enough.",
     "- Timed or moving things (games, videos, animations): write motion on first, keep replies short (one to four commands) so you react to fresh pictures; use hold KEY MS to move and the times given in each message to judge speed.",
@@ -66,7 +68,7 @@ function liveSystemPrompt({ task, picture, extraRules = "", withTasks = false, p
     "- Write look only while something you started is still changing (loading, animating). Never send look twice in a row on a screen that did not change.",
     "- When the task leaves something open that you can neither see nor guess safely (which of two people, which file, what to write), write ask with one short question in the user's language, and choices when there are a few clear ones. It ends the reply. Do not ask what you can find out yourself, and do not ask the same thing twice.",
     "- say is for something the user must know now; keep it to one short line, in the user's language.",
-    "- To show the user something, use point: one line per thing, aimed at its center. Glide outlines the control and places the words, so never work out label positions yourself. Use arrow, circle, rect and label for anything point does not cover. Ink is drawn on their screen only; it never appears in your pictures, so do not look for it or draw it again.",
+    "- To show the user something, use point: one line per thing, aimed at its center, with the words that stand on it in quotes, copied letter by letter. Glide finds those words on the real screen, flies the pointer there, outlines the thing and places your TEXT, so never work out label positions yourself. TEXT is short and plain, a few words on what it is or what to do. Use arrow, circle, rect and label for anything point does not cover. Ink is drawn on their screen only; it never appears in your pictures, so do not look for it or draw it again.",
     "- When the task is to point at, label, highlight or explain things on screen, do not click them: write every point line in one reply, then done. The marks stay up after you finish. If the task also asks you to act, act first, then point at what is on screen at the end.",
     "- Before a click that sends, pays, deletes or publishes, write confirm 3000 X,Y LABEL first so the user can stop it. Clicks on such buttons are also paused automatically.",
     "- Other displays, when there are any, appear as small thumbnails listed in the header; write peek N to see one large.",
@@ -85,9 +87,10 @@ function liveSystemPrompt({ task, picture, extraRules = "", withTasks = false, p
 // away, their typing the keyboard and clicks; everything else goes on.
 const NEEDS = new Map([
   ...["move", "moveBy", "nudge", "scroll"].map((op) => [op, ["pointer"]]),
-  ...["click", "down", "up", "drag", "review"].map((op) => [op, ["pointer", "click"]]),
+  ...["click", "down", "up", "drag", "stroke", "review"].map((op) => [op, ["pointer", "click"]]),
   ...["key", "hold", "let", "text", "paste", "system"].map((op) => [op, ["keyboard"]]),
   ["open", ["click"]],
+  ["window", ["click"]],
 ]);
 const TAKES = { mouse: ["pointer", "click"], key: ["keyboard", "click"] };
 // Looking and drawing never get in the user's way.
@@ -97,6 +100,12 @@ const ASKS = new Set(["inspect", "read", "recall"]);
 // All it may do while the user is still saying what they want.
 const PREPARES = new Set(["open", "inspect", "read", "recall", "peek", "move", "sleep", "system"]);
 const PREPARING_SHORTCUTS = new Set(["mission_control", "app_windows", "show_desktop", "spotlight"]);
+
+// Picture pixels per ms while drawing: quick, and still several points per
+// frame for the app that draws the line.
+const STROKE_SPEED = 2.4;
+const TREE_MS = 2500;   // the list of a window's controls stays good this long
+const AROUND = { w: 640, h: 360 }; // desktop points around a place that are read for its words
 
 const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
@@ -891,8 +900,8 @@ class LiveControlSession {
     });
     const preset = this.options.pointerPreset;
     const pointerNow = () => this.pointer || desk.latestFrame()?.cursor || null;
-    const moveTo = async (point, speed = null) => {
-      const target = desk.toPoint(point.x, point.y);
+    const moveTo = (point, speed = null) => goTo(desk.toPoint(point.x, point.y), speed);
+    const goTo = async (target, speed = null) => {
       const from = pointerNow();
       const distance = from ? Math.hypot(target.x - from.x, target.y - from.y) : 300;
       const ms = moveDurationMs(distance, speed == null ? null : speed === Infinity ? Infinity : speed * desk.pointsPerPixel(), preset);
@@ -918,7 +927,7 @@ class LiveControlSession {
         if (action.point) {
           const region = typeof desk.regionAt === "function" ? desk.regionAt(action.point.x, action.point.y) : null;
           if (region?.kind === "thumb") return this.#peek(region.displayId);
-          const moved = await moveTo(action.point);
+          const moved = await goTo(await this.#exact(desk.toPoint(action.point.x, action.point.y), action.words));
           if (!moved.ok) return moved;
         }
         const reviewed = await this.#reviewIfRisky(pointerNow());
@@ -982,6 +991,13 @@ class LiveControlSession {
         const opened = await desk.openApp(action.name);
         return opened.ok ? { ok: true, t: this.#helperNow() } : opened;
       }
+      case "window": {
+        if (typeof desk.window !== "function") return { ok: false, error: "Windows cannot be placed here; use the pointer or the app's menus." };
+        if (!action.from) return desk.window(action.place);
+        const from = desk.toPoint(action.from.x, action.from.y);
+        const to = desk.toPoint(action.to.x, action.to.y);
+        return desk.window("", { x: Math.min(from.x, to.x), y: Math.min(from.y, to.y), w: Math.abs(to.x - from.x), h: Math.abs(to.y - from.y) });
+      }
       case "paste":
         if (typeof desk.paste !== "function") return desk.request({ op: "text", text: action.text }, 5000 + action.text.length * 20);
         return desk.paste(action.text);
@@ -1035,6 +1051,25 @@ class LiveControlSession {
       case "down":
       case "up":
         return desk.request({ op: action.op, button: action.button });
+      case "stroke": {
+        const way = strokePath(action.points, action.curve);
+        const start = await moveTo(way[0]);
+        if (!start.ok) return start;
+        if (this.taken.has("click")) return TAKEN;
+        await desk.request({ op: "sleep", ms: 25 });
+        const down = await desk.request({ op: "down", button: "left" });
+        if (!down.ok) return down;
+        let moved = { ok: true };
+        for (let index = 1; index < way.length && moved.ok; index += 1) {
+          const to = desk.toPoint(way[index].x, way[index].y);
+          const ms = Math.max(6, Math.round(Math.hypot(way[index].x - way[index - 1].x, way[index].y - way[index - 1].y) / STROKE_SPEED));
+          moved = await desk.request({ op: "move", x: to.x, y: to.y, ms }, ms + 5000);
+        }
+        await desk.request({ op: "sleep", ms: 25 });
+        const up = await desk.request({ op: "up", button: "left" });
+        if (moved.ok) this.pointer = desk.toPoint(way.at(-1).x, way.at(-1).y);
+        return moved.ok ? up : moved;
+      }
       case "drag": {
         const start = await moveTo(action.from);
         if (!start.ok) return start;
@@ -1074,12 +1109,20 @@ class LiveControlSession {
           }
           if (this.taken.has("keyboard")) return TAKEN;
         }
+        this.#noteStart(action);
         return desk.request({ op: "key", key: action.key, mods: action.mods.join(",") });
       case "hold": {
-        const down = await desk.request({ op: "keydown", key: action.key });
-        if (!down.ok || action.ms == null) return down;
-        await desk.request({ op: "sleep", ms: action.ms }, action.ms + 5000);
-        return desk.request({ op: "keyup", key: action.key });
+        // Keys that were down before stay down afterwards.
+        const keys = (action.keys || [action.key]).filter((key) => action.ms == null || !this.held.has(key));
+        for (const key of keys) {
+          const down = await desk.request({ op: "keydown", key });
+          if (!down.ok) return down;
+        }
+        if (action.ms == null) return { ok: true, t: this.#helperNow() };
+        const waited = await desk.request({ op: "sleep", ms: action.ms }, action.ms + 5000);
+        let last = waited;
+        for (const key of keys) last = await desk.request({ op: "keyup", key });
+        return waited.ok ? last : waited;
       }
       case "let":
         return desk.request({ op: "keyup", key: action.key });
@@ -1107,45 +1150,118 @@ class LiveControlSession {
     for (const drawId of mark.drawIds) await this.desk.erase?.(drawId);
   }
 
-  // Outlines the control at a desktop point and writes the words beside it.
-  // The control's own frame comes from Accessibility, so a point a few
-  // pixels off still outlines exactly the right thing.
-  async #point(id, at, action) {
+  // ---------------------------------------------------------------- aiming
+
+  // The controls of the front window, read once and kept for a moment.
+  async #controls() {
+    const now = this.now();
+    if (this.controls && now - this.controls.at < TREE_MS && !(this.actedAt > this.controls.at)) return this.controls.list;
+    const found = typeof this.desk.tree === "function" ? await this.desk.tree({ max: 500, ms: 600 }).catch(() => null) : null;
+    const list = found?.ok ? (found.elements || []).map(fromTree) : [];
+    this.controls = { at: now, list };
+    return list;
+  }
+
+  // The words written in an area, with the wanted ones boxed exactly.
+  async #written(area, words) {
+    const found = typeof this.desk.words === "function" ? await this.desk.words(area, words, 2500).catch(() => null) : null;
+    return found?.ok ? (found.lines || []).map(fromWords) : [];
+  }
+
+  #boundsAt(at) {
     const layout = this.turnLayout || this.desk.layout || [];
     const region = (Array.isArray(layout) ? layout : []).find(({ bounds: b }) => b && at.x >= b.x && at.x < b.x + b.w && at.y >= b.y && at.y < b.y + b.h);
-    const bounds = region?.bounds || this.desk.display || { x: 0, y: 0, w: 1440, h: 900 };
+    return region?.bounds || this.desk.display || { x: 0, y: 0, w: 1440, h: 900 };
+  }
+
+  // What a place on the picture means on the real screen: { frame, how, label, moved }.
+  // The control macOS knows there, or the words written there. With words, the
+  // whole screen is searched when they are not where the model saw them.
+  async #find(at, words, bounds, probe) {
+    const near = { x: Math.max(bounds.x, at.x - AROUND.w / 2), y: Math.max(bounds.y, at.y - AROUND.h / 2) };
+    near.w = Math.min(bounds.x + bounds.w, at.x + AROUND.w / 2) - near.x;
+    near.h = Math.min(bounds.y + bounds.h, at.y + AROUND.h / 2) - near.y;
+    const [controls, written] = await Promise.all([this.#controls(), this.#written(near, words)]);
+    const touched = [probe?.element, probe?.hit].filter((element) => element?.frame).map(fromTree);
+    const found = aim(at, [...touched, ...controls, ...written], { words, display: bounds });
+    if (!words || found?.how === "words") return found;
+    // Only one clear match on the whole screen may take the point far away.
+    const everywhere = [...controls, ...await this.#written(bounds, words)].filter((candidate) => match(candidate, words) >= 800);
+    const places = everywhere.filter(({ frame }, index) => !everywhere.slice(0, index).some((other) => overlap(other.frame, frame) > 0));
+    return places.length === 1 ? { frame: places[0].frame, how: "words", label: places[0].label, moved: Infinity } : found;
+  }
+
+  // Where a click on something with these words really has to go. The model's own
+  // place stays when it is already on that control.
+  async #exact(at, words) {
+    if (!words) return at;
+    const probe = typeof this.desk.axAt === "function" ? await this.desk.axAt(at.x, at.y, 200).catch(() => null) : null;
+    if (probe?.ok && [probe.element, probe.hit].some((element) => element?.frame && match(fromTree(element), words) >= 640 && element.frame.w < 700 && element.frame.h < 160)) return at;
+    const found = await this.#find(at, words, this.#boundsAt(at), probe?.ok ? probe : null);
+    if (found?.how !== "words") return at;
+    return { x: found.frame.x + found.frame.w / 2, y: found.frame.y + found.frame.h / 2 };
+  }
+
+  // Shows the user one thing: the pointer flies to it, an outline closes around
+  // it and the words open beside the pointer. The mouse is not touched.
+  async #point(id, at, action) {
+    const bounds = this.#boundsAt(at);
     const probe = typeof this.desk.axAt === "function" ? await this.desk.axAt(at.x, at.y, 250).catch(() => null) : null;
-    const frame = targetFrame(at, probe?.ok ? probe : null, bounds);
-    const mark = { drawIds: [], boxes: [], pointed: true, characters: (action.text || "").length, frame, bounds, text: action.text, color: action.color };
+    const found = await this.#find(at, action.words || "", bounds, probe?.ok ? probe : null);
+    const frame = found ? { ...found.frame, exact: true, words: !found.control } : targetFrame(at, probe?.ok ? probe : null, bounds);
+    if (action.words && found?.how !== "words") this.pendingFeedback.push(`The words "${action.words}" are not on the screen; ${found?.label ? `"${found.label.slice(0, 60)}"` : "what is at that place"} was outlined instead.`);
+    const mark = { drawIds: [], boxes: [], pointed: true, characters: (action.text || "").length, frame, bounds, text: action.text, color: action.color, tip: tipOn(frame) };
     this.marks.set(id, mark);
+    if (typeof this.desk.fly === "function") {
+      const from = this.flown || this.pointer || this.desk.latestFrame?.()?.cursor || { x: bounds.x + bounds.w / 2, y: bounds.y + bounds.h / 2 };
+      const ms = flightMs(Math.hypot(mark.tip.x - from.x, mark.tip.y - from.y), Math.min(frame.w, frame.h));
+      await this.desk.fly(mark.tip.x, mark.tip.y, ms).catch(() => {});
+      this.flown = mark.tip;
+      await pause(ms * 0.82); // the outline starts to close as it arrives
+    }
+    const pointed = [...this.marks.values()].filter((other) => other.pointed);
+    pointed.forEach((other, index) => { other.number = pointed.length > 1 ? index + 1 : 0; });
     await this.#drawPoint(id, mark);
-    // Words written earlier may sit on the control just outlined: move them.
     for (const [otherId, other] of [...this.marks]) {
-      if (otherId !== id && other.pointed && other.boxes[1] && overlap(other.boxes[1], mark.boxes[0]) > 0) await this.#drawPoint(otherId, other);
+      if (otherId === id || !other.pointed) continue;
+      // The first one gets its number with the second. And words written
+      // earlier may sit on the control just outlined: move them.
+      if (other.number !== other.shown || (other.boxes[1] && overlap(other.boxes[1], mark.boxes[0]) > 0)) await this.#drawPoint(otherId, other);
     }
     return { ok: true, t: this.#helperNow() };
   }
 
   async #drawPoint(id, mark) {
     const taken = [...this.marks].flatMap(([otherId, other]) => (otherId === id ? [] : other.boxes));
-    const { ring, label, leader } = placeCallout({ frame: mark.frame, text: mark.text, bounds: mark.bounds, taken });
+    const { ring, label, leader } = placeCallout({ frame: mark.frame, text: mark.text, bounds: mark.bounds, taken, tip: mark.tip, number: mark.number });
     const before = mark.drawIds;
     const color = mark.color && mark.color !== "accent" ? { color: mark.color } : {};
     const drawIds = [`${id}:ring`];
-    await this.desk.draw({ id: drawIds[0], shape: "rect", x1: ring.x, y1: ring.y, x2: ring.x + ring.w, y2: ring.y + ring.h, width: 3, ...color });
+    await this.desk.draw({ id: drawIds[0], shape: "mark", x1: ring.x, y1: ring.y, x2: ring.x + ring.w, y2: ring.y + ring.h, ...color });
     if (leader) {
       drawIds.push(`${id}:line`);
       await this.desk.draw({ id: `${id}:line`, shape: "line", ...leader, width: 2, ...color });
     }
     if (label) {
       drawIds.push(`${id}:label`);
-      await this.desk.draw({ id: `${id}:label`, shape: "label", x: label.x, y: label.y, text: mark.text, size: LABEL_SIZE, ...color });
+      await this.desk.draw({ id: `${id}:label`, shape: "label", x: label.x, y: label.y, text: mark.text, size: LABEL_SIZE, maxWidth: LABEL_WRAP, ...(mark.number ? { number: mark.number } : {}), ...color });
     }
     for (const drawId of before) if (!drawIds.includes(drawId)) await this.desk.erase?.(drawId);
     mark.drawIds = drawIds;
+    mark.shown = mark.number;
     mark.boxes = label ? [ring, label] : [ring];
     // Later words keep off the line as well.
     if (leader) mark.boxes.push({ x: Math.min(leader.x1, leader.x2) - 3, y: Math.min(leader.y1, leader.y2), w: Math.abs(leader.x1 - leader.x2) + 6, h: Math.abs(leader.y1 - leader.y2) });
+  }
+
+  // The key that starts things, pressed again and again: often it never arrives,
+  // because the page or window it is meant for has not got the keyboard. Moving
+  // title screens hide that, the picture changes all the time.
+  #noteStart({ key, mods = [] }) {
+    if (mods.length || (key !== "space" && key !== "return")) { this.starts = []; return; }
+    const now = this.now();
+    this.starts = [...(this.starts || []).filter((at) => now - at < 25000), now];
+    if (this.starts.length === 3 || this.starts.length === 8) this.pendingFeedback.push(`You have pressed ${key} ${this.starts.length} times in a short while. If the same screen is still there, the key does not reach it: whatever is meant to get it has not got the keyboard. Click once into its picture, at a spot without a button, then press ${key} again.`);
   }
 
   async #peek(displayId) {

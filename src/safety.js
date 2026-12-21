@@ -35,6 +35,12 @@ function controlLabel(element) {
   return String(element.title || element.description || (/button/i.test(element.role || "") ? element.value : "") || "").trim();
 }
 
+// The second opinion without a model: a risky click whose word the user never
+// said needs their own yes. For models that cannot answer two things at once.
+async function wordsJudge({ request, steering = [], label }) {
+  return askedFor(riskyWord(label), [request, ...steering]) ? { verdict: "ok", reason: "" } : { verdict: "stop", reason: "You didn't ask for this." };
+}
+
 // judge({ request, steering, action, label, app, window, image }) ->
 // { verdict: "ok" | "stop" | "unknown", reason }. Never throws.
 function createSafetyJudge({ stream, timeoutMs = 3500 }) {
@@ -72,4 +78,4 @@ function createSafetyJudge({ stream, timeoutMs = 3500 }) {
   };
 }
 
-module.exports = { riskyWord, askedFor, controlLabel, createSafetyJudge };
+module.exports = { riskyWord, askedFor, controlLabel, createSafetyJudge, wordsJudge };

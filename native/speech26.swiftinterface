@@ -117,3 +117,72 @@ final public class AssetInventory {
   public static func assetInstallationRequest(supporting modules: [any Speech.SpeechModule]) async throws -> Speech.AssetInstallationRequest?
   @objc deinit
 }
+@available(macOS 26.0, *)
+final public class AnalysisContext : Swift.Sendable {
+  public struct ContextualStringsTag : Swift.RawRepresentable, Swift.Sendable, Swift.Hashable {
+    public init(_ rawValue: Swift.String)
+    public init(rawValue: Swift.String)
+    public var rawValue: Swift.String { get }
+    public static let general: Speech.AnalysisContext.ContextualStringsTag
+    public typealias RawValue = Swift.String
+  }
+  final public var contextualStrings: [Speech.AnalysisContext.ContextualStringsTag : [Swift.String]] { get set }
+  public init()
+  @objc deinit
+}
+@available(macOS 26.0, *)
+extension Speech.SpeechAnalyzer {
+  final public func setContext(_ newContext: Speech.AnalysisContext) async throws
+}
+@available(macOS 26.0, *)
+final public class DictationTranscriber : Speech.SpeechModule {
+  public struct ContentHint : Swift.Hashable, Swift.Sendable {
+    public static var shortForm: Speech.DictationTranscriber.ContentHint { get }
+    public static var farField: Speech.DictationTranscriber.ContentHint { get }
+    public static var atypicalSpeech: Speech.DictationTranscriber.ContentHint { get }
+    public static func == (a: Speech.DictationTranscriber.ContentHint, b: Speech.DictationTranscriber.ContentHint) -> Swift.Bool
+    public func hash(into hasher: inout Swift.Hasher)
+    public var hashValue: Swift.Int { get }
+  }
+  public enum TranscriptionOption : Swift.CaseIterable, Swift.Sendable {
+    case punctuation
+    case etiquetteReplacements
+    public static func == (a: Speech.DictationTranscriber.TranscriptionOption, b: Speech.DictationTranscriber.TranscriptionOption) -> Swift.Bool
+    public func hash(into hasher: inout Swift.Hasher)
+    public typealias AllCases = [Speech.DictationTranscriber.TranscriptionOption]
+    public static var allCases: [Speech.DictationTranscriber.TranscriptionOption] { get }
+    public var hashValue: Swift.Int { get }
+  }
+  public enum ReportingOption : Swift.CaseIterable, Swift.Sendable {
+    case volatileResults
+    case alternativeTranscriptions
+    case frequentFinalization
+    public static func == (a: Speech.DictationTranscriber.ReportingOption, b: Speech.DictationTranscriber.ReportingOption) -> Swift.Bool
+    public func hash(into hasher: inout Swift.Hasher)
+    public typealias AllCases = [Speech.DictationTranscriber.ReportingOption]
+    public static var allCases: [Speech.DictationTranscriber.ReportingOption] { get }
+    public var hashValue: Swift.Int { get }
+  }
+  public enum ResultAttributeOption : Swift.CaseIterable, Swift.Sendable {
+    case audioTimeRange
+    case transcriptionConfidence
+    public static func == (a: Speech.DictationTranscriber.ResultAttributeOption, b: Speech.DictationTranscriber.ResultAttributeOption) -> Swift.Bool
+    public func hash(into hasher: inout Swift.Hasher)
+    public typealias AllCases = [Speech.DictationTranscriber.ResultAttributeOption]
+    public static var allCases: [Speech.DictationTranscriber.ResultAttributeOption] { get }
+    public var hashValue: Swift.Int { get }
+  }
+  public struct Result : Speech.SpeechModuleResult, Swift.Sendable {
+    public let range: CoreMedia.CMTimeRange
+    public let resultsFinalizationTime: CoreMedia.CMTime
+    public var text: Foundation.AttributedString { get }
+  }
+  public convenience init(locale: Foundation.Locale, contentHints: Swift.Set<Speech.DictationTranscriber.ContentHint>, transcriptionOptions: Swift.Set<Speech.DictationTranscriber.TranscriptionOption>, reportingOptions: Swift.Set<Speech.DictationTranscriber.ReportingOption>, attributeOptions: Swift.Set<Speech.DictationTranscriber.ResultAttributeOption>)
+  public static var supportedLocales: [Foundation.Locale] { get async }
+  public static var installedLocales: [Foundation.Locale] { get async }
+  public static func supportedLocale(equivalentTo locale: Foundation.Locale) async -> Foundation.Locale?
+  final public var availableCompatibleAudioFormats: [AVFAudio.AVAudioFormat] { get async }
+  final public var results: some Swift.Sendable & _Concurrency.AsyncSequence<Speech.DictationTranscriber.Result, any Swift.Error> { get }
+  public typealias Results = @_opaqueReturnTypeOf("$s6Speech20DictationTranscriberC7resultsQrvp", 0) __
+  @objc deinit
+}

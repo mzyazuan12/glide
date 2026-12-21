@@ -81,13 +81,14 @@ class LiveDesk extends EventEmitter {
   }
 
   // displays: "all" (composite of every display) or "one" (display, or the
-  // one under the pointer). agentCursor draws the agent's own pointer on screen.
+  // one under the pointer). agentCursor draws the agent's own pointer on screen;
+  // tellCursor sends "cursor" events instead, for an app that draws it itself.
   start({
     fps = 12, maxEdge = 1280, quality = 0.55, heartbeatMs = 1000, textDelayUs = 250, display = 0,
-    displays = "all", agentCursor = false, cursorColor = "#ffd60a",
+    displays = "all", agentCursor = false, tellCursor = false, cursorColor = "#ffd60a",
   } = {}) {
     if (this.ready) return this.ready;
-    this.startOptions = { fps, maxEdge, quality, heartbeatMs, textDelayUs, display, displays, agentCursor, cursorColor };
+    this.startOptions = { fps, maxEdge, quality, heartbeatMs, textDelayUs, display, displays, agentCursor, tellCursor, cursorColor };
     this.ready = new Promise((resolve, reject) => {
       let settled = false;
       const finish = (error, value) => {
@@ -123,7 +124,7 @@ class LiveDesk extends EventEmitter {
       this.child.stdin.on("error", () => {});
       this.#write({
         op: "start", fps, maxEdge, quality, heartbeatMs, textDelayUs, display,
-        displays: displays === "one" ? "one" : "all", agentCursor: Boolean(agentCursor), cursorColor: String(cursorColor || "#ffd60a"),
+        displays: displays === "one" ? "one" : "all", agentCursor: Boolean(agentCursor), tellCursor: Boolean(tellCursor), cursorColor: String(cursorColor || "#ffd60a"),
         dir: this.frameDir, excludePids: this.excludePids,
       });
     });
@@ -196,6 +197,7 @@ class LiveDesk extends EventEmitter {
       }
       case "user": this.emit("user", message); break;
       case "escape2": this.emit("escape2", message); break;
+      case "cursor": this.emit("cursor", message); break;
       case "typed": this.emit("typed", message); break;
       case "audio": this.emit("audio", message); break;
       case "displays": this.emit("displays", message); break;
@@ -302,6 +304,15 @@ class LiveDesk extends EventEmitter {
 
   // A sharp picture of one area (desktop points): {ok, path, w, h, area}.
   zoom({ x, y, w, h }, { maxEdge = 1400 } = {}) { return this.request({ op: "zoom", x, y, w, h, maxEdge }, 5000); }
+
+  // The words written in an area and where they are: {ok, lines: [{text, frame, hit, found}]}.
+  words({ x, y, w, h }, find = "", timeoutMs = 1800) { return this.request({ op: "words", x, y, w, h, find }, timeoutMs); }
+
+  // The drawn pointer goes there; the real mouse stays where it is.
+  fly(x, y, ms = 300) { return this.request({ op: "fly", x, y, ms }, 1500); }
+
+  // The front window to a named place, or to a rectangle in desktop points.
+  window(place, frame = null) { return this.request({ op: "window", place, ...(frame || {}) }, 4000); }
 
   paste(text, { html = "" } = {}) { return this.request({ op: "paste", text, ...(html ? { html } : {}) }, 12000); }
 
@@ -455,10 +466,11 @@ class LiveDesk extends EventEmitter {
 
   // Keeps the ink up after a run, with no input of ours: until the time is
   // over, the user clicks, scrolls or presses Escape twice, or the screen
-  // under it changes. Then the helper exits.
-  linger(ms) {
-    if (!this.child || this.closed) return;
-    const end = () => this.stop();
+  // under it changes. Then the helper exits, and onEnd is told.
+  linger(ms, onEnd = () => {}) {
+    if (!this.child || this.closed) { onEnd(); return; }
+    let over = false;
+    const end = () => { if (over) return; over = true; this.stop(); onEnd(); };
     clearTimeout(this.lingerTimer);
     this.lingerTimer = setTimeout(end, ms);
     this.lingerTimer.unref?.();

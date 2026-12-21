@@ -4,6 +4,8 @@
 // chat endpoint (OpenAI, OpenRouter, DeepSeek, Groq, Ollama, LM Studio, vLLM)
 // or Anthropic's Messages API. Yields { text } deltas as they arrive.
 
+const { AGENTS, createAgentModel } = require("./agents");
+
 const PRESETS = {
   openai: { url: "https://api.openai.com/v1/chat/completions", keyEnv: "OPENAI_API_KEY" },
   openrouter: { url: "https://openrouter.ai/api/v1/chat/completions", keyEnv: "OPENROUTER_API_KEY" },
@@ -19,7 +21,7 @@ function parseModelSpec(spec) {
   if (index <= 0) throw new Error(`Use provider:model, for example openrouter:anthropic/claude-haiku-5.5 (got "${text}").`);
   const provider = text.slice(0, index).toLowerCase();
   const model = text.slice(index + 1);
-  if (!PRESETS[provider] && provider !== "custom") throw new Error(`Unknown provider "${provider}". Use ${Object.keys(PRESETS).join(", ")} or custom.`);
+  if (!PRESETS[provider] && !AGENTS[provider] && provider !== "custom") throw new Error(`Unknown provider "${provider}". Use ${[...Object.keys(AGENTS), ...Object.keys(PRESETS)].join(", ")} or custom.`);
   return { provider, model };
 }
 
@@ -76,6 +78,7 @@ function withoutThinking(model) {
 
 function createModel({ spec, apiKey = "", baseUrl = "", fetchImpl = globalThis.fetch, reasoning = "" } = {}) {
   const { provider, model } = parseModelSpec(spec);
+  if (AGENTS[provider]) return createAgentModel({ id: provider, model, effort: reasoning });
   const preset = PRESETS[provider] || {};
   const url = baseUrl || preset.url;
   if (!url) throw new Error("custom needs --base-url.");

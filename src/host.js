@@ -7,7 +7,7 @@
 
 const { LiveDesk } = require("./desk");
 const { LiveControlSession } = require("./loop");
-const { createSafetyJudge } = require("./safety");
+const { createSafetyJudge, wordsJudge } = require("./safety");
 const { startRecording, expandHome } = require("./recorder");
 const { createHearing } = require("./hearing");
 
@@ -40,6 +40,7 @@ function createLiveHost({
   function makeDesk(fps) {
     const desk = new Desk({ helperPath: helperPath(), excludePids: excludePids() });
     desk.on?.("typed", (event) => emit({ type: "typed", text: event.text || "", key: event.key || "", mods: event.mods || "" }));
+    desk.on?.("cursor", (event) => emit({ type: "cursor", x: event.x, y: event.y, press: event.press === true, fly: event.fly ?? null }));
     desk.start(captureOptions(fps)).catch(() => {}); // the run reports a failed start
     return desk;
   }
@@ -95,7 +96,7 @@ function createLiveHost({
       emit(event);
       try { onEvent(event); } catch { /* display only */ }
     };
-    const judge = settings.liveSafetyCheck === false ? null : createSafetyJudge({ stream: (request) => model.stream({ ...request, effort: "off" }) });
+    const judge = settings.liveSafetyCheck === false ? null : model.checksWords ? wordsJudge : createSafetyJudge({ stream: (request) => model.stream({ ...request, effort: "off" }) });
     const current = new Session({
       desk,
       model,
@@ -103,6 +104,7 @@ function createLiveHost({
       judge,
       options: {
         maxSeconds: args.maxSeconds || 180,
+        ...(model.replyTimeoutMs ? { replyTimeoutMs: model.replyTimeoutMs } : {}),
         ...(args.askMs != null ? { askMs: args.askMs } : {}),
         pointerPreset: args.pointerSpeed || settings.livePointerSpeed || "balanced",
         onUserInput: args.onUserInput || "pause",
@@ -157,7 +159,7 @@ function createLiveHost({
       if (marksStayMs > 0) {
         if (settings.liveHearsMac === true) void desk.listen?.(false);
         marksDesk = desk;
-        desk.linger(marksStayMs);
+        desk.linger(marksStayMs, () => { if (marksDesk === desk) marksDesk = null; emit({ type: "marks_gone" }); });
       } else desk.stop();
     }
   }

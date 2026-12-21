@@ -34,10 +34,10 @@ function rig() {
     clearTimer: (timer) => { const at = timers.indexOf(timer); if (at >= 0) timers.splice(at, 1); },
   });
   bar.receive({ type: "setup", model: "x:y" });
-  const say = (words) => { bar.receive({ type: "voice", on: true }); for (const guess of words.slice(0, -1)) bar.receive({ type: "words", guess }); bar.receive({ type: "voice", on: false }); bar.receive({ type: "words", final: words.at(-1) }); };
-  // The pause is over: the recogniser is asked for its last word, and gives it.
-  const step = () => { const timer = timers.shift(), before = sent.length; clock += timer.ms; timer.run(); if (sent.slice(before).some((message) => message.type === "settle")) bar.receive({ type: "settled" }); };
-  const pause = () => { step(); if (timers.length && timers[0].ms < 400) step(); };
+  // The app sends every guess at the sentence, and its final words when it is asked to close it.
+  let last = "";
+  const say = (words) => { bar.receive({ type: "voice", on: true }); for (const text of words) bar.receive({ type: "words", text }); last = words.at(-1); bar.receive({ type: "voice", on: false }); };
+  const pause = () => { const timer = timers.shift(), before = sent.length; clock += timer.ms; timer.run(); if (sent.slice(before).some((message) => message.type === "settle")) bar.receive({ type: "settled", text: last }); };
   return { bar, calls, sent, timers, say, pause, finish: (result) => end(result), named: (name) => calls.filter((call) => call[0] === name) };
 }
 
@@ -57,12 +57,31 @@ test("a pause in the middle of a sentence is not its end", () => {
   const { calls, timers, say, pause, named } = rig();
   say(["Open Safari", "Open Safari and"]);
   const before = calls.length;
-  pause();
-  assert.equal(calls.length, before, "it waits for the rest");
-  assert.equal(timers[0].ms > 1000, true);
-  say(["go to", " go to the news."]);
+  assert.equal(timers[0].ms > 1000, true, "it waits for the rest");
+  say(["Open Safari and go to", "Open Safari and go to the news."]); // the same sentence goes on
+  assert.equal(calls.length > before, true);
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].ms < 600, true);
   pause();
   assert.equal(named("hear").at(-1)[1], "Open Safari and go to the news.");
+});
+
+test("somebody who goes on while the sentence is being closed is heard to the end", () => {
+  const { bar, timers, sent, named } = rig();
+  bar.receive({ type: "voice", on: true });
+  bar.receive({ type: "words", text: "Open Safari now" });
+  bar.receive({ type: "voice", on: false });
+  timers.shift().run();
+  assert.equal(sent.at(-1).type, "settle");
+  bar.receive({ type: "voice", on: true });
+  bar.receive({ type: "settled", text: "Open Safari now" });
+  assert.deepEqual(sent.at(-1), { type: "kept", text: "Open Safari now" });
+  assert.equal(named("hear").some((call) => call[2]?.final), false);
+  bar.receive({ type: "words", text: "and go to the news" });
+  bar.receive({ type: "voice", on: false });
+  timers.shift().run();
+  bar.receive({ type: "settled", text: "and go to the news." });
+  assert.equal(named("hear").at(-1)[1], "Open Safari now and go to the news.");
 });
 
 test("what is said during a task changes it; thanks and hums do not", () => {
@@ -76,18 +95,17 @@ test("what is said during a task changes it; thanks and hums do not", () => {
   assert.equal(named("run").length, 1);
 });
 
-test("a breath between two words starts nothing", () => {
+test("a noise that was no speech starts nothing", () => {
   const { bar, timers, sent, named } = rig();
   bar.receive({ type: "voice", on: true });
-  bar.receive({ type: "words", guess: "Rename" });
   bar.receive({ type: "voice", on: false });
+  assert.equal(timers.length, 0, "nothing was heard");
+  bar.receive({ type: "words", text: "And so on then" });
   timers.shift().run();
   assert.equal(sent.at(-1).type, "settle");
-  bar.receive({ type: "voice", on: true });
-  bar.receive({ type: "words", final: "-.. Rename" });
-  bar.receive({ type: "settled" });
-  assert.equal(named("run").length, 0);
-  assert.equal(bar.words, "Rename");
+  bar.receive({ type: "settled", text: "" });
+  assert.equal(named("stop").length, 1, "what was made ready for it goes away");
+  assert.equal(named("hear").some((call) => call[2]?.final), false);
 });
 
 test("stop means stop, but a task about stopping is a task", () => {
@@ -112,13 +130,26 @@ test("typing: Return changes the task, Option+Return adds one for later", async 
   assert.deepEqual([named("compose")[0], named("steer")[0], named("queue")[0]], [["compose", true], ["steer", "only this year's", undefined], ["queue", "then close Photos"]]);
   finish({ status: "done", summary: "Sorted.", timing: { elapsedMs: 4210, actions: 9 } });
   await wait(0);
-  assert.deepEqual(sent.at(-1), { type: "state", state: "finished", outcome: "done", text: "Sorted.", code: "", seconds: 4.2, actions: 9 });
+  assert.deepEqual(sent.at(-1), { type: "state", state: "finished", outcome: "done", text: "Sorted.", code: "", seconds: 4.2, actions: 9, marks: 0, typed: [] });
+});
+
+test("somebody types while a video talks: only what is typed counts", () => {
+  const { bar, named, timers, say } = rig();
+  say(["And in", "And in other news", "And in other news today."]);
+  assert.equal(named("run").length, 1, "it sounded like a task");
+  bar.receive({ type: "typing" });
+  assert.equal(bar.words, "");
+  assert.equal(timers.length, 0, "the video's words never start anything");
+  assert.equal(named("stop").length, 0);
+  bar.receive({ type: "submit", text: "open Chrome" });
+  assert.deepEqual(named("hear").at(-1), ["hear", "open Chrome", { final: true }]);
+  assert.equal(named("run").length, 1, "the screen that was made ready is used");
 });
 
 test("switching the microphone off drops a task that was only half said", () => {
   const { bar, named } = rig();
   bar.receive({ type: "voice", on: true });
-  bar.receive({ type: "words", guess: "Open Mail and" });
+  bar.receive({ type: "words", text: "Open Mail and" });
   bar.receive({ type: "quiet" });
   assert.equal(named("stop").length, 1);
   assert.equal(bar.words, "");
@@ -134,7 +165,7 @@ test("a question from the model is answered by typing or talking, even with one 
     tell({ type: "question", text: "Should I add the photos?", choices: ["Yes", "No"] });
     assert.deepEqual(sent.at(-1), { type: "state", state: "question", text: "Should I add the photos?", choices: ["Yes", "No"] });
     if (reply === "typed") bar.receive({ type: "submit", text: "Yes" });
-    else { bar.receive({ type: "voice", on: true }); bar.receive({ type: "voice", on: false }); bar.receive({ type: "words", final: "Yeah." }); timers.at(-1)(); bar.receive({ type: "settled" }); }
+    else { bar.receive({ type: "voice", on: true }); bar.receive({ type: "words", text: "Yeah" }); bar.receive({ type: "voice", on: false }); timers.at(-1)(); bar.receive({ type: "settled", text: "Yeah." }); }
     assert.deepEqual(steered, [reply === "typed" ? ["Yes", undefined] : ["Yeah.", { spoken: true }]]);
     assert.equal(sent.at(-1).state, "running");
   }
@@ -179,22 +210,25 @@ test("with the real engine: words, task, change and end, on a pretend screen", a
     while (!signal?.aborted) await wait(5);
   } };
   const sent = [];
+  let said = "";
   const bar = new Bar({
     createHost: (_message, onEvent) => { const host = createLiveHost({ helperPath: () => "/fake", createModel: () => model, excludePids: () => [42], Desk }); host.onEvent(onEvent); return { ...host, run: (args) => host.run(args, { model }) }; },
-    send: (message) => { sent.push(message); if (message.type === "settle") setImmediate(() => bar.receive({ type: "settled" })); },
+    send: (message) => { sent.push(message); if (message.type === "settle") setImmediate(() => bar.receive({ type: "settled", text: said })); },
   });
   bar.receive({ type: "setup", model: "x:y" });
   bar.receive({ type: "voice", on: true });
-  bar.receive({ type: "words", guess: "Open Mail and pick" });
+  bar.receive({ type: "words", text: "Open Mail and pick" });
   await until(() => Desk.last?.requests.some((request) => request.op === "open"));
   assert.equal(Desk.last.requests.some((request) => request.op === "click"), false, "no clicks before the sentence is over");
+  bar.receive({ type: "words", text: said = "Open Mail and pick a colour." });
   bar.receive({ type: "voice", on: false });
-  bar.receive({ type: "words", final: "Open Mail and pick a colour." });
   await until(() => sent.some((message) => message.type === "step" && message.text === "Click"));
   assert.match(told.find((text) => text.includes("finished speaking")), /may be misheard/);
+  Desk.last.emit("cursor", { x: 10, y: 12, press: true });
+  assert.deepEqual(sent.at(-1), { type: "cursor", x: 10, y: 12, press: true });
   bar.receive({ type: "voice", on: true });
+  bar.receive({ type: "words", text: said = "No, the blue one." });
   bar.receive({ type: "voice", on: false });
-  bar.receive({ type: "words", final: "No, the blue one." });
   await until(() => sent.some((message) => message.state === "finished"));
   assert.equal(changed, true);
   assert.deepEqual(Desk.last.options.excludePids, [42]);

@@ -1,0 +1,426 @@
+// Listening. The microphone is cut into sentences here, and each sentence gets
+// a recogniser of its own that hears all of it, pauses included. The next
+// recogniser is made ready while you still talk, so nothing is lost between two
+// sentences. Quiet between sentences goes nowhere.
+//
+// macOS 26 and later: Apple's DictationTranscriber, which can be told the names
+// you use. Older ones: SFSpeechRecognizer. Both work on this Mac, offline.
+
+import AppKit
+import AVFoundation
+import Speech
+
+struct Problem: LocalizedError { let text: String; init(_ text: String) { self.text = text }; var errorDescription: String? { text } }
+
+// Hears one sentence.
+protocol Recogniser: AnyObject {
+  var onText: (String) -> Void { get set } // everything it heard so far, better every time
+  func start(names: [String]) async throws -> AVAudioFormat
+  func feed(_ buffer: AVAudioPCMBuffer)
+  func finish() async -> String            // the sentence is over: the best text for all of it
+  func cancel()
+}
+
+#if SPEECH26
+@available(macOS 26.0, *)
+final class NewRecogniser: Recogniser {
+  var onText: (String) -> Void = { _ in }
+  private var analyzer: SpeechAnalyzer?
+  private var sound: AsyncStream<AnalyzerInput>.Continuation?
+  private var reader: Task<Void, Never>?
+  private let lock = NSLock()
+  private var sure = "", guess = ""
+  private var text: String { lock.lock(); defer { lock.unlock() }; return (sure + guess).trimmingCharacters(in: .whitespacesAndNewlines) }
+
+  private func take(_ words: String, _ final: Bool) {
+    lock.lock()
+    if final { sure += words; guess = "" } else { guess = words }
+    lock.unlock()
+    onText(text)
+  }
+
+  static func locale() async -> Locale? {
+    let wanted = Settings.language.isEmpty ? Locale.current : Locale(identifier: Settings.language)
+    return await DictationTranscriber.supportedLocale(equivalentTo: wanted)
+  }
+
+  func start(names: [String]) async throws -> AVAudioFormat {
+    guard let locale = await NewRecogniser.locale() else { throw Problem("Talking does not work in this language yet. Pick another one in Settings, or type.") }
+    let ears = DictationTranscriber(locale: locale, contentHints: [.shortForm], transcriptionOptions: [.punctuation], reportingOptions: [.volatileResults], attributeOptions: [])
+    if let request = try await AssetInventory.assetInstallationRequest(supporting: [ears]) { try await request.downloadAndInstall() }
+    guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [ears]) else { throw Problem("macOS has no speech model ready yet. Try again in a minute, or type.") }
+    let analyzer = SpeechAnalyzer(modules: [ears], options: .init(priority: .userInitiated, modelRetention: .lingering))
+    let context = AnalysisContext()
+    context.contextualStrings[.general] = names
+    try await analyzer.setContext(context)
+    try await analyzer.prepareToAnalyze(in: format)
+    reader = Task { [weak self] in
+      do { for try await result in ears.results { self?.take(String(result.text.characters), result.isFinal) } } catch { /* stopped */ }
+    }
+    let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
+    try await analyzer.start(inputSequence: stream)
+    self.analyzer = analyzer
+    sound = continuation
+    return format
+  }
+
+  func feed(_ buffer: AVAudioPCMBuffer) { sound?.yield(AnalyzerInput(buffer: buffer)) }
+
+  func finish() async -> String {
+    sound?.finish()
+    sound = nil
+    try? await analyzer?.finalizeAndFinishThroughEndOfInput()
+    await reader?.value
+    return text
+  }
+
+  func cancel() {
+    sound?.finish()
+    sound = nil
+    let analyzer = analyzer
+    self.analyzer = nil
+    reader?.cancel()
+    Task { await analyzer?.cancelAndFinishNow() }
+  }
+}
+#endif
+
+final class OldRecogniser: Recogniser {
+  var onText: (String) -> Void = { _ in }
+  private let recogniser = SFSpeechRecognizer(locale: Settings.language.isEmpty ? Locale.current : Locale(identifier: Settings.language)) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+  private var request: SFSpeechAudioBufferRecognitionRequest?
+  private var task: SFSpeechRecognitionTask?
+  private var newest = "", over = false, done: CheckedContinuation<Void, Never>?
+
+  func start(names: [String]) async throws -> AVAudioFormat {
+    let status = await withCheckedContinuation { done in SFSpeechRecognizer.requestAuthorization { done.resume(returning: $0) } }
+    guard status == .authorized else { throw Problem("Turn on Speech Recognition for Glide in System Settings, Privacy & Security.") }
+    guard let recogniser, recogniser.isAvailable, recogniser.supportsOnDeviceRecognition else { throw Problem("Talking does not work in this language yet. Pick another one in Settings, or type.") }
+    let request = SFSpeechAudioBufferRecognitionRequest()
+    request.shouldReportPartialResults = true
+    request.requiresOnDeviceRecognition = true
+    request.addsPunctuation = true
+    request.taskHint = .dictation
+    request.contextualStrings = Array(names.prefix(100))
+    self.request = request
+    task = recogniser.recognitionTask(with: request) { [weak self] result, error in
+      DispatchQueue.main.async {
+        guard let self else { return }
+        if let result { self.newest = result.bestTranscription.formattedString; self.onText(self.newest) }
+        if error != nil || result?.isFinal == true { self.end() }
+      }
+    }
+    return AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
+  }
+
+  private func end() { over = true; done?.resume(); done = nil }
+  func feed(_ buffer: AVAudioPCMBuffer) { request?.append(buffer) }
+
+  @MainActor func finish() async -> String {
+    request?.endAudio()
+    if !over {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.end() }
+      await withCheckedContinuation { done = $0 }
+    }
+    task?.cancel()
+    return newest
+  }
+  func cancel() { task?.cancel(); request?.endAudio(); request = nil; task = nil }
+}
+
+final class Ears {
+  var onOpen: () -> Void = {}
+  var onVoice: (Bool) -> Void = { _ in }
+  var onLevel: (Float) -> Void = { _ in }
+  var onText: (String) -> Void = { _ in } // the sentence so far
+  private(set) var on = false
+  private var engine: AVAudioEngine?
+  private var change: NSObjectProtocol?
+  private let queue = DispatchQueue(label: "glide.ears")
+
+  // Everything below belongs to the queue.
+  private var now: Recogniser?                 // hears this sentence
+  private var next: Recogniser?                // ready for the one after it
+  private var making = false
+  private var format: AVAudioFormat?
+  private var converter: AVAudioConverter?
+  private var waiting: [AVAudioPCMBuffer] = [] // sound from before a recogniser was ready
+  private var before: [AVAudioPCMBuffer] = []  // the last bit of quiet, so the first sound of a word is not missed
+  private var sentence = false                 // between its first sound and the end that settle() marks
+  private var floorLevel: Float = -58
+  private var loud = 0, quietFor = 1e9, talking = false
+  private var round = 0                        // changes when the microphone is switched off
+
+  // What it can listen to, as identifiers like en_GB.
+  static func languages() async -> [String] {
+    var all = SFSpeechRecognizer.supportedLocales()
+    #if SPEECH26
+    if #available(macOS 26.0, *) { all = Set(await DictationTranscriber.supportedLocales) }
+    #endif
+    return all.map(\.identifier).sorted { (Locale.current.localizedString(forIdentifier: $0) ?? $0) < (Locale.current.localizedString(forIdentifier: $1) ?? $1) }
+  }
+
+  private func makeRecogniser() -> Recogniser {
+    #if SPEECH26
+    if #available(macOS 26.0, *) { return NewRecogniser() }
+    #endif
+    return OldRecogniser()
+  }
+
+  // Starting and stopping happen on the main thread. `wanted` changes with every
+  // start and stop, so a stop while macOS still asks for the microphone wins.
+  private(set) var starting = false
+  private var wanted = 0
+
+  @MainActor func start() async throws {
+    if on || starting { return }
+    starting = true
+    defer { starting = false }
+    wanted += 1
+    let mine = wanted
+    let file = ProcessInfo.processInfo.environment["GLIDE_SOUND_FILE"] // tests: a recording instead of the microphone
+    if file == nil && testing != nil { throw Problem("Tests never open the microphone.") }
+    if file == nil { guard await AVCaptureDevice.requestAccess(for: .audio) else { throw Problem("Turn on the Microphone for Glide in System Settings, Privacy & Security.") } }
+    guard mine == wanted else { return } // switched off meanwhile
+    // The microphone opens first: what is said while the recogniser wakes up is kept.
+    on = true
+    if let file { play(file) } else { do { try open() } catch { stop(); throw Problem("The microphone could not be opened.") } }
+    onOpen()
+    do { try await prepare() } catch { if mine == wanted { stop() }; throw error }
+  }
+
+  // One recogniser ahead.
+  private func prepare() async throws {
+    let (go, mine) = queue.sync { () -> (Bool, Int) in let go = !making && next == nil; if go { making = true }; return (go, round) }
+    guard go else { return }
+    let seen = await Names.now(), names = await MainActor.run { Words.shared.hints(seen) } // the word list belongs to the main thread
+    let one = makeRecogniser()
+    do {
+      let format = try await one.start(names: names)
+      let again = queue.sync { () -> Bool in
+        making = false
+        guard on, mine == round else { one.cancel(); return on } // switched off and on meanwhile: make one for now
+        self.format = format
+        if now == nil { take(one) } else { next = one }
+        let early = waiting
+        waiting = []
+        early.forEach { convert($0) }
+        return false
+      }
+      if again { try await prepare() }
+    } catch { queue.sync { making = false }; throw error }
+  }
+
+  private func take(_ one: Recogniser) {
+    now = one
+    one.onText = { [weak self, weak one] text in
+      DispatchQueue.main.async { if let self, let one, self.queue.sync(execute: { self.now === one }) { self.onText(text) } }
+    }
+  }
+
+  private func open() throws {
+    let engine = AVAudioEngine(), input = engine.inputNode, from = input.outputFormat(forBus: 0)
+    guard from.sampleRate > 0 else { throw Problem("") }
+    input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(from.sampleRate * 0.05), format: from) { [weak self] buffer, _ in self?.take(buffer) }
+    engine.prepare()
+    try engine.start()
+    self.engine = engine
+    // Another microphone was plugged in or picked.
+    change = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+      guard let self, self.on else { return }
+      self.close()
+      try? self.open()
+    }
+  }
+
+  private func close() {
+    if let change { NotificationCenter.default.removeObserver(change) }
+    change = nil
+    engine?.inputNode.removeTap(onBus: 0)
+    engine?.stop()
+    engine = nil
+  }
+
+  private func play(_ path: String) {
+    guard let file = try? AVAudioFile(forReading: URL(fileURLWithPath: path)) else { return }
+    let size = AVAudioFrameCount(file.processingFormat.sampleRate * 0.05)
+    let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "glide.recording"))
+    timer.schedule(deadline: .now(), repeating: 0.05)
+    timer.setEventHandler { [weak self] in
+      guard let self, self.on, let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: size) else { timer.cancel(); return }
+      if file.framePosition < file.length { try? file.read(into: buffer, frameCount: size) } else {
+        buffer.frameLength = size // then silence, like a quiet room
+        for channel in 0..<Int(buffer.format.channelCount) { for index in 0..<Int(size) { buffer.floatChannelData![channel][index] = Float.random(in: -0.0008...0.0008) } }
+      }
+      self.take(buffer)
+    }
+    timer.resume()
+  }
+
+  private func take(_ buffer: AVAudioPCMBuffer) {
+    guard buffer.frameLength > 0 else { return }
+    queue.async {
+      guard self.on else { return }
+      if self.format != nil { self.convert(buffer) } else { self.waiting.append(buffer); if self.waiting.count > 600 { self.waiting.removeFirst() } } // 30 s at most
+    }
+  }
+
+  private func convert(_ buffer: AVAudioPCMBuffer) {
+    guard let format else { return }
+    if converter?.inputFormat != buffer.format || converter?.outputFormat != format { converter = AVAudioConverter(from: buffer.format, to: format) }
+    guard let converter else { return }
+    let ratio = format.sampleRate / buffer.format.sampleRate
+    guard let ready = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32) else { return }
+    var given = false
+    converter.convert(to: ready, error: nil) { _, status in
+      if given { status.pointee = .noDataNow; return nil }
+      given = true
+      status.pointee = .haveData
+      return buffer
+    }
+    guard ready.frameLength > 0 else { return }
+    hear(ready, level: Ears.level(buffer), seconds: Double(ready.frameLength) / format.sampleRate)
+  }
+
+  private static func level(_ buffer: AVAudioPCMBuffer) -> Float {
+    guard let data = buffer.floatChannelData?[0] else { return -90 }
+    var sum: Float = 0
+    for index in 0..<Int(buffer.frameLength) { sum += data[index * buffer.stride] * data[index * buffer.stride] }
+    return 10 * log10(sum / Float(buffer.frameLength) + 1e-9)
+  }
+
+  private func hear(_ buffer: AVAudioPCMBuffer, level: Float, seconds: Double) {
+    // The room: falls quickly, rises slowly, so a fan is not a voice.
+    floorLevel += (level - floorLevel) * (level < floorLevel ? 0.25 : talking ? 0.002 : 0.02)
+    floorLevel = min(max(floorLevel, -75), -30)
+    let voice = level > max(floorLevel + 8, -56)
+    loud = voice ? loud + 1 : 0
+    quietFor = voice ? 0 : quietFor + seconds
+    if !talking && loud >= 2 {
+      talking = true
+      DispatchQueue.main.async { self.onVoice(true) }
+    } else if talking && quietFor > 0.25 {
+      talking = false
+      DispatchQueue.main.async { self.onVoice(false) }
+    }
+    if talking && !sentence {
+      sentence = true
+      before.forEach { pass($0) }
+      before = []
+      Task { try? await prepare() } // the recogniser for the sentence after this one
+    }
+    if sentence { pass(buffer) } else {
+      before.append(buffer)
+      if before.count > 14 { before.removeFirst() }
+    }
+    let shown = pow(max(0, min(1, (level - max(floorLevel + 5, -50)) / 34)), 1.5)
+    DispatchQueue.main.async { self.onLevel(shown) }
+  }
+
+  private var held: [AVAudioPCMBuffer] = [] // converted sound that has no recogniser yet
+  private func pass(_ buffer: AVAudioPCMBuffer) {
+    if now == nil, let one = next { next = nil; take(one) }
+    guard let now else { held.append(buffer); if held.count > 400 { held.removeFirst() }; return }
+    held.forEach { now.feed($0) }
+    held = []
+    now.feed(buffer)
+  }
+
+  // The sentence is over. Its best text, and the ears are free for the next one.
+  func settle() async -> String {
+    let done = queue.sync { () -> Recogniser? in
+      guard sentence else { return nil }
+      sentence = false
+      let done = now
+      now = nil
+      if let one = next { next = nil; take(one) }
+      return done
+    }
+    guard let done else { return "" }
+    let text = await done.finish()
+    Task { try? await prepare() }
+    return text
+  }
+
+  func stop() {
+    wanted += 1
+    on = false
+    close()
+    queue.async {
+      self.round += 1
+      [self.now, self.next].forEach { $0?.cancel() }
+      self.now = nil
+      self.next = nil
+      self.format = nil
+      self.before = []
+      self.waiting = []
+      self.held = []
+      self.sentence = false
+      self.talking = false
+      self.loud = 0
+      self.quietFor = 1e9
+    }
+  }
+}
+
+// ── Names somebody may say now ───────────────────────────────────────────
+
+enum Names {
+  private static let lock = NSLock()
+  private static var found: [Name] = []
+  private static var apps: [Name] { get { lock.lock(); defer { lock.unlock() }; return found } set { lock.lock(); found = newValue; lock.unlock() } }
+
+  // The apps on this Mac, and names in the window in front. Looking takes a
+  // quarter of a second at most, and what it finds goes to the recogniser only.
+  static func now() async -> [Name] {
+    let texts = await withCheckedContinuation { done in
+      DispatchQueue.global(qos: .userInitiated).async {
+        if apps.isEmpty { apps = installed() }
+        done.resume(returning: onScreen(within: 0.25))
+      }
+    }
+    return await MainActor.run { pick(texts) } + apps // the spell checker is only safe on the main thread
+  }
+
+  private static func installed() -> [Name] {
+    var names = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.localizedName)
+    for folder in ["/Applications", "/System/Applications", "/Applications/Utilities", NSHomeDirectory() + "/Applications"] {
+      names += ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).filter { $0.hasSuffix(".app") }.map { String($0.dropLast(4)) }
+    }
+    return NSOrderedSet(array: names + ["Glide"]).array.compactMap { $0 as? String }.filter { $0.count > 2 && $0.count < 40 }.map { Name(text: $0, kind: .app) }
+  }
+
+  static var known: [Name] { apps }
+
+  private static func onScreen(within seconds: Double) -> [String] {
+    guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != getpid() else { return [] }
+    let until = Date().addingTimeInterval(seconds), top = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(top, 0.1)
+    func value(_ element: AXUIElement, _ name: String) -> AnyObject? { var found: AnyObject?; return AXUIElementCopyAttributeValue(element, name as CFString, &found) == .success ? found : nil }
+    guard let window = value(top, kAXFocusedWindowAttribute) ?? value(top, kAXMainWindowAttribute) else { return [] }
+    var texts: [String] = [], line = [window as! AXUIElement], seen = 0
+    while !line.isEmpty, seen < 400, Date() < until {
+      let element = line.removeFirst()
+      seen += 1
+      let role = value(element, kAXRoleAttribute) as? String ?? ""
+      if role == "AXSecureTextField" || role == "AXMenuBar" { continue }
+      for name in [kAXTitleAttribute, kAXDescriptionAttribute] + (role == "AXStaticText" ? [kAXValueAttribute] : []) { if let text = value(element, name) as? String, text.count < 200 { texts.append(text) } }
+      line += (value(element, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(60)
+    }
+    return texts
+  }
+
+  // Words that look like names: written in an unusual way, or not in the
+  // dictionary and with a capital letter.
+  static func pick(_ texts: [String]) -> [Name] {
+    var names: [String] = []
+    for text in texts {
+      for word in text.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "'" }).map(String.init) where word.count > 3 && word.count < 24 && word.first!.isLetter {
+        let odd = word.dropFirst().contains(where: \.isUppercase) && word.contains(where: \.isLowercase)
+        if odd || (word.first!.isUppercase && word.dropFirst().contains(where: \.isLowercase) && !Words.ordinary(word)) { names.append(word) }
+      }
+      if names.count > 120 { break }
+    }
+    return NSOrderedSet(array: names).array.compactMap { $0 as? String }.prefix(40).map { Name(text: $0, kind: .screen) }
+  }
+}

@@ -27,20 +27,22 @@ const GRAMMAR_HELP = [
   "move X,Y [SPEED]      pointer to picture pixel X,Y (SPEED: fast, slow or pixels per second)",
   "move +DX,-DY          pointer by an offset in picture pixels",
   "nudge DX,DY           raw mouse delta in points (games that lock the pointer)",
-  "click [X,Y] [right|middle] [x2|x3]",
+  "click [X,Y] [\"WORDS\"] [right|middle] [x2|x3]   WORDS: what is written on it, copied from the picture, whenever there is anything: click 640,300 \"Save as\". They are looked up on the real screen, so the click lands even when X,Y is a little off",
   "double X,Y            double-click",
   "down [left|right|middle] / up [button]",
   "drag X1,Y1 X2,Y2 [MS]",
+  "stroke X,Y X,Y X,Y … [curve]   one press of the button drawn through all the points (2 to 60), for drawing and handwriting in an app; curve rounds it. Repeat the first point at the end to close a shape",
   "scroll DY [at X,Y]    scroll down by DY picture pixels (negative scrolls up)",
   "scroll DX,DY [at X,Y] scroll both ways, x first like every other pair",
   "key COMBO             tap a key or chord: key enter, key cmd+t, key shift+tab",
-  "hold KEY [MS]         keep a key down (released after MS if given)",
+  "hold KEY[+KEY] [MS]   keep a key down, or several together; released after MS if given",
   "let KEY               let a held key go",
   "release               let every held key and button go",
   "text LITERAL          type the rest of the line exactly (\\n for Enter, \\t for Tab)",
   "paste LITERAL         put long text in at once through the clipboard; fails when the app did not take it",
   `system NAME           a macOS shortcut by name: ${SYSTEM_SHORTCUTS.slice(0, 9).join(", ")}…`,
   "open NAME             open an app by its name and bring it to the front",
+  "window PLACE          the front window: left, right, top, bottom, topleft, topright, bottomleft, bottomright, leftthird, middlethird, rightthird, full, center, minimize, close, fullscreen, or X1,Y1 X2,Y2",
   "sleep MS              wait",
   "wait until T          wait until monotonic time T (seconds, from the message header)",
   "confirm MS X,Y LABEL  show the user what you are about to do at X,Y for MS ms before doing it",
@@ -48,7 +50,7 @@ const GRAMMAR_HELP = [
   "inspect [X1,Y1 X2,Y2] a sharp close-up of that area (or everything) with the next picture, for print too small to read",
   "read [WORDS]          the front window's text and controls as a list with their picture positions (only lines with WORDS, if given)",
   "motion on / motion off   while on, every picture comes with one from a moment earlier, so you can judge speed and direction",
-  "point X,Y [COLOR] : TEXT          point the user at the thing at X,Y: outlines that control and puts TEXT beside it",
+  "point X,Y \"WORDS\" : TEXT          point the user at the thing at X,Y: your pointer goes there, outlines it and puts TEXT beside it. WORDS are the words written on it, copied exactly from the picture (for a plain icon, its name): they are looked up on the real screen, so the outline fits even when X,Y is a little off",
   "label X,Y [COLOR] : TEXT          free text with its top-left corner at X,Y (ink: the user sees it, you do not)",
   "arrow X1,Y1 X2,Y2 [COLOR] / line X1,Y1 X2,Y2 [COLOR]",
   "circle X,Y R [COLOR] / rect X1,Y1 X2,Y2 [COLOR] / arc X,Y R START END (degrees, clockwise from the right)",
@@ -84,6 +86,9 @@ function parseNumber(token) {
 }
 
 // "X,Y" or "X, Y" (already joined). Signed parts mark an offset.
+const WINDOW_PLACES = new Set(["left", "right", "top", "bottom", "topleft", "topright", "bottomleft", "bottomright", "leftthird", "middlethird", "rightthird", "full", "center", "minimize", "close", "fullscreen"]);
+const WINDOW_WORDS = { maximize: "full", max: "full", fill: "full", centre: "center", middle: "center", lefttop: "topleft", righttop: "topright", leftbottom: "bottomleft", rightbottom: "bottomright", lowerleft: "bottomleft", lowerright: "bottomright", upperleft: "topleft", upperright: "topright", min: "minimize" };
+
 function parsePair(token) {
   const match = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*,\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))$/.exec(String(token || "").trim());
   if (!match) return null;
@@ -161,7 +166,8 @@ function parseLine(line, { picture = null } = {}) {
     }
     case "click": case "rightclick": case "double": case "doubleclick": case "dblclick": {
       let point = null;
-      const rest = [...tokens];
+      let words = "";
+      const rest = tokenize(restRaw.replace(/["“”]([^"“”]{1,120})["“”]/, (_all, quoted) => { words = quoted.trim(); return " "; }));
       if (rest[0] && parsePair(rest[0])) {
         const result = absolutePoint(rest.shift(), picture, "click");
         if (result.error) return result;
@@ -173,7 +179,7 @@ function parseLine(line, { picture = null } = {}) {
       const button = verb === "rightclick" ? "right" : parseButton(rest);
       const unknown = rest.filter((token) => !BUTTONS.has(token.toLowerCase()) && !/^x[123]$/i.test(token));
       if (unknown.length) return { error: `Unexpected "${unknown[0]}" in click. Use click [X,Y] [right|middle] [x2].` };
-      return { kind: "action", op: "click", point, button, count };
+      return { kind: "action", op: "click", point, button, count, ...(words && point ? { words } : {}) };
     }
     case "down": case "up": {
       const unknown = tokens.filter((token) => !BUTTONS.has(token.toLowerCase()));
@@ -188,6 +194,18 @@ function parseLine(line, { picture = null } = {}) {
       const ms = tokens[2] != null ? parseNumber(tokens[2]) : 250;
       if (!(ms >= 0 && ms <= 5000)) return { error: "Drag time must be 0 to 5000 ms." };
       return { kind: "action", op: "drag", from: from.point, to: to.point, ms };
+    }
+    case "stroke": case "brush": {
+      const points = [];
+      let curve = false;
+      for (const token of tokens) {
+        if (/^(?:curve|curved|smooth|round)$/i.test(token)) { curve = true; continue; }
+        const at = absolutePoint(token, picture, "stroke point");
+        if (at.error) return at;
+        points.push(at.point);
+      }
+      if (points.length < 2 || points.length > 60) return { error: "Use stroke with 2 to 60 points: stroke X1,Y1 X2,Y2 X3,Y3 [curve]." };
+      return { kind: "action", op: "stroke", points, curve };
     }
     case "scroll": {
       const amounts = /^([+-]?\d+(?:\.\d+)?)(?:,([+-]?\d+(?:\.\d+)?))?$/.exec(tokens[0] || "");
@@ -229,7 +247,9 @@ function parseLine(line, { picture = null } = {}) {
         ms = parseNumber(tokens[1]);
         if (!(ms >= 0 && ms <= MAX_HOLD_MS)) return { error: `Hold time must be 0 to ${MAX_HOLD_MS} ms.` };
       }
-      return { kind: "action", op: "hold", key: normalizeKey(key.toLowerCase()), ms };
+      const keys = (key.length > 1 ? key.toLowerCase().split("+").filter(Boolean) : [key.toLowerCase()]).map((part) => normalizeKey(normalizeModifier(part) || part));
+      if (!keys.length || keys.length > 4) return { error: "Use hold KEY[+KEY] [MS]." };
+      return { kind: "action", op: "hold", key: keys[0], ...(keys.length > 1 ? { keys } : {}), ms };
     }
     case "let": case "unhold": case "keyup": {
       if (!tokens[0]) return { error: "Use let KEY." };
@@ -313,6 +333,20 @@ function parseLine(line, { picture = null } = {}) {
       if (!(Number.isInteger(index) && index >= 0 && index <= 16)) return { error: "Use peek N with a display number from the header (0 follows the pointer again)." };
       return { kind: "action", op: "peek", index };
     }
+    case "window": case "arrange": case "snap": {
+      const corners = tokens.length === 2 && parsePair(tokens[0]) && parsePair(tokens[1]);
+      if (corners) {
+        const from = absolutePoint(tokens[0], picture, "window");
+        const to = absolutePoint(tokens[1], picture, "window");
+        if (from.error || to.error) return { error: from.error || to.error };
+        return { kind: "action", op: "window", place: "", from: from.point, to: to.point };
+      }
+      const word = restRaw.trim().toLowerCase().replace(/[\s_-]+|\bhalf\b/g, "");
+      const place = WINDOW_WORDS[word] || word;
+      if (!WINDOW_PLACES.has(place)) return { error: `Use window with one of: ${[...WINDOW_PLACES].join(", ")}, or two corners.` };
+      return { kind: "action", op: "window", place };
+    }
+    case "minimize": return { kind: "action", op: "window", place: "minimize" };
     case "point": case "highlight": case "label": case "arrow": case "line": case "circle": case "rect": case "box": case "erase":
     case "arc": case "polyline": case "pen": case "draw": case "platter": case "card":
       return parseInk(verb, restRaw, picture);
@@ -332,8 +366,27 @@ function parseLine(line, { picture = null } = {}) {
     case "fail": case "stuck": case "giveup":
       return { kind: "fail", text: restRaw.trim().slice(0, 800) };
     default:
-      return { error: `Unknown command "${verb}". Commands: move, nudge, click, double, down, up, drag, scroll, key, hold, let, release, text, sleep, paste, open, system, inspect, read, motion, point, label, arrow, circle, rect, arc, polyline, pen, platter, erase, look, note, say, done, fail.` };
+      return { error: `Unknown command "${verb}". Commands: move, nudge, click, double, down, up, drag, stroke, scroll, key, hold, let, release, text, sleep, paste, open, window, system, inspect, read, motion, point, label, arrow, circle, rect, arc, polyline, pen, platter, erase, look, note, say, done, fail.` };
   }
+}
+
+// The way of a stroke: the points themselves, or a round line through them
+// (Catmull-Rom), in steps short enough to look round.
+function strokePath(points, curve = false) {
+  if (!curve || points.length < 3) return points;
+  const closed = Math.hypot(points[0].x - points.at(-1).x, points[0].y - points.at(-1).y) < 2;
+  const at = (index) => (closed ? points[(index + points.length - 1) % (points.length - 1)] : points[Math.max(0, Math.min(points.length - 1, index))]);
+  const way = [points[0]];
+  for (let index = 0; index < points.length - 1; index += 1) {
+    const [a, b, c, d] = [at(index - 1), points[index], points[index + 1], at(index + 2)];
+    const steps = Math.max(1, Math.min(24, Math.round(Math.hypot(c.x - b.x, c.y - b.y) / 14)));
+    for (let step = 1; step <= steps; step += 1) {
+      const t = step / steps;
+      const blend = (p, q, r, s) => 0.5 * (2 * q + (r - p) * t + (2 * p - 5 * q + 4 * r - s) * t * t + (3 * q - p - 3 * r + s) * t ** 3);
+      way.push({ x: blend(a.x, b.x, c.x, d.x), y: blend(a.y, b.y, c.y, d.y) });
+    }
+  }
+  return way;
 }
 
 const TASK_VERBS = new Map([
@@ -372,7 +425,8 @@ function parseInk(verb, restRaw, picture) {
   if (pointing) {
     // "point at 640,300 red : Save" and a bare "point 640,300" both work.
     body = body.replace(/^\s*(?:at|to)\s+/i, "");
-    const colon = body.indexOf(":");
+    const quoted = /^[^:"“”]*["“”][^"“”]*["“”]/.exec(body)?.[0].length || 0; // a colon in the quoted words is theirs
+    const colon = body.indexOf(":", quoted);
     if (colon >= 0) {
       text = body.slice(colon + 1).trim().slice(0, 200) || null;
       body = body.slice(0, colon);
@@ -385,6 +439,9 @@ function parseInk(verb, restRaw, picture) {
     body = body.slice(0, colon);
     if (!text) return { error: "label needs text after the colon." };
   }
+  // The words written on the thing, in quotes: point 640,300 "Save as" : TEXT
+  let words = "";
+  if (pointing) body = body.replace(/["“”]([^"“”]{1,120})["“”]/, (_all, quoted) => { words = quoted.trim(); return " "; });
   const tokens = tokenize(body);
   const shape = { box: "rect", highlight: "point", draw: "pen", card: "platter" }[verb] || verb;
   let id = null;
@@ -415,7 +472,7 @@ function parseInk(verb, restRaw, picture) {
   const numbers = rest.filter((token) => !parsePair(token)).map(parseNumber);
   if (shape === "point") {
     if (points.length !== 1) return { error: "Use point X,Y [COLOR] : TEXT." };
-    return { kind: "action", op: "ink", shape, points, text, color, id };
+    return { kind: "action", op: "ink", shape, points, text, color, id, ...(words ? { words } : {}) };
   }
   if (shape === "label") {
     if (points.length !== 1) return { error: "Use label X,Y [COLOR] : TEXT." };
@@ -492,6 +549,7 @@ module.exports = {
   parseLine,
   parsePair,
   moveDurationMs,
+  strokePath,
   partialText,
   normalizeKey,
 };

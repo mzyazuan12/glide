@@ -7,8 +7,9 @@
 const RING_PAD = 4;
 const GAP = 8;
 const LOOSE = 44;        // outline size when no control is known there
-const LABEL_SIZE = 15;
-const MAX_LABEL_WIDTH = 460;
+const LABEL_SIZE = 14;
+const LABEL_WRAP = 320;
+const DART = { w: 23, h: 24 }; // the pointer, from its tip
 
 function overlap(a, b) {
   const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
@@ -16,12 +17,29 @@ function overlap(a, b) {
   return w > 0 && h > 0 ? w * h : 0;
 }
 
-// The label's size as native/livedesk.m draws it (semibold 15, its padding).
-function labelSize(text) {
+// The label's size as native/livedesk.m draws it (medium 14, its padding).
+function labelSize(text, number = 0) {
   let width = 0;
-  for (const char of String(text)) width += /[\u1100-\uffff]/.test(char) ? 15.5 : /[A-Z0-9MWmw@%]/.test(char) ? 10 : /[ il.,:;'|!]/.test(char) ? 4.8 : 8.4;
-  const lines = Math.max(1, Math.ceil(width / MAX_LABEL_WIDTH));
-  return { w: Math.min(width, MAX_LABEL_WIDTH) + 24, h: lines * 18 + 12 };
+  let widest = 0;
+  let lines = 1;
+  const space = 3.9;
+  for (const word of String(text).split(/\s+/)) {
+    let wide = 0;
+    for (const char of word) wide += /[\u1100-\uffff]/.test(char) ? 14.5 : /[MWmw@%]/.test(char) ? 12 : /[A-Z0-9]/.test(char) ? 9.1 : /[il.,:;'|!jtfr]/.test(char) ? 4.4 : 7.9;
+    if (width && width + space + wide > LABEL_WRAP) { lines += 1; width = wide; } else width += (width ? space : 0) + wide;
+    widest = Math.max(widest, width);
+  }
+  return { w: Math.ceil(Math.min(widest, LABEL_WRAP)) + 28 + (number ? 22 : 0), h: Math.max(30, lines * 17 + 16) };
+}
+
+// Where the pointer rests on a thing: on its lower right part, so its words stay readable.
+function tipOn(frame) {
+  return { x: frame.x + frame.w - Math.min(14, frame.w * 0.3), y: frame.y + frame.h - Math.min(7, frame.h * 0.32) };
+}
+
+// How long a hand takes to get there: longer for far and for small things.
+function flightMs(distance, size) {
+  return Math.round(Math.min(620, Math.max(180, 120 + 78 * Math.log2(distance / Math.max(12, size) + 1))));
 }
 
 // The frame to outline: the control under the point when it is the size of a
@@ -38,15 +56,17 @@ function targetFrame(point, probe, bounds) {
 }
 
 // { ring, label, leader } for one mark. `taken`: boxes already on screen.
-function placeCallout({ frame, text, bounds, taken = [] }) {
+function placeCallout({ frame, text, bounds, taken = [], tip = null, number = 0 }) {
   const ring = { x: frame.x - RING_PAD, y: frame.y - RING_PAD, w: frame.w + 2 * RING_PAD, h: frame.h + 2 * RING_PAD };
   if (!text) return { ring, label: null, leader: null };
-  const size = labelSize(text);
+  const size = labelSize(text, number);
+  if (tip) taken = [...taken, { x: tip.x, y: tip.y, ...DART }];
   const midX = ring.x + ring.w / 2 - size.w / 2;
   const midY = ring.y + ring.h / 2 - size.h / 2;
   let best = null;
   for (const gap of [GAP, GAP + 40, GAP + 80, GAP + 130]) {
     const spots = [
+      ...(tip ? [{ x: tip.x + 14, y: ring.y + ring.h + gap + 6 }] : []), // under the pointer, where its words always are
       { x: midX, y: ring.y + ring.h + gap }, { x: midX, y: ring.y - gap - size.h },
       { x: ring.x + ring.w + gap, y: midY }, { x: ring.x - gap - size.w, y: midY },
     ];
@@ -80,4 +100,4 @@ function lingerMs(marks, characters = 0) {
   return Math.min(45000, Math.round(8000 + marks * 1500 + characters * 50));
 }
 
-module.exports = { placeCallout, targetFrame, labelSize, lingerMs, overlap, LABEL_SIZE };
+module.exports = { placeCallout, targetFrame, labelSize, tipOn, flightMs, lingerMs, overlap, LABEL_SIZE, LABEL_WRAP };

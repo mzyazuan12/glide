@@ -19,8 +19,12 @@ Usage: glide "TASK" --model PROVIDER:MODEL [options]
        glide --continue [N]        go on with a paused task (the last one, or number N)
        glide tasks [clear]         earlier tasks; clear removes the finished ones
        glide memory [forget N]     lines it was asked to remember
+       glide mcp                   be a tool for Claude (see the README)
 
-  --model SPEC        openai:..., openrouter:..., deepseek:..., anthropic:..., ollama:..., custom:...
+  --model SPEC        a tool you already have: claude-code:haiku, codex:gpt-6.1-terra, grok:default,
+                      opencode:default
+                      or with a key: openai:..., openrouter:..., deepseek:..., anthropic:..., ollama:..., custom:...
+  --effort LEVEL      how long such a tool thinks: low (default), medium or high
   --base-url URL      chat completions URL for custom (any OpenAI-compatible server)
   --seconds N         time limit (default 180)
   --fps N             screen pictures per second (default 12; 20+ for games)
@@ -52,6 +56,7 @@ function parseArgs(argv) {
     const next = () => argv[++index];
     if (arg === "--model") options.model = next();
     else if (arg === "--base-url") options.baseUrl = next();
+    else if (arg === "--effort") options.effort = next();
     else if (arg === "--seconds") options.seconds = Number(next());
     else if (arg === "--fps") options.fps = Number(next());
     else if (arg === "--pointer") options.pointer = next();
@@ -120,6 +125,7 @@ function readInstructions(text) {
 }
 
 async function main() {
+  if (process.argv.length === 3 && process.argv[2] === "mcp") { await require("./mcp").main(); return; }
   const options = parseArgs(process.argv.slice(2));
   if (options.help) { console.log(HELP); return; }
   const tasks = new LiveTasks({ file: path.join(HOME, "tasks.json") });
@@ -137,7 +143,7 @@ async function main() {
   if (process.platform !== "darwin") throw new Error("Glide runs on macOS 13 or later.");
   const helper = path.join(__dirname, "..", "bin", "livedesk");
   if (!fs.existsSync(helper)) throw new Error("Build the native helper first: ./build.sh");
-  const model = createModel({ spec: options.model || process.env.GLIDE_MODEL, baseUrl: options.baseUrl });
+  const model = createModel({ spec: options.model || process.env.GLIDE_MODEL, baseUrl: options.baseUrl, reasoning: options.effort });
   const host = createLiveHost({
     helperPath: () => helper,
     tasks,
@@ -212,6 +218,7 @@ async function main() {
     }
   } finally {
     host.dispose();
+    model.dispose?.();
     process.stdin.pause();
   }
 }

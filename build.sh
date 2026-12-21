@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Builds Glide (macOS 13+, Apple silicon or Intel). Needs the Xcode Command Line Tools.
 #   bin/livedesk   the helper: sees the screen, moves the mouse, types
-#   Glide.app      the glass bar, with everything it needs inside except Node
+#   Glide.app      the app, with everything it needs inside except Node
+#
+#   ./build.sh release   also makes dist/Glide.zip, with Node inside, to give to others
 set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$root/bin"
@@ -11,22 +13,22 @@ trap 'rm -rf "${work:?}"' EXIT
 xcrun clang -fobjc-arc -fmodules -O2 -Wall \
   "$root/native/livedesk.m" \
   -framework AppKit -framework AVFoundation -framework Carbon -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework QuartzCore \
-  -framework Foundation -framework ImageIO -framework ApplicationServices -weak_framework ScreenCaptureKit \
+  -framework Foundation -framework ImageIO -framework Vision -framework ApplicationServices -weak_framework ScreenCaptureKit \
   -o "$work/livedesk"
 codesign --force --sign - --identifier dev.glide.livedesk "$work/livedesk" 2>/dev/null
 mv -f "$work/livedesk" "$root/bin/livedesk"
 echo "built bin/livedesk"
 
-# The bar. Its new speech recogniser needs macOS 26; an Xcode older than that
+# The app. Its new speech recogniser needs macOS 26; an Xcode older than that
 # does not know it yet, so its description is added from native/speech26.swiftinterface.
 sdk="$(xcrun --sdk macosx --show-sdk-path)"
 sdk_version="$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1)"
 system="$(sw_vers -productVersion | cut -d. -f1)"
 arch="$(uname -m)"
-bar=(xcrun swiftc -O -swift-version 5 -target "$arch-apple-macos13.0" "$root/native/glide-bar.swift")
+swift=(xcrun swiftc -O -swift-version 5 -target "$arch-apple-macos13.0" "$root"/native/app/*.swift)
 built=""
 if [ "$sdk_version" -ge 26 ]; then
-  "${bar[@]}" -D SPEECH26 -o "$work/Glide" && built=1
+  "${swift[@]}" -D SPEECH26 -o "$work/Glide" && built=1
 elif [ "$system" -ge 26 ]; then
   from="$sdk/System/Library/Frameworks/Speech.framework" to="$work/kit/Speech.framework"
   mkdir -p "$to/Modules/Speech.swiftmodule"
@@ -36,20 +38,42 @@ elif [ "$system" -ge 26 ]; then
   known="$from/Modules/Speech.swiftmodule/arm64e-apple-macos.swiftinterface"
   [ "$arch" = x86_64 ] && known="$from/Modules/Speech.swiftmodule/x86_64-apple-macos.swiftinterface"
   if { sed -E 's/arm64e-apple-macos/arm64-apple-macos/; s/ -target-variant [^ ]+//' "$known"; cat "$root/native/speech26.swiftinterface"; } > "$to/Modules/Speech.swiftmodule/$arch-apple-macos.swiftinterface" \
-    && "${bar[@]}" -D SPEECH26 -F "$work/kit" -Xlinker -undefined -Xlinker dynamic_lookup -o "$work/Glide" 2>"$work/log"; then built=1; fi
+    && "${swift[@]}" -D SPEECH26 -F "$work/kit" -Xlinker -undefined -Xlinker dynamic_lookup -o "$work/Glide" 2>"$work/log"; then built=1; fi
 fi
-[ -n "$built" ] || "${bar[@]}" -o "$work/Glide"
+[ -n "$built" ] || "${swift[@]}" -o "$work/Glide"
 
 app="$work/Glide.app/Contents"
-mkdir -p "$app/MacOS" "$app/Resources/engine/bin"
+engine="$app/Resources/engine"
+mkdir -p "$app/MacOS" "$engine/bin"
 mv "$work/Glide" "$app/MacOS/Glide"
 cp "$root/native/Glide-Info.plist" "$app/Info.plist"
-cp -R "$root/src" "$app/Resources/engine/src"
-cp "$root/bin/livedesk" "$app/Resources/engine/bin/livedesk"
-command -v node > "$app/Resources/engine/node-path" || echo "Node was not found. Install it from https://nodejs.org and run ./build.sh again."
+cp -R "$root/src" "$engine/src"
+cp "$root/package.json" "$root/LICENSE" "$engine/"
+cp "$root/bin/livedesk" "$engine/bin/livedesk"
 [ -f "$root/native/Glide.icns" ] && cp "$root/native/Glide.icns" "$app/Resources/Glide.icns"
-codesign --force --sign - --identifier dev.glide.livedesk "$app/Resources/engine/bin/livedesk" 2>/dev/null
-codesign --force --sign - --identifier dev.glide.app "$work/Glide.app" 2>/dev/null
+sign() {
+  codesign --force --sign - --identifier dev.glide.livedesk "$1/Contents/Resources/engine/bin/livedesk" 2>/dev/null
+  codesign --force --sign - --identifier dev.glide.app "$1" 2>/dev/null
+}
+
+if [ "${1:-}" = release ]; then
+  # A copy with Node in it, so nobody has to install anything.
+  node="$(node -p process.execPath)"
+  mkdir -p "$work/release" "$root/dist"
+  cp -R "$work/Glide.app" "$work/release/Glide.app"
+  inside="$work/release/Glide.app/Contents/Resources/engine"
+  cp -L "$node" "$inside/bin/node"
+  license="$(dirname "$(dirname "$node")")/LICENSE"
+  [ -f "$license" ] || { echo "Node's licence was not found next to $node."; exit 1; }
+  cp "$license" "$inside/bin/NODE-LICENSE"
+  sign "$work/release/Glide.app"
+  rm -f "$root/dist/Glide.zip"
+  ditto -c -k --norsrc --keepParent "$work/release/Glide.app" "$root/dist/Glide.zip"
+  echo "built dist/Glide.zip ($(du -h "$root/dist/Glide.zip" | cut -f1 | tr -d ' '), $arch, Node $(node -v))"
+fi
+
+command -v node > "$engine/node-path" || echo "Node was not found. Install it from https://nodejs.org and run ./build.sh again."
+sign "$work/Glide.app"
 mkdir -p "$root/Glide.app"
 rsync -a --delete "$work/Glide.app/" "$root/Glide.app/"
 echo "built Glide.app"

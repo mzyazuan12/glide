@@ -1,6 +1,6 @@
 {
   "name": "glide-computer-use",
-  "version": "0.4.0",
+  "version": "0.6.0",
   "description": "Tell an AI model what to do on your Mac, out loud or by typing: it watches the screen, moves the mouse, clicks and types in your real apps.",
   "license": "MIT",
   "bin": { "glide": "src/cli.js" },
@@ -11,5 +11,5 @@
     "build": "./build.sh",
     "test": "node --test test/*.test.js"
   },
-  "files": ["src", "native", "build.sh", "README.md", "LICENSE"]
+  "files": ["src", "native", "build.sh", "install.sh", "README.md", "LICENSE"]
 }

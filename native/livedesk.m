@@ -58,6 +58,17 @@
 //   {"op":"draw","id":"f","shape":"arc","cx":..,"cy":..,"r":..,"start":0,"end":90}   degrees, clockwise from the right
 //   {"op":"draw","id":"g","shape":"platter","x1":..,"y1":..,"x2":..,"y2":..,"radius":14,"tint":"#.."}
 //      label also takes "plain":true (no card behind it), "weight":"regular", and [[sf:name]] for a system symbol.
+//   {"op":"draw","id":"h","shape":"mark","x1":..,"y1":..,"x2":..,"y2":..}   the outline around a thing pointed at
+//      label (not plain) is a glass note; "number":2 puts a numbered disc on it, "maxWidth":320 wraps it.
+//   {"id":"20","op":"words","x":..,"y":..,"w":..,"h":..,"find":"Save"}   the lines written there, and
+//      where the wanted words are in them
+//   {"id":"21","op":"fly","x":..,"y":..,"ms":400}      only the drawn pointer goes there, in an arc
+//   {"id":"22","op":"window","place":"left"}         the front window: left, right, top, bottom, the
+//      quarters and thirds, full, center, minimize, close, fullscreen, or "x":..,"y":..,"w":..,"h":..
+//   start also takes "tellCursor":true: the pointer is not drawn here but sent as
+//      {"ev":"cursor","x":..,"y":..} for the app that draws it.
+// Run as "livedesk warm" once after a build so the careful text reader is ready,
+// and as "livedesk access" to print what macOS allows.
 //   {"op":"erase","id":"a","rid":"20"}                  omit id: erase everything
 //      draw/erase: `id` names the drawing; they answer only when `rid` is given.
 //   {"id":"21","op":"inkState"}                         overlay diagnostics (QA: "debugCursor":[x,y])
@@ -99,6 +110,7 @@
 #import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <Vision/Vision.h>
 #import <stdatomic.h>
 #include <math.h>
 #include <pthread.h>
@@ -106,6 +118,7 @@
 #include <stdlib.h>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -1264,6 +1277,78 @@ static void livePaste(NSDictionary *request, unsigned long long generation) {
   else liveReply(requestId, NO, @"paste_unread", conflict ? @"Something else changed the clipboard, so the paste may have gone wrong. Check the field." : @"No app read the paste: no text field has the keyboard, or this app does not paste with cmd+v. Click the field first, or use text.", nil);
 }
 
+// ---------------------------------------------------------------- words on screen
+//
+// Apple's text recognition, on this Mac. Its careful model is prepared by macOS
+// once for every new build of a program, which takes about half a minute, so
+// `livedesk warm` does that ahead of time and leaves a note. Until then the
+// quick model answers.
+
+static dispatch_queue_t gReadQueue;
+
+static NSString *carefulNote(void) {
+  NSString *program = NSBundle.mainBundle.executablePath ?: @"";
+  NSDate *built = [NSFileManager.defaultManager attributesOfItemAtPath:program error:nil].fileModificationDate;
+  NSString *folder = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"dev.glide.app"];
+  return [folder stringByAppendingPathComponent:[NSString stringWithFormat:@"reads-%.0f-%@", built.timeIntervalSince1970, [NSProcessInfo.processInfo.operatingSystemVersionString stringByReplacingOccurrencesOfString:@"/" withString:@"-"]]];
+}
+
+static NSArray<VNRecognizedTextObservation *> *recognise(CGImageRef image, BOOL careful) {
+  VNRecognizeTextRequest *request = [[VNRecognizeTextRequest alloc] init];
+  request.recognitionLevel = careful ? VNRequestTextRecognitionLevelAccurate : VNRequestTextRecognitionLevelFast;
+  request.usesLanguageCorrection = NO; // names and commands stay as they are written
+  if (careful) { if (@available(macOS 13.0, *)) request.automaticallyDetectsLanguage = YES; }
+  VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
+  return [handler performRequests:@[ request ] error:nil] ? request.results : nil;
+}
+
+static CGRect readFrame(CGRect box, CGRect area) { // Vision counts from the lower left, 0 to 1
+  return CGRectMake(area.origin.x + box.origin.x * area.size.width, area.origin.y + (1 - box.origin.y - box.size.height) * area.size.height,
+                    box.size.width * area.size.width, box.size.height * area.size.height);
+}
+
+static NSArray<NSDictionary *> *readWords(CGImageRef image, CGRect area, NSString *wanted) {
+  BOOL careful = [NSFileManager.defaultManager fileExistsAtPath:carefulNote()];
+  NSMutableArray<NSDictionary *> *lines = [NSMutableArray array];
+  for (VNRecognizedTextObservation *observation in recognise(image, careful)) {
+    VNRecognizedText *text = [observation topCandidates:1].firstObject;
+    if (!text.string.length) continue;
+    NSMutableDictionary *line = [@{ @"text": text.string, @"frame": rectJSON(readFrame(observation.boundingBox, area)) } mutableCopy];
+    NSRange range = wanted.length ? [text.string rangeOfString:wanted options:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch] : NSMakeRange(NSNotFound, 0);
+    VNRectangleObservation *box = range.location != NSNotFound ? [text boundingBoxForRange:range error:nil] : nil;
+    if (box) { line[@"hit"] = rectJSON(readFrame(box.boundingBox, area)); line[@"found"] = [text.string substringWithRange:range]; }
+    [lines addObject:line];
+  }
+  return lines;
+}
+
+// Run once in the background after a build or a macOS update.
+static int warmReading(void) {
+  NSString *note = carefulNote();
+  NSFileManager *files = NSFileManager.defaultManager;
+  if ([files fileExistsAtPath:note]) return 0;
+  setpriority(PRIO_PROCESS, 0, 10);
+  CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef context = CGBitmapContextCreate(NULL, 480, 80, 8, 0, space, (CGBitmapInfo)kCGImageAlphaPremultipliedFirst);
+  CGColorSpaceRelease(space);
+  if (!context) return 1;
+  CGContextSetRGBFillColor(context, 1, 1, 1, 1);
+  CGContextFillRect(context, CGRectMake(0, 0, 480, 80));
+  [NSGraphicsContext saveGraphicsState];
+  NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:context flipped:NO];
+  [@"Glide can read this" drawAtPoint:NSMakePoint(20, 24) withAttributes:@{ NSFontAttributeName: [NSFont systemFontOfSize:28] }];
+  [NSGraphicsContext restoreGraphicsState];
+  CGImageRef image = CGBitmapContextCreateImage(context);
+  CGContextRelease(context);
+  BOOL read = recognise(image, YES) != nil;
+  CGImageRelease(image);
+  if (!read) return 1;
+  NSString *folder = note.stringByDeletingLastPathComponent;
+  [files createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
+  for (NSString *old in [files contentsOfDirectoryAtPath:folder error:nil]) if ([old hasPrefix:@"reads-"]) [files removeItemAtPath:[folder stringByAppendingPathComponent:old] error:nil];
+  return [NSData.data writeToFile:note atomically:YES] ? 0 : 1;
+}
+
 // ---------------------------------------------------------------- capture
 
 // Mean luma of each thumbnail cell, sampled every 3rd pixel (BGRA).
@@ -1425,6 +1510,7 @@ static double inkBackingScale(CGDirectDisplayID displayID, CGRect bounds);
 - (void)refreshDisplays;
 - (void)stopAllWithin:(double)seconds;
 - (void)zoom:(CGRect)area maxEdge:(double)maxEdge reply:(id)requestId;
+- (void)words:(CGRect)area find:(NSString *)wanted reply:(id)requestId;
 - (void)record:(NSDictionary *)request;
 - (void)stopRecording:(id)requestId;
 - (void)listen:(BOOL)on;
@@ -2044,8 +2130,9 @@ static double inkBackingScale(CGDirectDisplayID displayID, CGRect bounds);
 
 // A sharp picture of one area, at the display's own pixels: the stream's
 // picture is too small for fine print. Desktop points.
-- (void)zoom:(CGRect)area maxEdge:(double)maxEdge reply:(id)requestId {
-  if (@available(macOS 14.0, *)) {} else { liveReply(requestId, NO, @"unsupported", @"A close look needs macOS 14 or later.", nil); return; }
+// A sharp picture of one area (desktop points), without this program's own windows.
+- (void)sharp:(CGRect)area maxEdge:(double)maxEdge done:(void (^)(CGImageRef image, CGRect part, NSString *code, NSString *error))done {
+  if (@available(macOS 14.0, *)) {} else { done(NULL, CGRectNull, @"unsupported", @"A close look needs macOS 14 or later."); return; }
   dispatch_async(_framesQueue, ^{
     GlideDisplaySlot *hit = nil;
     CGRect part = CGRectNull;
@@ -2054,7 +2141,7 @@ static double inkBackingScale(CGDirectDisplayID displayID, CGRect bounds);
       CGRect common = CGRectIntersection(slot.bounds, area);
       if (!CGRectIsNull(common) && common.size.width * common.size.height > (CGRectIsNull(part) ? 0 : part.size.width * part.size.height)) { hit = slot; part = common; }
     }
-    if (!hit || part.size.width < 4 || part.size.height < 4) { liveReply(requestId, NO, @"off_display", @"That area is outside every display.", nil); return; }
+    if (!hit || part.size.width < 4 || part.size.height < 4) { done(NULL, CGRectNull, @"off_display", @"That area is outside every display."); return; }
     if (@available(macOS 14.0, *)) {
       SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:hit.display excludingApplications:self->_excluded ?: @[] exceptingWindows:@[]];
       double scale = inkBackingScale(hit.displayID, hit.bounds);
@@ -2068,23 +2155,41 @@ static double inkBackingScale(CGDirectDisplayID displayID, CGRect bounds);
       config.showsCursor = NO;
       config.scalesToFit = YES;
       config.colorSpaceName = kCGColorSpaceSRGB;
-      static unsigned long long serial = 0;
-      NSString *path = [self.directory stringByAppendingPathComponent:[NSString stringWithFormat:@"zoom-%llu.jpg", ++serial % 4]];
       [SCScreenshotManager captureImageWithFilter:filter configuration:config completionHandler:^(CGImageRef image, NSError *error) {
-        BOOL written = NO;
-        if (image) {
-          CGImageDestinationRef destination = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], CFSTR("public.jpeg"), 1, NULL);
-          if (destination) {
-            CGImageDestinationAddImage(destination, image, (__bridge CFDictionaryRef)@{ (__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @0.8 });
-            written = CGImageDestinationFinalize(destination);
-            CFRelease(destination);
-          }
-        }
-        if (written) liveReply(requestId, YES, nil, nil, @{ @"path": path, @"w": @(CGImageGetWidth(image)), @"h": @(CGImageGetHeight(image)), @"area": rectJSON(part) });
-        else liveReply(requestId, NO, @"capture_failed", error.localizedDescription ?: @"Could not take the close look.", nil);
+        done(image, part, image ? nil : @"capture_failed", image ? nil : error.localizedDescription ?: @"Could not take the close look.");
       }];
     }
   });
+}
+
+- (void)zoom:(CGRect)area maxEdge:(double)maxEdge reply:(id)requestId {
+  static unsigned long long serial = 0;
+  NSString *path = [self.directory stringByAppendingPathComponent:[NSString stringWithFormat:@"zoom-%llu.jpg", ++serial % 4]];
+  [self sharp:area maxEdge:maxEdge done:^(CGImageRef image, CGRect part, NSString *code, NSString *error) {
+    BOOL written = NO;
+    if (image) {
+      CGImageDestinationRef destination = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], CFSTR("public.jpeg"), 1, NULL);
+      if (destination) {
+        CGImageDestinationAddImage(destination, image, (__bridge CFDictionaryRef)@{ (__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @0.8 });
+        written = CGImageDestinationFinalize(destination);
+        CFRelease(destination);
+      }
+    }
+    if (written) liveReply(requestId, YES, nil, nil, @{ @"path": path, @"w": @(CGImageGetWidth(image)), @"h": @(CGImageGetHeight(image)), @"area": rectJSON(part) });
+    else liveReply(requestId, NO, code ?: @"capture_failed", error ?: @"Could not take the close look.", nil);
+  }];
+}
+
+// The words written in an area, and exactly where the wanted ones are.
+- (void)words:(CGRect)area find:(NSString *)wanted reply:(id)requestId {
+  [self sharp:area maxEdge:2400 done:^(CGImageRef image, CGRect part, NSString *code, NSString *error) {
+    if (!image) { liveReply(requestId, NO, code, error, nil); return; }
+    CGImageRetain(image);
+    dispatch_async(gReadQueue, ^{
+      @autoreleasepool { liveReply(requestId, YES, nil, nil, @{ @"lines": readWords(image, part, wanted), @"area": rectJSON(part) }); }
+      CGImageRelease(image);
+    });
+  }];
 }
 
 // ---- movie of the main display
@@ -2210,11 +2315,10 @@ static GlideLiveCapture *gCapture = nil;
 
 typedef struct { double r, g, b, a; } InkRGBA;
 
-static const InkRGBA kInkDefault = { 1.0, 0.176, 0.42, 1.0 };     // #ff2d6b
+static const InkRGBA kInkDefault = { 1.0, 0.839, 0.039, 1.0 };    // #ffd60a, like the pointer
 // Yellow: the bright colour that stays most distinct from what screens show,
 // for colour-blind eyes too. Its black rim carries it on white pages.
 static const InkRGBA kCursorDefault = { 1.0, 0.839, 0.039, 1.0 }; // #ffd60a
-static const InkRGBA kReviewDefault = { 0.486, 0.361, 1.0, 1.0 }; // #7c5cff, white text reads on it
 
 static id inkCG(InkRGBA color, double alpha) {
   return (__bridge_transfer id)CGColorCreateSRGB(color.r, color.g, color.b, color.a * alpha);
@@ -2255,7 +2359,7 @@ static BOOL inkParseColor(id value, InkRGBA *out) {
     names = @{
       @"red": @"#ff3b30", @"orange": @"#ff9500", @"yellow": @"#ffcc00", @"green": @"#34c759", @"mint": @"#00c7be",
       @"teal": @"#30b0c7", @"cyan": @"#32ade6", @"blue": @"#0a84ff", @"indigo": @"#5e5ce6", @"purple": @"#af52de",
-      @"violet": @"#7c5cff", @"accent": @"#ff2d6b", @"pink": @"#ff2d55", @"magenta": @"#ff00ff", @"brown": @"#a2845e",
+      @"violet": @"#7c5cff", @"accent": @"#ffd60a", @"pink": @"#ff2d55", @"magenta": @"#ff00ff", @"brown": @"#a2845e",
       @"white": @"#ffffff", @"black": @"#000000", @"gray": @"#8e8e93", @"grey": @"#8e8e93",
     };
   });
@@ -2270,7 +2374,9 @@ static BOOL inkParseColor(id value, InkRGBA *out) {
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, strong) CALayer *root;
 @property(nonatomic, strong) CALayer *ink;
-@property(nonatomic, strong) CALayer *review;
+@property(nonatomic, strong) NSView *notes;       // glass labels, above the ink
+@property(nonatomic, strong) CALayer *top;        // the pointer, above everything
+@property(nonatomic, strong) NSArray *review;     // the layers and the card of a question
 @property(nonatomic, strong) CAShapeLayer *cursor;
 @end
 @implementation GlideOverlay
@@ -2279,9 +2385,10 @@ static BOOL inkParseColor(id value, InkRGBA *out) {
 static NSMutableDictionary<NSNumber *, GlideOverlay *> *gOverlays;
 static NSMutableDictionary<NSString *, NSDictionary *> *gInkSpecs;
 static NSMutableArray<NSString *> *gInkOrder;
-static NSMutableDictionary<NSString *, NSArray<CALayer *> *> *gInkLayers;
+static NSMutableDictionary<NSString *, NSArray *> *gInkLayers; // layers, and views for the glass labels
 static unsigned long gInkAuto = 0;
 static atomic_bool gCursorEnabled = false;
+static atomic_bool gCursorTold = false;     // the app that started this one draws the pointer itself
 static atomic_bool gCursorMovePending = false;
 static _Atomic(double) gCursorX = 0;
 static _Atomic(double) gCursorY = 0;
@@ -2379,17 +2486,24 @@ static GlideOverlay *inkMakeOverlay(CGDirectDisplayID displayID) {
   window.sharingType = NSWindowSharingNone;
   window.releasedWhenClosed = NO;
   window.animationBehavior = NSWindowAnimationBehaviorNone;
-  NSView *view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
-  CALayer *root = [CALayer layer];
-  view.layer = root;      // layer-hosting: the layers below are ours
-  view.wantsLayer = YES;
-  window.contentView = view;
+  NSView *(^sheet)(CALayer *) = ^(CALayer *layer) {
+    NSView *view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
+    if (layer) view.layer = layer; // layer-hosting: the layers in it are ours
+    view.wantsLayer = YES;
+    view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    return view;
+  };
+  NSView *content = sheet(nil);
+  overlay.root = [CALayer layer];
+  overlay.top = [CALayer layer];
+  overlay.notes = sheet(nil);
+  for (NSView *view in @[ sheet(overlay.root), overlay.notes, sheet(overlay.top) ]) [content addSubview:view];
+  window.contentView = content;
   overlay.window = window;
-  overlay.root = root;
   overlay.ink = [CALayer layer];
-  [root addSublayer:overlay.ink];
+  [overlay.root addSublayer:overlay.ink];
   overlay.cursor = inkMakeCursorLayer();
-  [root addSublayer:overlay.cursor];
+  [overlay.top addSublayer:overlay.cursor];
   return overlay;
 }
 
@@ -2400,7 +2514,7 @@ static void inkPlaceOverlay(GlideOverlay *overlay, CGRect bounds, double primary
   [overlay.window setFrame:frame display:NO];
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
-  overlay.root.frame = CGRectMake(0, 0, bounds.size.width, bounds.size.height);
+  overlay.root.frame = overlay.top.frame = CGRectMake(0, 0, bounds.size.width, bounds.size.height);
   overlay.ink.frame = overlay.root.bounds;
   overlay.root.contentsScale = overlay.scale;
   overlay.cursor.contentsScale = overlay.scale;
@@ -2409,11 +2523,31 @@ static void inkPlaceOverlay(GlideOverlay *overlay, CGRect bounds, double primary
   [overlay.window orderFrontRegardless];
 }
 
-static void inkForget(NSString *drawId) {
-  [CATransaction begin];
-  [CATransaction setDisableActions:YES];
-  for (CALayer *layer in gInkLayers[drawId]) [layer removeFromSuperlayer];
-  [CATransaction commit];
+static BOOL inkCalm(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
+
+// A drawing leaves the way it came: it fades, a little smaller.
+static void inkDetach(NSArray *parts, BOOL gently) {
+  for (id part in parts) {
+    BOOL view = [part isKindOfClass:[NSView class]];
+    CALayer *layer = view ? [(NSView *)part layer] : part;
+    void (^gone)(void) = ^{ if (view) [(NSView *)part removeFromSuperview]; else [layer removeFromSuperlayer]; };
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (gently && !inkCalm()) {
+      [CATransaction setCompletionBlock:gone];
+      layer.opacity = 0;
+      CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+      fade.fromValue = @1;
+      fade.toValue = @0;
+      fade.duration = 0.16;
+      [layer addAnimation:fade forKey:@"out"];
+    } else gone();
+    [CATransaction commit];
+  }
+}
+
+static void inkForget(NSString *drawId, BOOL gently) {
+  inkDetach(gInkLayers[drawId], gently);
   [gInkLayers removeObjectForKey:drawId];
   [gInkSpecs removeObjectForKey:drawId];
   [gInkOrder removeObject:drawId];
@@ -2465,10 +2599,9 @@ static CATextLayer *inkTextLayer(NSString *text, NSFont *font, InkRGBA color, CG
 
 // "Save [[sf:checkmark.circle]]": system symbols inside a label. nil when
 // the text has none.
-static NSAttributedString *inkSymbolText(NSString *text, NSFont *font, InkRGBA color) {
+static NSAttributedString *inkSymbolText(NSString *text, NSFont *font, NSColor *tint) {
   if (![text containsString:@"[[sf:"]) return nil;
   NSRegularExpression *pattern = [NSRegularExpression regularExpressionWithPattern:@"\\[\\[sf:([a-zA-Z0-9.\\-]{1,60})\\]\\]" options:0 error:nil];
-  NSColor *tint = [NSColor colorWithSRGBRed:color.r green:color.g blue:color.b alpha:color.a];
   NSDictionary *plain = @{ NSFontAttributeName: font, NSForegroundColorAttributeName: tint };
   NSMutableAttributedString *out = [[NSMutableAttributedString alloc] init];
   NSUInteger at = 0;
@@ -2509,27 +2642,103 @@ static CALayer *inkRichLayer(NSAttributedString *text, CGRect frame, double scal
   return layer;
 }
 
+static CASpringAnimation *inkSpring(NSString *key, id from, id to) {
+  CASpringAnimation *spring = [CASpringAnimation animationWithKeyPath:key];
+  spring.fromValue = from;
+  spring.toValue = to;
+  spring.mass = 1;
+  spring.stiffness = 380;
+  spring.damping = 26;
+  spring.duration = spring.settlingDuration;
+  return spring;
+}
+
 static void inkAnimateIn(CALayer *layer, BOOL stroke) {
   CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
   fade.fromValue = @0;
   fade.toValue = @1;
-  fade.duration = stroke ? 0.1 : 0.18;
+  fade.duration = stroke ? 0.1 : 0.16;
   [layer addAnimation:fade forKey:@"in"];
+  if (inkCalm()) return;
   if (stroke) {
     CABasicAnimation *draw = [CABasicAnimation animationWithKeyPath:@"strokeEnd"];
     draw.fromValue = @0;
     draw.toValue = @1;
-    draw.duration = 0.18;
-    draw.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    draw.duration = 0.28;
+    draw.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.3 :0 :0.2 :1];
     [layer addAnimation:draw forKey:@"draw"];
-  } else {
-    CABasicAnimation *grow = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-    grow.fromValue = @0.92;
-    grow.toValue = @1;
-    grow.duration = 0.18;
-    grow.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-    [layer addAnimation:grow forKey:@"grow"];
+  } else [layer addAnimation:inkSpring(@"transform.scale", @0.86, @1) forKey:@"grow"];
+}
+
+// The same glass as Glide's own window: Liquid Glass from macOS 26, frosted before.
+static NSView *inkGlass(NSView *content, double radius) {
+  Class glass = NSClassFromString(@"NSGlassEffectView");
+  if (glass) {
+    NSView *view = [[glass alloc] initWithFrame:content.frame];
+    [view setValue:@(radius) forKey:@"cornerRadius"];
+    [view setValue:content forKey:@"contentView"];
+    [view setValue:[NSColor.windowBackgroundColor colorWithAlphaComponent:0.55] forKey:@"tintColor"];
+    view.wantsLayer = YES;
+    return view;
   }
+  NSVisualEffectView *view = [[NSVisualEffectView alloc] initWithFrame:content.frame];
+  view.material = NSVisualEffectMaterialPopover;
+  view.state = NSVisualEffectStateActive;
+  view.wantsLayer = YES;
+  view.layer.cornerRadius = radius;
+  view.layer.cornerCurve = kCACornerCurveContinuous;
+  view.layer.masksToBounds = YES;
+  [view addSubview:content];
+  return view;
+}
+
+static NSTextField *inkWords(NSString *text, NSFont *font, NSColor *color, double wrap) {
+  NSTextField *label = [NSTextField wrappingLabelWithString:text];
+  label.font = font;
+  label.textColor = color;
+  label.selectable = NO;
+  NSSize size = [label.cell cellSizeForBounds:NSMakeRect(0, 0, wrap, 4000)];
+  label.frame = NSMakeRect(0, 0, ceil(size.width), ceil(size.height));
+  return label;
+}
+
+// A number in a yellow disc, for a mark that is one of several.
+static NSView *inkBadge(NSInteger number, InkRGBA color) {
+  NSView *disc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 18, 18)];
+  disc.wantsLayer = YES;
+  disc.layer.cornerRadius = 9;
+  disc.layer.backgroundColor = (__bridge CGColorRef)inkCG(color, 1);
+  NSTextField *digit = [NSTextField labelWithString:[NSString stringWithFormat:@"%ld", (long)number]];
+  digit.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightBold];
+  digit.textColor = [NSColor colorWithWhite:0.07 alpha:1];
+  [digit sizeToFit];
+  digit.frameOrigin = NSMakePoint((18 - digit.frame.size.width) / 2, (18 - digit.frame.size.height) / 2);
+  [disc addSubview:digit];
+  return disc;
+}
+
+// Words on glass. The frame starts at 0, 0.
+static NSView *inkNote(NSString *text, double size, double wrap, NSInteger number, InkRGBA color) {
+  NSFont *font = [NSFont systemFontOfSize:size weight:NSFontWeightMedium];
+  NSTextField *words = inkWords(text, font, NSColor.labelColor, wrap);
+  NSAttributedString *rich = inkSymbolText(text, font, NSColor.labelColor);
+  if (rich) {
+    words.attributedStringValue = rich;
+    NSSize fits = [words.cell cellSizeForBounds:NSMakeRect(0, 0, wrap, 4000)];
+    words.frame = NSMakeRect(0, 0, ceil(fits.width), ceil(fits.height));
+  }
+  double padX = round(size * 0.86), padY = round(size * 0.57), lead = number > 0 ? 25 : 0;
+  double height = fmax(words.frame.size.height + 2 * padY, 30);
+  NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, words.frame.size.width + 2 * padX + lead - (lead ? 3 : 0), height)];
+  words.frameOrigin = NSMakePoint(padX + lead - (lead ? 3 : 0), (height - words.frame.size.height) / 2);
+  [content addSubview:words];
+  if (number > 0) {
+    NSView *badge = inkBadge(number, color);
+    badge.frameOrigin = NSMakePoint(8, height - padY - 18 + 0.5);
+    if (height <= 34) badge.frameOrigin = NSMakePoint(8, (height - 18) / 2);
+    [content addSubview:badge];
+  }
+  return inkGlass(content, fmin(height / 2, 15));
 }
 
 // Builds the layers of one drawing (not yet attached): [[overlay, layer], ...].
@@ -2553,39 +2762,115 @@ static NSArray<NSArray *> *inkBuild(NSDictionary *spec, BOOL animate, NSString *
     size = fmax(9, fmin(48, size));
     BOOL plain = [spec[@"plain"] isKindOfClass:[NSNumber class]] && [spec[@"plain"] boolValue];
     NSFont *font = [NSFont systemFontOfSize:size weight:[spec[@"weight"] isEqual:@"regular"] ? NSFontWeightRegular : NSFontWeightSemibold];
-    InkRGBA textColor = plain ? color : (InkRGBA){ 1, 1, 1, 1 };
+    InkRGBA textColor = color;
     double wrap = 460;
     inkNumber(spec, @"maxWidth", &wrap);
     wrap = fmax(60, fmin(900, wrap));
-    NSAttributedString *rich = inkSymbolText(text, font, textColor);
+    if (!plain) {
+      double number = 0;
+      inkNumber(spec, @"number", &number);
+      double wrapWords = 320;
+      inkNumber(spec, @"maxWidth", &wrapWords);
+      for (GlideOverlay *overlay in gOverlays.allValues) {
+        NSView *note = inkNote(text, size, fmax(60, fmin(900, wrapWords)), (NSInteger)number, color);
+        CGRect global = CGRectMake(x, y, note.frame.size.width, note.frame.size.height);
+        if (!CGRectIntersectsRect(global, overlay.bounds)) continue;
+        CGPoint corner = inkLocal(overlay, x, y);
+        note.frameOrigin = NSMakePoint(corner.x, corner.y - note.frame.size.height);
+        [built addObject:@[ overlay, note ]];
+      }
+      return built;
+    }
+    NSAttributedString *rich = inkSymbolText(text, font, [NSColor colorWithSRGBRed:textColor.r green:textColor.g blue:textColor.b alpha:textColor.a]);
     CGSize textSize = inkMeasure(text, font, wrap);
     if (rich) {
       NSRect measured = [rich boundingRectWithSize:NSMakeSize(wrap, 4000) options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading];
       textSize = CGSizeMake(ceil(measured.size.width) + 2, ceil(measured.size.height));
     }
-    double padX = plain ? 0 : round(size * 0.7), padY = plain ? 0 : round(size * 0.4);
-    double width = textSize.width + 2 * padX, height = textSize.height + 2 * padY;
+    double width = textSize.width, height = textSize.height;
     CGRect global = CGRectMake(x, y, width, height);
     for (GlideOverlay *overlay in gOverlays.allValues) {
       if (!CGRectIntersectsRect(global, overlay.bounds)) continue;
       CGPoint corner = inkLocal(overlay, x, y);
       CALayer *platter = [CALayer layer];
       platter.frame = CGRectMake(corner.x, corner.y - height, width, height);
-      if (!plain) {
-        platter.backgroundColor = (__bridge CGColorRef)inkCG((InkRGBA){ 0.07, 0.07, 0.09, 1 }, 0.84);
-        platter.cornerRadius = fmin(10, height / 2);
-        platter.borderColor = (__bridge CGColorRef)inkCG(color, 0.9);
-        platter.borderWidth = 1.5;
-      }
       platter.shadowColor = (__bridge CGColorRef)inkCG((InkRGBA){ 0, 0, 0, 1 }, 1);
       platter.shadowOpacity = 0.3;
       platter.shadowRadius = 4;
       platter.shadowOffset = CGSizeMake(0, -1);
       platter.contentsScale = overlay.scale;
-      CGRect inner = CGRectMake(padX, padY, textSize.width, textSize.height);
+      CGRect inner = CGRectMake(0, 0, textSize.width, textSize.height);
       [platter addSublayer:rich ? inkRichLayer(rich, inner, overlay.scale) : inkTextLayer(text, font, textColor, inner, overlay.scale)];
       if (animate) inkAnimateIn(platter, NO);
       [built addObject:@[ overlay, platter ]];
+    }
+    return built;
+  }
+  if ([shape isEqualToString:@"mark"]) {
+    double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+    if (!inkNumber(spec, @"x1", &x1) || !inkNumber(spec, @"y1", &y1) || !inkNumber(spec, @"x2", &x2) || !inkNumber(spec, @"y2", &y2)) { *error = @"mark needs x1, y1, x2 and y2."; return nil; }
+    CGRect area = CGRectStandardize(CGRectMake(x1, y1, x2 - x1, y2 - y1));
+    for (GlideOverlay *overlay in gOverlays.allValues) {
+      if (!CGRectIntersectsRect(area, overlay.bounds)) continue;
+      CGPoint corner = inkLocal(overlay, area.origin.x, area.origin.y);
+      CALayer *mark = [CALayer layer];
+      mark.frame = CGRectMake(corner.x, corner.y - area.size.height, area.size.width, area.size.height);
+      double radius = fmin(fmax(5, fmin(area.size.width, area.size.height) * 0.28), 12);
+      // From outside in: a dark line, the colour, a dark line. It stands out on any page.
+      for (int ring = 0; ring < 3; ring += 1) {
+        CALayer *line = [CALayer layer];
+        double out = ring == 0 ? 1 : ring == 1 ? 0 : -2.5;
+        line.frame = CGRectInset(mark.bounds, -out, -out);
+        line.cornerRadius = fmax(1, radius + out);
+        line.cornerCurve = kCACornerCurveContinuous;
+        line.borderWidth = ring == 1 ? 2.5 : 1;
+        line.borderColor = (__bridge CGColorRef)(ring == 1 ? inkCG(color, 1) : inkCG((InkRGBA){ 0, 0, 0, 1 }, ring == 0 ? 0.45 : 0.16));
+        line.contentsScale = overlay.scale;
+        [mark addSublayer:line];
+      }
+      CALayer *glow = [CALayer layer];
+      glow.frame = mark.bounds;
+      CGPathRef edge = CGPathCreateWithRoundedRect(glow.bounds, fmin(radius, area.size.width / 2 - 0.01), fmin(radius, area.size.height / 2 - 0.01), NULL);
+      CGPathRef band = CGPathCreateCopyByStrokingPath(edge, NULL, 4, kCGLineCapRound, kCGLineJoinRound, 4);
+      glow.shadowPath = band;
+      CGPathRelease(edge);
+      CGPathRelease(band);
+      glow.shadowColor = (__bridge CGColorRef)inkCG(color, 1);
+      glow.shadowOpacity = 0.55;
+      glow.shadowRadius = 7;
+      glow.shadowOffset = CGSizeZero;
+      [mark insertSublayer:glow atIndex:0];
+      if (animate) {
+        inkAnimateIn(mark, NO);
+        if (!inkCalm()) {
+          double grow = 1 + 26 / fmax(26, fmax(area.size.width, area.size.height));
+          [mark addAnimation:inkSpring(@"transform.scale", @(grow), @1) forKey:@"grow"];
+          // One soft ring runs outwards, so the eye finds the place.
+          CALayer *ping = [CALayer layer];
+          ping.frame = mark.bounds;
+          ping.cornerRadius = radius;
+          ping.cornerCurve = kCACornerCurveContinuous;
+          ping.borderWidth = 2;
+          ping.borderColor = (__bridge CGColorRef)inkCG(color, 1);
+          ping.opacity = 0;
+          CABasicAnimation *wide = [CABasicAnimation animationWithKeyPath:@"bounds"], *round = [CABasicAnimation animationWithKeyPath:@"cornerRadius"], *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+          wide.fromValue = [NSValue valueWithRect:NSRectFromCGRect(ping.bounds)];
+          wide.toValue = [NSValue valueWithRect:NSRectFromCGRect(CGRectInset(ping.bounds, -16, -16))];
+          round.fromValue = @(radius);
+          round.toValue = @(radius + 16);
+          fade.fromValue = @0.8;
+          fade.toValue = @0;
+          CAAnimationGroup *beat = [CAAnimationGroup animation];
+          beat.animations = @[ wide, round, fade ];
+          beat.duration = 0.75;
+          beat.repeatCount = 2;
+          beat.beginTime = CACurrentMediaTime() + 0.12;
+          beat.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+          [ping addAnimation:beat forKey:@"ping"];
+          [mark addSublayer:ping];
+        }
+      }
+      [built addObject:@[ overlay, mark ]];
     }
     return built;
   }
@@ -2720,51 +3005,73 @@ static NSArray<NSArray *> *inkBuild(NSDictionary *spec, BOOL animate, NSString *
     layer.lineWidth = width;
     layer.lineCap = kCALineCapRound;
     layer.lineJoin = kCALineJoinRound;
-    layer.shadowColor = (__bridge CGColorRef)inkCG((InkRGBA){ 0, 0, 0, 1 }, 1);
-    layer.shadowOpacity = 0.35;
-    layer.shadowRadius = 1.5;
-    layer.shadowOffset = CGSizeMake(0, -0.5);
     layer.contentsScale = overlay.scale;
-    if (animate) inkAnimateIn(layer, YES);
+    CAShapeLayer *rim = [CAShapeLayer layer];
+    rim.frame = layer.frame;
+    rim.path = layer.path;
+    rim.strokeColor = (__bridge CGColorRef)inkCG((InkRGBA){ 0, 0, 0, 1 }, 0.5);
+    rim.fillColor = NULL;
+    rim.lineWidth = width + 2;
+    rim.lineCap = kCALineCapRound;
+    rim.lineJoin = kCALineJoinRound;
+    rim.shadowColor = (__bridge CGColorRef)inkCG((InkRGBA){ 0, 0, 0, 1 }, 1);
+    rim.shadowOpacity = 0.3;
+    rim.shadowRadius = 3;
+    rim.shadowOffset = CGSizeMake(0, -1);
+    rim.contentsScale = overlay.scale;
     double drawMs = 0;
-    if (animate && inkNumber(spec, @"drawMs", &drawMs) && drawMs > 0) {
-      CABasicAnimation *write = [CABasicAnimation animationWithKeyPath:@"strokeEnd"];
-      write.fromValue = @0;
-      write.toValue = @1;
-      write.duration = fmin(4, drawMs / 1000);
-      write.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-      [layer addAnimation:write forKey:@"draw"];
+    BOOL written = animate && inkNumber(spec, @"drawMs", &drawMs) && drawMs > 0;
+    for (CAShapeLayer *each in @[ rim, layer ]) {
+      if (animate) inkAnimateIn(each, YES);
+      if (written) {
+        CABasicAnimation *write = [CABasicAnimation animationWithKeyPath:@"strokeEnd"];
+        write.fromValue = @0;
+        write.toValue = @1;
+        write.duration = fmin(4, drawMs / 1000);
+        write.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [each addAnimation:write forKey:@"draw"];
+      }
+      [built addObject:@[ overlay, each ]];
     }
-    [built addObject:@[ overlay, layer ]];
   }
   CGPathRelease(path);
   return built;
 }
 
-static void inkAttach(NSString *drawId, NSArray<NSArray *> *built) {
-  NSMutableArray<CALayer *> *layers = [NSMutableArray array];
-  [CATransaction begin];
-  [CATransaction setDisableActions:YES];
+static void inkAttach(NSString *drawId, NSArray<NSArray *> *built, BOOL animate) {
+  NSMutableArray *parts = [NSMutableArray array];
   for (NSArray *pair in built) {
     GlideOverlay *overlay = pair[0];
-    CALayer *layer = pair[1];
-    [overlay.ink addSublayer:layer];
-    [layers addObject:layer];
+    id part = pair[1];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if ([part isKindOfClass:[NSView class]]) {
+      NSView *note = part;
+      [overlay.notes addSubview:note];
+      if (animate) {
+        // It grows out of its corner next to the pointer.
+        CALayer *layer = note.layer;
+        inkAnimateIn(layer, NO);
+        if (!inkCalm()) {
+          CATransform3D small = CATransform3DMakeTranslation(-note.frame.size.width * 0.07, note.frame.size.height * 0.07 + 5, 0);
+          small = CATransform3DScale(small, 0.86, 0.86, 1);
+          [layer addAnimation:inkSpring(@"transform", [NSValue valueWithCATransform3D:small], [NSValue valueWithCATransform3D:CATransform3DIdentity]) forKey:@"grow"];
+        }
+      }
+    } else [overlay.ink addSublayer:part];
+    [CATransaction commit];
+    [parts addObject:part];
   }
-  [CATransaction commit];
-  gInkLayers[drawId] = layers;
+  gInkLayers[drawId] = parts;
 }
 
 // Redraws every stored drawing (after the displays changed).
 static void inkRebuildAll(void) {
   for (NSString *drawId in [gInkOrder copy]) {
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    for (CALayer *layer in gInkLayers[drawId]) [layer removeFromSuperlayer];
-    [CATransaction commit];
+    inkDetach(gInkLayers[drawId], NO);
     NSString *error = nil;
     NSArray *built = inkBuild(gInkSpecs[drawId], NO, &error);
-    inkAttach(drawId, built ?: @[]);
+    inkAttach(drawId, built ?: @[], NO);
   }
 }
 
@@ -2772,7 +3079,7 @@ static void inkRemoveReviewLayers(void) {
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
   for (GlideOverlay *overlay in gOverlays.allValues) {
-    [overlay.review removeFromSuperlayer];
+    inkDetach(overlay.review, YES);
     overlay.review = nil;
   }
   gAllowRect = gDenyRect = gCardRect = CGRectZero;
@@ -2830,16 +3137,17 @@ static NSString *inkIdString(id value) {
 static NSDictionary *inkDraw(NSDictionary *spec, NSString **error) {
   inkEnsureOverlays();
   NSString *drawId = inkIdString(spec[@"id"]) ?: [NSString stringWithFormat:@"ink-%lu", ++gInkAuto];
-  NSArray *built = inkBuild(spec, YES, error);
+  NSArray *built = inkBuild(spec, gInkSpecs[inkIdString(spec[@"id"]) ?: @""] == nil, error);
   if (!built) return nil;
-  inkForget(drawId);
+  BOOL again = gInkSpecs[drawId] != nil;
+  inkForget(drawId, NO);
   NSMutableDictionary *stored = [spec mutableCopy];
   stored[@"id"] = drawId;
   [stored removeObjectForKey:@"rid"];
   gInkSpecs[drawId] = stored;
   [gInkOrder addObject:drawId];
-  inkAttach(drawId, built);
-  while (gInkOrder.count > kInkMaxDrawings) inkForget(gInkOrder.firstObject);
+  inkAttach(drawId, built, !again);
+  while (gInkOrder.count > kInkMaxDrawings) inkForget(gInkOrder.firstObject, YES);
   return @{ @"drawId": drawId, @"visible": @((BOOL)(built.count > 0)), @"drawings": @(gInkOrder.count) };
 }
 
@@ -2848,10 +3156,10 @@ static NSDictionary *inkErase(id value) {
   NSUInteger erased = 0;
   if (drawId) {
     erased = gInkSpecs[drawId] ? 1 : 0;
-    inkForget(drawId);
+    inkForget(drawId, YES);
   } else {
     erased = gInkOrder.count;
-    for (NSString *each in [gInkOrder copy]) inkForget(each);
+    for (NSString *each in [gInkOrder copy]) inkForget(each, YES);
   }
   return @{ @"erased": @(erased), @"drawings": @(gInkOrder.count) };
 }
@@ -2883,7 +3191,7 @@ static void inkCursorArmFade(void) {
   gCursorTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
   dispatch_source_set_timer(gCursorTimer, dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), 200 * NSEC_PER_MSEC, 50 * NSEC_PER_MSEC);
   dispatch_source_set_event_handler(gCursorTimer, ^{
-    if (gCursorShown && liveNow() - atomic_load(&gLastAgentActionAt) < kCursorFadeAfter) return;
+    if (gCursorShown && (gInkOrder.count > 0 || liveNow() - atomic_load(&gLastAgentActionAt) < kCursorFadeAfter)) return; // it stays with its marks
     if (gCursorShown) inkCursorHide(0.35);
     if (gCursorTimer) { dispatch_source_cancel(gCursorTimer); gCursorTimer = nil; }
   });
@@ -2942,18 +3250,71 @@ static void inkCursorApply(CGPoint point, BOOL press) {
 // pending main-thread hop.
 static void inkCursorTouch(CGPoint point, BOOL press) {
   atomic_store(&gLastAgentActionAt, liveNow());
-  if (!atomic_load(&gCursorEnabled)) return;
+  BOOL told = atomic_load(&gCursorTold);
+  if (!told && !atomic_load(&gCursorEnabled)) return;
   atomic_store(&gCursorX, point.x);
   atomic_store(&gCursorY, point.y);
   if (press) {
-    dispatch_async(dispatch_get_main_queue(), ^{ inkCursorApply(point, YES); });
+    if (told) liveEmit(@{ @"ev": @"cursor", @"x": @(point.x), @"y": @(point.y), @"press": @YES });
+    else dispatch_async(dispatch_get_main_queue(), ^{ inkCursorApply(point, YES); });
     return;
   }
   if (atomic_exchange(&gCursorMovePending, true)) return;
   dispatch_async(dispatch_get_main_queue(), ^{
     atomic_store(&gCursorMovePending, false);
-    inkCursorApply(CGPointMake(atomic_load(&gCursorX), atomic_load(&gCursorY)), NO);
+    CGPoint now = CGPointMake(atomic_load(&gCursorX), atomic_load(&gCursorY));
+    if (told) liveEmit(@{ @"ev": @"cursor", @"x": @(round(now.x * 10) / 10), @"y": @(round(now.y * 10) / 10) });
+    else inkCursorApply(now, NO);
   });
+}
+
+// Only the drawn pointer goes there; the real mouse stays where it is.
+static void inkCursorFly(CGPoint to, double ms) {
+  atomic_store(&gLastAgentActionAt, liveNow());
+  if (atomic_load(&gCursorTold)) { liveEmit(@{ @"ev": @"cursor", @"x": @(to.x), @"y": @(to.y), @"fly": @(ms) }); return; }
+  if (!atomic_load(&gCursorEnabled)) return;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    inkEnsureOverlays();
+    GlideOverlay *target = inkOverlayAt(to);
+    if (!target) return;
+    if (!gCursorShown || gCursorDisplay != target.displayID) inkCursorApply(CGRectContainsPoint(target.bounds, liveCursor()) ? liveCursor() : to, NO);
+    CAShapeLayer *cursor = target.cursor;
+    CALayer *presentation = cursor.presentationLayer;
+    CGPoint from = presentation ? presentation.position : cursor.position, end = inkLocal(target, to.x, to.y);
+    // A slight arc, slow at both ends, the way a hand goes.
+    double distance = hypot(end.x - from.x, end.y - from.y), bend = fmin(46, distance * 0.12);
+    CGPoint middle = CGPointMake((from.x + end.x) / 2 - (end.y - from.y) / fmax(1, distance) * bend, (from.y + end.y) / 2 + (end.x - from.x) / fmax(1, distance) * bend);
+    CGMutablePathRef path = CGPathCreateMutable();
+    CGPathMoveToPoint(path, NULL, from.x, from.y);
+    CGPathAddQuadCurveToPoint(path, NULL, middle.x, middle.y, end.x, end.y);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    cursor.position = end;
+    CAKeyframeAnimation *fly = [CAKeyframeAnimation animationWithKeyPath:@"position"];
+    fly.path = path;
+    fly.duration = fmax(0.05, ms / 1000);
+    fly.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.45 :0 :0.15 :1];
+    fly.calculationMode = kCAAnimationPaced;
+    [cursor addAnimation:fly forKey:@"move"];
+    [CATransaction commit];
+    CGPathRelease(path);
+    inkCursorArmFade();
+  });
+}
+
+static CAShapeLayer *inkCircle(CGPoint center, double radius, double width, id stroke, id fill, double scale) {
+  CAShapeLayer *layer = [CAShapeLayer layer];
+  double box = 2 * radius + 8;
+  layer.bounds = CGRectMake(0, 0, box, box);
+  layer.position = center;
+  CGPathRef circle = CGPathCreateWithEllipseInRect(CGRectMake(4, 4, 2 * radius, 2 * radius), NULL);
+  layer.path = circle;
+  CGPathRelease(circle);
+  layer.strokeColor = (__bridge CGColorRef)stroke;
+  layer.fillColor = (__bridge CGColorRef)fill;
+  layer.lineWidth = width;
+  layer.contentsScale = scale;
+  return layer;
 }
 
 static void inkShowReview(CGPoint point, double ms, NSString *label, BOOL approve, unsigned long long token) {
@@ -2963,89 +3324,54 @@ static void inkShowReview(CGPoint point, double ms, NSString *label, BOOL approv
     gReviewShown = token;
     GlideOverlay *overlay = inkOverlayAt(point);
     if (!overlay) return;
-    BOOL usual = memcmp(&gCursorColor, &kCursorDefault, sizeof(InkRGBA)) == 0;
-    InkRGBA accent = usual ? kReviewDefault : gCursorColor;
+    InkRGBA accent = gCursorColor;
     CGRect bounds = overlay.bounds;
     CGPoint center = inkLocal(overlay, point.x, point.y);
-    CALayer *group = [CALayer layer];
-    group.frame = overlay.root.bounds;
-    const double radius = 15, box = 2 * radius + 8;
-    CGPathRef circle = CGPathCreateWithEllipseInRect(CGRectMake(4, 4, 2 * radius, 2 * radius), NULL);
-    CAShapeLayer *pulse = [CAShapeLayer layer];
-    CAShapeLayer *ring = [CAShapeLayer layer];
-    for (CAShapeLayer *layer in @[ pulse, ring ]) {
-      layer.bounds = CGRectMake(0, 0, box, box);
-      layer.position = center;
-      layer.path = circle;
-      layer.strokeColor = (__bridge CGColorRef)inkCG(accent, 1);
-      layer.contentsScale = overlay.scale;
-    }
-    CGPathRelease(circle);
-    ring.lineWidth = 3;
-    ring.fillColor = (__bridge CGColorRef)inkCG(accent, 0.18);
-    ring.shadowColor = (__bridge CGColorRef)inkCG((InkRGBA){ 0, 0, 0, 1 }, 1);
-    ring.shadowOpacity = 0.35;
-    ring.shadowRadius = 2;
-    pulse.lineWidth = 2.5;
-    pulse.fillColor = NULL;
-    CABasicAnimation *grow = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+    id dark = inkCG((InkRGBA){ 0, 0, 0, 1 }, 0.45), yellow = inkCG(accent, 1);
+    CAShapeLayer *pulse = inkCircle(center, 15, 2, yellow, nil, overlay.scale), *rim = inkCircle(center, 15, 5, dark, nil, overlay.scale), *ring = inkCircle(center, 15, 3, yellow, inkCG(accent, 0.16), overlay.scale);
+    pulse.opacity = 0;
+    CABasicAnimation *grow = [CABasicAnimation animationWithKeyPath:@"transform.scale"], *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
     grow.fromValue = @1;
-    grow.toValue = @2.0;
-    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    grow.toValue = @2;
     fade.fromValue = @0.9;
     fade.toValue = @0;
     CAAnimationGroup *beat = [CAAnimationGroup animation];
     beat.animations = @[ grow, fade ];
-    beat.duration = 1.1;
+    beat.duration = 1.2;
     beat.repeatCount = HUGE_VALF;
     beat.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
     [pulse addAnimation:beat forKey:@"pulse"];
-    pulse.opacity = 0;
 
-    NSFont *labelFont = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
-    NSFont *hintFont = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
-    NSString *hint = @"Tab: go now  ·  Esc: stop";
-    CGSize labelSize = inkMeasure(label, labelFont, 360);
     // A decision has two buttons to click; a countdown only names its keys.
-    const double buttonW = 104, buttonH = 28, buttonGap = 8;
-    CGSize hintSize = approve ? CGSizeMake(2 * buttonW + buttonGap, buttonH) : inkMeasure(hint, hintFont, 360);
-    const double padX = 12, padTop = 9, gap = approve ? 9 : 3, barGap = 8, barH = 3, padBottom = 9;
-    double width = fmax(180, fmax(labelSize.width, hintSize.width) + 2 * padX);
-    double height = padTop + labelSize.height + gap + hintSize.height + barGap + barH + padBottom;
-    double gx = point.x + 24, gy = point.y + 20;
+    const double buttonW = 104, buttonH = 28, between = 8, padX = 14, padTop = 12, barH = 3, padBottom = 11;
+    NSTextField *title = inkWords(label, [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold], NSColor.labelColor, 320);
+    NSTextField *hint = inkWords(@"Tab: go now  ·  Esc: stop", [NSFont systemFontOfSize:12 weight:NSFontWeightRegular], NSColor.secondaryLabelColor, 320);
+    double rowW = approve ? 2 * buttonW + between : hint.frame.size.width, rowH = approve ? buttonH : hint.frame.size.height, gap = approve ? 11 : 4;
+    double width = fmax(190, fmax(title.frame.size.width, rowW) + 2 * padX), height = padTop + title.frame.size.height + gap + rowH + 10 + barH + padBottom;
+    double gx = point.x + 24, gy = point.y + 22;
     if (gx + width > CGRectGetMaxX(bounds) - 8) gx = point.x - 24 - width;
-    if (gy + height > CGRectGetMaxY(bounds) - 8) gy = point.y - 20 - height;
+    if (gy + height > CGRectGetMaxY(bounds) - 8) gy = point.y - 22 - height;
     gx = fmax(bounds.origin.x + 8, fmin(CGRectGetMaxX(bounds) - 8 - width, gx));
     gy = fmax(bounds.origin.y + 8, fmin(CGRectGetMaxY(bounds) - 8 - height, gy));
-    CGPoint corner = inkLocal(overlay, gx, gy);
-    CALayer *platter = [CALayer layer];
-    platter.frame = CGRectMake(corner.x, corner.y - height, width, height);
-    platter.backgroundColor = (__bridge CGColorRef)inkCG((InkRGBA){ 0.07, 0.07, 0.09, 1 }, 0.88);
-    platter.cornerRadius = 10;
-    platter.borderColor = (__bridge CGColorRef)inkCG(accent, 0.9);
-    platter.borderWidth = 1.5;
-    platter.shadowColor = (__bridge CGColorRef)inkCG((InkRGBA){ 0, 0, 0, 1 }, 1);
-    platter.shadowOpacity = 0.35;
-    platter.shadowRadius = 6;
-    platter.shadowOffset = CGSizeMake(0, -2);
-    platter.contentsScale = overlay.scale;
-    [platter addSublayer:inkTextLayer(label, labelFont, (InkRGBA){ 1, 1, 1, 1 },
-      CGRectMake(padX, height - padTop - labelSize.height, labelSize.width, labelSize.height), overlay.scale)];
-    double rowY = height - padTop - labelSize.height - gap - hintSize.height;
+    NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
+    content.wantsLayer = YES;
+    title.frameOrigin = NSMakePoint(padX, height - padTop - title.frame.size.height);
+    [content addSubview:title];
+    double rowY = height - padTop - title.frame.size.height - gap - rowH;
     if (approve) {
-      NSFont *buttonFont = [NSFont systemFontOfSize:12.5 weight:NSFontWeightSemibold];
       NSArray<NSString *> *names = @[ @"Allow  \u21E5", @"Don\u2019t  esc" ];
       for (NSUInteger index = 0; index < 2; index += 1) {
-        double left = padX + index * (buttonW + buttonGap);
-        CALayer *button = [CALayer layer];
-        button.frame = CGRectMake(left, rowY, buttonW, buttonH);
-        button.cornerRadius = 7;
-        button.contentsScale = overlay.scale;
-        button.backgroundColor = (__bridge CGColorRef)(index == 0 ? inkCG(accent, 1) : inkCG((InkRGBA){ 1, 1, 1, 1 }, 0.16));
-        CGSize size = inkMeasure(names[index], buttonFont, buttonW);
-        [button addSublayer:inkTextLayer(names[index], buttonFont, (InkRGBA){ 1, 1, 1, 1 },
-          CGRectMake((buttonW - size.width) / 2, (buttonH - size.height) / 2, size.width, size.height), overlay.scale)];
-        [platter addSublayer:button];
+        double left = padX + index * (buttonW + between);
+        NSView *button = [[NSView alloc] initWithFrame:NSMakeRect(left, rowY, buttonW, buttonH)];
+        button.wantsLayer = YES;
+        button.layer.cornerRadius = buttonH / 2;
+        [NSApp.effectiveAppearance performAsCurrentDrawingAppearance:^{
+          button.layer.backgroundColor = index == 0 ? (__bridge CGColorRef)yellow : [NSColor.labelColor colorWithAlphaComponent:0.12].CGColor;
+        }];
+        NSTextField *name = inkWords(names[index], [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold], index == 0 ? [NSColor colorWithWhite:0.07 alpha:1] : NSColor.labelColor, buttonW);
+        name.frameOrigin = NSMakePoint((buttonW - name.frame.size.width) / 2, (buttonH - name.frame.size.height) / 2);
+        [button addSubview:name];
+        [content addSubview:button];
         CGRect place = CGRectMake(gx + left, gy + height - rowY - buttonH, buttonW, buttonH);
         if (index == 0) gAllowRect = place; else gDenyRect = place;
       }
@@ -3056,18 +3382,18 @@ static void inkShowReview(CGPoint point, double ms, NSString *label, BOOL approv
       CGPoint pointer = liveCursor();
       if (hypot(pointer.x - point.x, pointer.y - point.y) < 40) postMoveTo(CGPointMake(gx + width - 6, gy + 6), pointer);
     } else {
-      [platter addSublayer:inkTextLayer(hint, hintFont, (InkRGBA){ 1, 1, 1, 0.72 }, CGRectMake(padX, rowY, hintSize.width, hintSize.height), overlay.scale)];
+      hint.frameOrigin = NSMakePoint(padX, rowY);
+      [content addSubview:hint];
     }
-    CALayer *track = [CALayer layer];
-    track.frame = CGRectMake(padX, padBottom, width - 2 * padX, barH);
-    track.backgroundColor = (__bridge CGColorRef)inkCG((InkRGBA){ 1, 1, 1, 1 }, 0.16);
-    track.cornerRadius = barH / 2;
-    [platter addSublayer:track];
+    NSView *line = [[NSView alloc] initWithFrame:NSMakeRect(padX, padBottom, width - 2 * padX, barH)];
+    line.wantsLayer = YES;
+    line.layer.cornerRadius = barH / 2;
+    [NSApp.effectiveAppearance performAsCurrentDrawingAppearance:^{ line.layer.backgroundColor = [NSColor.labelColor colorWithAlphaComponent:0.13].CGColor; }];
     CALayer *bar = [CALayer layer];
     bar.anchorPoint = CGPointMake(0, 0.5);
     bar.bounds = CGRectMake(0, 0, width - 2 * padX, barH);
-    bar.position = CGPointMake(padX, padBottom + barH / 2);
-    bar.backgroundColor = (__bridge CGColorRef)inkCG(accent, 1);
+    bar.position = CGPointMake(0, barH / 2);
+    bar.backgroundColor = (__bridge CGColorRef)yellow;
     bar.cornerRadius = barH / 2;
     CABasicAnimation *countdown = [CABasicAnimation animationWithKeyPath:@"transform.scale.x"];
     countdown.fromValue = @1;
@@ -3076,21 +3402,21 @@ static void inkShowReview(CGPoint point, double ms, NSString *label, BOOL approv
     countdown.fillMode = kCAFillModeForwards;
     countdown.removedOnCompletion = NO;
     [bar addAnimation:countdown forKey:@"countdown"];
-    [platter addSublayer:bar];
+    [line.layer addSublayer:bar];
+    [content addSubview:line];
 
-    [group addSublayer:pulse];
-    [group addSublayer:ring];
-    [group addSublayer:platter];
-    CABasicAnimation *appear = [CABasicAnimation animationWithKeyPath:@"opacity"];
-    appear.fromValue = @0;
-    appear.toValue = @1;
-    appear.duration = 0.15;
-    [group addAnimation:appear forKey:@"in"];
+    NSView *card = inkGlass(content, 18);
+    CGPoint corner = inkLocal(overlay, gx, gy);
+    card.frameOrigin = NSMakePoint(corner.x, corner.y - height);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    [overlay.root insertSublayer:group below:overlay.cursor];
+    for (CALayer *each in @[ pulse, rim, ring ]) [overlay.root addSublayer:each];
+    [overlay.notes addSubview:card];
     [CATransaction commit];
-    overlay.review = group;
+    inkAnimateIn(rim, NO);
+    inkAnimateIn(ring, NO);
+    inkAnimateIn(card.layer, NO);
+    overlay.review = @[ pulse, rim, ring, card ];
   });
 }
 
@@ -3424,6 +3750,72 @@ static void axFocus(id requestId) {
   liveReply(requestId, YES, nil, nil, extra);
 }
 
+// The front window to a place on its screen: halves, quarters, thirds, the
+// whole of it, or minimized, closed and full screen.
+static void windowPlace(NSDictionary *request) {
+  id requestId = request[@"id"];
+  NSString *place = [request[@"place"] isKindOfClass:[NSString class]] ? [request[@"place"] lowercaseString] : @"";
+  pid_t pid = AXIsProcessTrusted() ? axFrontPid() : 0;
+  if (pid <= 0) { liveReply(requestId, NO, @"ax_unavailable", @"The front app cannot be reached.", nil); return; }
+  AXUIElementRef app = AXUIElementCreateApplication(pid);
+  AXUIElementSetMessagingTimeout(app, 1.0f);
+  AXUIElementRef window = axFrontWindow(app);
+  if (!window) { CFRelease(app); liveReply(requestId, NO, @"no_window", @"The front app has no window.", nil); return; }
+  AXUIElementSetMessagingTimeout(window, 1.0f);
+  AXError result = kAXErrorSuccess;
+  NSDictionary *extra = nil;
+  if ([place isEqualToString:@"minimize"]) result = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute, kCFBooleanTrue);
+  else if ([place isEqualToString:@"close"]) {
+    CFTypeRef button = axCopy(window, kAXCloseButtonAttribute);
+    result = button ? AXUIElementPerformAction((AXUIElementRef)button, kAXPressAction) : kAXErrorNoValue;
+    if (button) CFRelease(button);
+  } else if ([place isEqualToString:@"fullscreen"]) {
+    CFTypeRef now = axCopy(window, CFSTR("AXFullScreen"));
+    BOOL on = now && CFGetTypeID(now) == CFBooleanGetTypeID() && CFBooleanGetValue(now);
+    if (now) CFRelease(now);
+    result = AXUIElementSetAttributeValue(window, CFSTR("AXFullScreen"), on ? kCFBooleanFalse : kCFBooleanTrue);
+  } else {
+    CGPoint origin = CGPointZero; CGSize size = CGSizeZero;
+    CFTypeRef position = axCopy(window, kAXPositionAttribute), extent = axCopy(window, kAXSizeAttribute);
+    if (position) { AXValueGetValue((AXValueRef)position, kAXValueTypeCGPoint, &origin); CFRelease(position); }
+    if (extent) { AXValueGetValue((AXValueRef)extent, kAXValueTypeCGSize, &size); CFRelease(extent); }
+    // The part of the screen that windows may use (menu bar and Dock left out).
+    __block CGRect room = CGRectZero;
+    CGPoint middle = CGPointMake(origin.x + size.width / 2, origin.y + size.height / 2);
+    dispatch_sync(dispatch_get_main_queue(), ^{
+      double height = NSScreen.screens.firstObject.frame.size.height;
+      for (NSScreen *screen in NSScreen.screens) {
+        NSRect visible = screen.visibleFrame, whole = screen.frame;
+        CGRect flipped = CGRectMake(visible.origin.x, height - NSMaxY(visible), visible.size.width, visible.size.height);
+        CGRect full = CGRectMake(whole.origin.x, height - NSMaxY(whole), whole.size.width, whole.size.height);
+        if (CGRectIsEmpty(room) || CGRectContainsPoint(full, middle)) room = flipped;
+      }
+    });
+    NSDictionary<NSString *, NSArray<NSNumber *> *> *parts = @{
+      @"left": @[@0, @0, @0.5, @1], @"right": @[@0.5, @0, @0.5, @1], @"top": @[@0, @0, @1, @0.5], @"bottom": @[@0, @0.5, @1, @0.5],
+      @"topleft": @[@0, @0, @0.5, @0.5], @"topright": @[@0.5, @0, @0.5, @0.5], @"bottomleft": @[@0, @0.5, @0.5, @0.5], @"bottomright": @[@0.5, @0.5, @0.5, @0.5],
+      @"leftthird": @[@0, @0, @(1.0 / 3), @1], @"middlethird": @[@(1.0 / 3), @0, @(1.0 / 3), @1], @"rightthird": @[@(2.0 / 3), @0, @(1.0 / 3), @1],
+      @"full": @[@0, @0, @1, @1], @"center": @[@0.15, @0.1, @0.7, @0.8],
+    };
+    NSArray<NSNumber *> *part = parts[place];
+    CGRect wanted;
+    if (part) wanted = CGRectMake(room.origin.x + room.size.width * part[0].doubleValue, room.origin.y + room.size.height * part[1].doubleValue, room.size.width * part[2].doubleValue, room.size.height * part[3].doubleValue);
+    else if (request[@"w"]) wanted = CGRectMake(numberField(request, @"x", 0), numberField(request, @"y", 0), fmax(120, numberField(request, @"w", 600)), fmax(80, numberField(request, @"h", 400)));
+    else { CFRelease(window); CFRelease(app); liveReply(requestId, NO, @"usage", @"Unknown place for the window.", nil); return; }
+    wanted = CGRectIntegral(wanted);
+    AXValueRef size2 = AXValueCreate(kAXValueTypeCGSize, &wanted.size), origin2 = AXValueCreate(kAXValueTypeCGPoint, &wanted.origin);
+    // Size, place, size: an app limits a size to the screen it is on at that moment.
+    AXUIElementSetAttributeValue(window, kAXSizeAttribute, size2);
+    result = AXUIElementSetAttributeValue(window, kAXPositionAttribute, origin2);
+    AXUIElementSetAttributeValue(window, kAXSizeAttribute, size2);
+    CFRelease(size2); CFRelease(origin2);
+    extra = @{ @"frame": rectJSON(wanted) };
+  }
+  CFRelease(window);
+  CFRelease(app);
+  liveReply(requestId, result == kAXErrorSuccess, result == kAXErrorSuccess ? nil : @"window_refused", result == kAXErrorSuccess ? nil : @"This window cannot be changed that way.", extra);
+}
+
 // ---------------------------------------------------------------- start
 
 static void startCapture(NSDictionary *request) {
@@ -3451,6 +3843,8 @@ static void startCapture(NSDictionary *request) {
   // made, so this process can be left out of every picture.
   id cursorOption = request[@"agentCursor"];
   atomic_store(&gCursorEnabled, ([cursorOption isKindOfClass:[NSNumber class]] || [cursorOption isKindOfClass:[NSString class]]) && [cursorOption boolValue]);
+  atomic_store(&gCursorTold, [request[@"tellCursor"] isEqual:@YES]);
+  if (atomic_load(&gCursorTold)) atomic_store(&gCursorEnabled, false);
   InkRGBA cursorColor = kCursorDefault;
   if (request[@"cursorColor"] && !inkParseColor(request[@"cursorColor"], &cursorColor)) cursorColor = kCursorDefault;
   gCursorColor = cursorColor;
@@ -3564,10 +3958,18 @@ static void handleLine(NSData *line) {
     dispatch_async(gAXQueue, ^{ @autoreleasepool { if (tree) axTree(requestId, max, ms, pid); else axFocus(requestId); } });
     return;
   }
+  if ([op isEqualToString:@"window"]) { dispatch_async(gAXQueue, ^{ @autoreleasepool { windowPlace(request); } }); return; }
   if ([op isEqualToString:@"captureKeys"]) { captureKeys(request[@"id"], [request[@"on"] boolValue]); return; }
   if ([op isEqualToString:@"activateLast"]) {
     id requestId = request[@"id"];
     dispatch_async(gAXQueue, ^{ BOOL ok = activateLastFront(1.0); liveReply(requestId, ok, ok ? nil : @"not_front", ok ? nil : @"The app did not come to the front.", nil); });
+    return;
+  }
+  if ([op isEqualToString:@"fly"]) {
+    CGPoint to = CGPointMake(numberField(request, @"x", NAN), numberField(request, @"y", NAN));
+    if (!isfinite(to.x) || !isfinite(to.y)) { liveReply(request[@"id"], NO, @"usage", @"fly needs x and y in desktop points.", nil); return; }
+    inkCursorFly(to, fmin(2000, fmax(0, numberField(request, @"ms", 300))));
+    liveReply(request[@"id"], YES, nil, nil, nil);
     return;
   }
   if ([op isEqualToString:@"cursorAngle"]) {
@@ -3579,15 +3981,16 @@ static void handleLine(NSData *line) {
     liveReply(request[@"id"], YES, nil, nil, nil);
     return;
   }
-  if ([@[ @"zoom", @"record", @"recordStop", @"listen" ] containsObject:op]) {
+  if ([@[ @"zoom", @"words", @"record", @"recordStop", @"listen" ] containsObject:op]) {
     GlideLiveCapture *capture = gCapture;
     id requestId = request[@"id"];
     if (!capture) { liveReply(requestId, NO, @"not_started", @"Start the capture first.", nil); return; }
+    CGRect area = CGRectMake(numberField(request, @"x", 0), numberField(request, @"y", 0), numberField(request, @"w", 0), numberField(request, @"h", 0));
     if ([op isEqualToString:@"record"]) [capture record:request];
     else if ([op isEqualToString:@"recordStop"]) [capture stopRecording:requestId];
     else if ([op isEqualToString:@"listen"]) { [capture listen:[request[@"on"] boolValue]]; liveReply(requestId, YES, nil, nil, nil); }
-    else [capture zoom:CGRectMake(numberField(request, @"x", 0), numberField(request, @"y", 0), numberField(request, @"w", 0), numberField(request, @"h", 0))
-               maxEdge:fmax(320, fmin(2400, numberField(request, @"maxEdge", 1400))) reply:requestId];
+    else if ([op isEqualToString:@"words"]) [capture words:area find:[request[@"find"] isKindOfClass:[NSString class]] ? request[@"find"] : @"" reply:requestId];
+    else [capture zoom:area maxEdge:fmax(320, fmin(2400, numberField(request, @"maxEdge", 1400))) reply:requestId];
     return;
   }
   if ([op isEqualToString:@"draw"] || [op isEqualToString:@"erase"]) {
@@ -3642,6 +4045,7 @@ static int liveDeskRun(int argc, const char *argv[]) {
   gOutQueue = dispatch_queue_create("glide.live.out", DISPATCH_QUEUE_SERIAL);
   gInputQueue = dispatch_queue_create("glide.live.input", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
   gAXQueue = dispatch_queue_create("glide.live.ax", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_CONCURRENT, QOS_CLASS_USER_INITIATED, 0));
+  gReadQueue = dispatch_queue_create("glide.live.read", DISPATCH_QUEUE_SERIAL);
   gHeldKeys = [NSMutableSet set];
   gSource = CGEventSourceCreate(kCGEventSourceStatePrivate);
   signal(SIGPIPE, SIG_IGN);
@@ -3666,6 +4070,11 @@ static int liveDeskRun(int argc, const char *argv[]) {
 
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
+    if (argc == 2 && strcmp(argv[1], "warm") == 0) return warmReading();
+    if (argc == 2 && strcmp(argv[1], "access") == 0) { // what macOS allows, without asking for it
+      printf("{\"screen\":%s,\"accessibility\":%s}\n", CGPreflightScreenCaptureAccess() ? "true" : "false", AXIsProcessTrusted() ? "true" : "false");
+      return 0;
+    }
     return liveDeskRun(argc, argv);
   }
 }
