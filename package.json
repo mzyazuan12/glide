@@ -1,7 +1,7 @@
 {
   "name": "glide-computer-use",
-  "version": "0.3.0",
-  "description": "Fast live computer use for macOS: a continuous screen stream in, streamed command lines out, each executed the moment it is written.",
+  "version": "0.4.0",
+  "description": "Tell an AI model what to do on your Mac, out loud or by typing: it watches the screen, moves the mouse, clicks and types in your real apps.",
   "license": "MIT",
   "bin": { "glide": "src/cli.js" },
   "main": "src/loop.js",

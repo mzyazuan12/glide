@@ -38,6 +38,7 @@ const DEFAULTS = Object.freeze({
   reviewMs: 4000,         // review length when the task did not ask for that action
   reviewAskedMs: 1500,    // review length when it did
   approveMs: 30000,       // how long a click the safety check stopped waits for the user's yes
+  askMs: 120000,          // how long a question waits for the user's answer; 0: nobody can answer
   silenceMs: 30000,       // a spoken task with no new word for this long is dropped
   returnPointer: true,    // put the pointer back where the user had it
 });
@@ -63,6 +64,7 @@ function liveSystemPrompt({ task, picture, extraRules = "", withTasks = false, p
     "- If the user moves the mouse or types, you are paused; the next message says so. Continue from the new picture.",
     "- The moment the picture shows the goal reached, write done with one sentence about what you did; do not look again to make sure. If it cannot be done, write fail with the reason.",
     "- Write look only while something you started is still changing (loading, animating). Never send look twice in a row on a screen that did not change.",
+    "- When the task leaves something open that you can neither see nor guess safely (which of two people, which file, what to write), write ask with one short question in the user's language, and choices when there are a few clear ones. It ends the reply. Do not ask what you can find out yourself, and do not ask the same thing twice.",
     "- say is for something the user must know now; keep it to one short line, in the user's language.",
     "- To show the user something, use point: one line per thing, aimed at its center. Glide outlines the control and places the words, so never work out label positions yourself. Use arrow, circle, rect and label for anything point does not cover. Ink is drawn on their screen only; it never appears in your pictures, so do not look for it or draw it again.",
     "- When the task is to point at, label, highlight or explain things on screen, do not click them: write every point line in one reply, then done. The marks stay up after you finish. If the task also asks you to act, act first, then point at what is on screen at the end.",
@@ -126,6 +128,9 @@ function seconds(ms) {
   return `${(ms / 1000).toFixed(2)} s`;
 }
 
+// Said aloud and turned into words by the computer.
+const SPOKEN = "(These words were spoken. A name may be misheard: go by what fits the screen. If they were clearly not meant for you, change nothing and write done.)";
+
 class LiveControlSession {
   // tasks: a LiveTasks store (tasks.js); judge: the safety check (safety.js).
   constructor({ desk, model, options = {}, tasks = null, judge = null, onEvent = () => {}, now = () => Date.now(), readImage = (file) => fs.promises.readFile(file) }) {
@@ -167,6 +172,7 @@ class LiveControlSession {
     this.composeSince = 0;
     this.pausedMs = 0;            // time the user took, which the limit leaves out
     this.listening = false;       // the user is still saying what they want
+    this.asking = null;           // the question the user has not answered yet
     this.heard = [];              // words from the Mac's own sound since the last picture
     this.restarts = 0;
   }
@@ -192,13 +198,19 @@ class LiveControlSession {
   }
 
   // New words from the user while running: they win over the current reply.
-  steer(text) {
+  steer(text, { spoken = false } = {}) {
     const said = String(text || "").trim();
     if (!said) { this.compose(false); return; }
     this.steering.push(said);
     if (this.steering.length > 10) this.steering.shift();
     this.tasks?.log(this.taskId, "user", said);
-    this.pendingFeedback.push(`The user just said: "${said}". It changes or adds to the task; follow it from the new picture.`);
+    if (this.asking) {
+      this.pendingFeedback.push(`You asked: "${this.asking}" The user answered: "${said}".${spoken ? ` ${SPOKEN}` : ""}`);
+      this.asking = null;
+      this.compose(false);
+      return;
+    }
+    this.pendingFeedback.push(`The user just said: "${said}". It changes or adds to the task; follow it from the new picture.${spoken ? ` ${SPOKEN}` : ""}`);
     this.#interrupt();
     this.compose(false);
     this.#emit({ type: "status", status: "steered", message: `Steered: ${said.slice(0, 80)}` });
@@ -231,7 +243,7 @@ class LiveControlSession {
 
   // Words of a task the user is still saying. Only harmless preparation runs
   // until the last ones arrive.
-  hear(text, { final = false } = {}) {
+  hear(text, { final = false, spoken = false } = {}) {
     if (!this.listening) return;
     const said = String(text || "").trim();
     this.heardAt = this.now();
@@ -241,7 +253,7 @@ class LiveControlSession {
     this.task = said;
     this.tasks?.update(this.taskId, { title: titleFrom(said), request: said });
     this.system = this.#systemPrompt();
-    this.pendingFeedback.push("The user has finished speaking; the whole task is in your instructions now. Go.");
+    this.pendingFeedback.push(`The user has finished speaking; the whole task is in your instructions now. Go.${spoken ? ` ${SPOKEN}` : ""}`);
     this.#interrupt();
     this.#emitTasks();
   }
@@ -375,12 +387,13 @@ class LiveControlSession {
     this.#emitTasks();
   }
 
-  async run({ task, taskId = null, listening = false, signal = null } = {}) {
+  async run({ task, taskId = null, listening = false, spoken = false, signal = null } = {}) {
     const startedAt = this.now();
     this.startedAt = startedAt;
     this.task = String(task || "");
     this.listening = Boolean(listening);
     this.heardAt = startedAt;
+    if (spoken) this.pendingFeedback.push(SPOKEN);
     const options = this.options;
     const onAbort = () => this.stop("stopped");
     signal?.addEventListener?.("abort", onAbort, { once: true });
@@ -522,6 +535,20 @@ class LiveControlSession {
       await pause(40);
     }
     if (this.listening) this.preparedFor = this.task || said;
+  }
+
+  // Puts a question to the user and waits. steer() brings the answer.
+  async #ask({ text, choices }) {
+    this.tasks?.log(this.taskId, "ask", text);
+    if (!(this.options.askMs > 0)) { this.pendingFeedback.push(`Nobody can answer now. Take the safest way that fits the task, or write fail and say what you need to know: ${text}`); return; }
+    this.asking = text;
+    const since = this.now();
+    this.#emit({ type: "question", text, choices });
+    while (this.asking && !this.stopped && this.now() - since < this.options.askMs) await pause(40);
+    this.pausedMs += this.now() - since;
+    if (this.asking && !this.stopped) this.pendingFeedback.push(`You asked: "${text}" The user did not answer. Take the safest way that fits the task, or write fail and say what you need to know.`);
+    this.asking = null;
+    this.#emit({ type: "status", status: "answered", message: "" });
   }
 
   // Waits while the user writes. Past a moment, the screen it planned for is
@@ -714,6 +741,14 @@ class LiveControlSession {
           this.said.push(parsed.text);
           this.tasks?.log(this.taskId, "say", parsed.text);
           this.#emit({ type: "say", text: parsed.text });
+          return;
+        case "ask":
+          finished = true;
+          if (!this.listening) {
+            actions += 1; // waiting for an answer is not idling
+            chain = chain.then(() => { if (!failure && !this.stopped && !this.turnInterrupted) return this.#ask(parsed); });
+          }
+          abort.abort();
           return;
         case "done":
         case "fail":

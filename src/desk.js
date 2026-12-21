@@ -84,7 +84,7 @@ class LiveDesk extends EventEmitter {
   // one under the pointer). agentCursor draws the agent's own pointer on screen.
   start({
     fps = 12, maxEdge = 1280, quality = 0.55, heartbeatMs = 1000, textDelayUs = 250, display = 0,
-    displays = "all", agentCursor = false, cursorColor = "#7c5cff",
+    displays = "all", agentCursor = false, cursorColor = "#ffd60a",
   } = {}) {
     if (this.ready) return this.ready;
     this.startOptions = { fps, maxEdge, quality, heartbeatMs, textDelayUs, display, displays, agentCursor, cursorColor };
@@ -123,7 +123,7 @@ class LiveDesk extends EventEmitter {
       this.child.stdin.on("error", () => {});
       this.#write({
         op: "start", fps, maxEdge, quality, heartbeatMs, textDelayUs, display,
-        displays: displays === "one" ? "one" : "all", agentCursor: Boolean(agentCursor), cursorColor: String(cursorColor || "#7c5cff"),
+        displays: displays === "one" ? "one" : "all", agentCursor: Boolean(agentCursor), cursorColor: String(cursorColor || "#ffd60a"),
         dir: this.frameDir, excludePids: this.excludePids,
       });
     });

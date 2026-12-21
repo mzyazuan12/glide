@@ -72,7 +72,7 @@ function createLiveHost({
     marksDesk = null;
   }
 
-  // args: { task, taskId, listening, maxSeconds, pointerSpeed, onUserInput, fps }.
+  // args: { task, taskId, listening, spoken, maxSeconds, pointerSpeed, onUserInput, fps }.
   // beforeRelease(result) runs while the last picture is still on disk.
   async function run(args, { model, signal = null, onEvent = () => {}, beforeRelease = null } = {}) {
     if (session) return { status: "already_running", summary: "Live control is already running; steer it or stop it first." };
@@ -103,6 +103,7 @@ function createLiveHost({
       judge,
       options: {
         maxSeconds: args.maxSeconds || 180,
+        ...(args.askMs != null ? { askMs: args.askMs } : {}),
         pointerPreset: args.pointerSpeed || settings.livePointerSpeed || "balanced",
         onUserInput: args.onUserInput || "pause",
         instructions: String(settings.liveInstructions || "").trim(),
@@ -140,7 +141,7 @@ function createLiveHost({
         void desk.listen(true);
       }
       emit({ type: "started", task: String(args.task || ""), taskId: args.taskId ?? null, listening: args.listening === true });
-      const result = await current.run({ task: args.task, taskId: args.taskId ?? null, listening: args.listening === true, signal });
+      const result = await current.run({ task: args.task, taskId: args.taskId ?? null, listening: args.listening === true, spoken: args.spoken === true, signal });
       if (result.status === "done") marksStayMs = result.marksStayMs || 0;
       recording?.write({ type: "end", status: result.status, summary: result.summary });
       const movie = recording ? await recording.stop().catch(() => null) : null;
@@ -175,7 +176,7 @@ function createLiveHost({
     run, prewarm, cool, clearMarks, captureKeys, tasks,
     active: () => Boolean(session),
     marksUp: () => Boolean(marksDesk?.child),
-    steer(text) { if (!session) return false; session.steer(String(text || "").slice(0, 2000)); return true; },
+    steer(text, options) { if (!session) return false; session.steer(String(text || "").slice(0, 2000), options); return true; },
     queue(text) { return session?.queue(String(text || "").slice(0, 2000)) || null; },
     compose(on) { session?.compose(on === true); return Boolean(session); },
     hear(text, options) { session?.hear(text, options); return Boolean(session); },

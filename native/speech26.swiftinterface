@@ -1,0 +1,119 @@
+// The part of Apple's public Speech interface for macOS 26 that Glide uses.
+// build.sh adds it to the kit of Xcode 16, which is older than macOS 26, so the
+// new speech recogniser can be used there too. Xcode 26 and later do not need it.
+public import AVFAudio
+public import CoreMedia
+public import Foundation
+@available(macOS 26.0, *)
+public protocol SpeechModuleResult : Swift.Sendable {
+  var range: CoreMedia.CMTimeRange { get }
+  var resultsFinalizationTime: CoreMedia.CMTime { get }
+}
+@available(macOS 26.0, *)
+extension Speech.SpeechModuleResult {
+  public var isFinal: Swift.Bool { get }
+}
+@available(macOS 26.0, *)
+public protocol SpeechModule : AnyObject, Swift.Sendable {
+  associatedtype Result : Speech.SpeechModuleResult
+  associatedtype Results : Swift.Sendable, _Concurrency.AsyncSequence
+  var availableCompatibleAudioFormats: [AVFAudio.AVAudioFormat] { get async }
+  var results: Self.Results { get }
+}
+@available(macOS 26.0, *)
+public struct AnalyzerInput : @unchecked Swift.Sendable {
+  public init(buffer: AVFAudio.AVAudioPCMBuffer)
+}
+@available(macOS 26.0, *)
+final public actor SpeechAnalyzer {
+  public struct Options : Swift.Hashable, Swift.Sendable {
+    public enum ModelRetention : Swift.CaseIterable, Swift.Sendable {
+      case whileInUse
+      case lingering
+      case processLifetime
+      public static func == (a: Speech.SpeechAnalyzer.Options.ModelRetention, b: Speech.SpeechAnalyzer.Options.ModelRetention) -> Swift.Bool
+      public typealias AllCases = [Speech.SpeechAnalyzer.Options.ModelRetention]
+      public static var allCases: [Speech.SpeechAnalyzer.Options.ModelRetention] { get }
+      public func hash(into hasher: inout Swift.Hasher)
+      public var hashValue: Swift.Int { get }
+    }
+    public init(priority: _Concurrency.TaskPriority, modelRetention: Speech.SpeechAnalyzer.Options.ModelRetention)
+    public static func == (a: Speech.SpeechAnalyzer.Options, b: Speech.SpeechAnalyzer.Options) -> Swift.Bool
+    public func hash(into hasher: inout Swift.Hasher)
+    public var hashValue: Swift.Int { get }
+  }
+  public convenience init(modules: [any Speech.SpeechModule], options: Speech.SpeechAnalyzer.Options? = nil)
+  final public func prepareToAnalyze(in audioFormat: AVFAudio.AVAudioFormat?) async throws
+  final public func start<InputSequence>(inputSequence: InputSequence) async throws where InputSequence : Swift.Sendable, InputSequence : _Concurrency.AsyncSequence, InputSequence.Element == Speech.AnalyzerInput
+  final public func finalize(through: CoreMedia.CMTime?) async throws
+  final public func finalizeAndFinishThroughEndOfInput() async throws
+  final public func cancelAndFinishNow() async
+  public static func bestAvailableAudioFormat(compatibleWith modules: [any Speech.SpeechModule]) async -> AVFAudio.AVAudioFormat?
+  @objc deinit
+  nonisolated final public var unownedExecutor: _Concurrency.UnownedSerialExecutor { get }
+}
+@available(macOS 26.0, *)
+final public class SpeechTranscriber : Speech.SpeechModule {
+  public enum TranscriptionOption : Swift.CaseIterable, Swift.Sendable {
+    case etiquetteReplacements
+    public static func == (a: Speech.SpeechTranscriber.TranscriptionOption, b: Speech.SpeechTranscriber.TranscriptionOption) -> Swift.Bool
+    public func hash(into hasher: inout Swift.Hasher)
+    public typealias AllCases = [Speech.SpeechTranscriber.TranscriptionOption]
+    public static var allCases: [Speech.SpeechTranscriber.TranscriptionOption] { get }
+    public var hashValue: Swift.Int { get }
+  }
+  public enum ReportingOption : Swift.CaseIterable, Swift.Sendable {
+    case volatileResults
+    case alternativeTranscriptions
+    case fastResults
+    public static func == (a: Speech.SpeechTranscriber.ReportingOption, b: Speech.SpeechTranscriber.ReportingOption) -> Swift.Bool
+    public func hash(into hasher: inout Swift.Hasher)
+    public typealias AllCases = [Speech.SpeechTranscriber.ReportingOption]
+    public static var allCases: [Speech.SpeechTranscriber.ReportingOption] { get }
+    public var hashValue: Swift.Int { get }
+  }
+  public enum ResultAttributeOption : Swift.CaseIterable, Swift.Sendable {
+    case audioTimeRange
+    case transcriptionConfidence
+    public static func == (a: Speech.SpeechTranscriber.ResultAttributeOption, b: Speech.SpeechTranscriber.ResultAttributeOption) -> Swift.Bool
+    public func hash(into hasher: inout Swift.Hasher)
+    public typealias AllCases = [Speech.SpeechTranscriber.ResultAttributeOption]
+    public static var allCases: [Speech.SpeechTranscriber.ResultAttributeOption] { get }
+    public var hashValue: Swift.Int { get }
+  }
+  public struct Result : Speech.SpeechModuleResult, Swift.Sendable {
+    public let range: CoreMedia.CMTimeRange
+    public let resultsFinalizationTime: CoreMedia.CMTime
+    public var text: Foundation.AttributedString { get }
+  }
+  public convenience init(locale: Foundation.Locale, transcriptionOptions: Swift.Set<Speech.SpeechTranscriber.TranscriptionOption>, reportingOptions: Swift.Set<Speech.SpeechTranscriber.ReportingOption>, attributeOptions: Swift.Set<Speech.SpeechTranscriber.ResultAttributeOption>)
+  public static var isAvailable: Swift.Bool { get }
+  public static var supportedLocales: [Foundation.Locale] { get async }
+  public static var installedLocales: [Foundation.Locale] { get async }
+  public static func supportedLocale(equivalentTo locale: Foundation.Locale) async -> Foundation.Locale?
+  final public var availableCompatibleAudioFormats: [AVFAudio.AVAudioFormat] { get async }
+  final public var results: some Swift.Sendable & _Concurrency.AsyncSequence<Speech.SpeechTranscriber.Result, any Swift.Error> { get }
+  public typealias Results = @_opaqueReturnTypeOf("$s6Speech0A11TranscriberC7resultsQrvp", 0) __
+  @objc deinit
+}
+@available(macOS 26.0, *)
+final public class AssetInstallationRequest : @unchecked Swift.Sendable {
+  final public func downloadAndInstall() async throws
+  @objc deinit
+}
+@available(macOS 26.0, *)
+final public class AssetInventory {
+  public enum Status : Swift.Comparable, Swift.Sendable {
+    case unsupported
+    case supported
+    case downloading
+    case installed
+    public static func < (a: Speech.AssetInventory.Status, b: Speech.AssetInventory.Status) -> Swift.Bool
+    public static func == (a: Speech.AssetInventory.Status, b: Speech.AssetInventory.Status) -> Swift.Bool
+    public func hash(into hasher: inout Swift.Hasher)
+    public var hashValue: Swift.Int { get }
+  }
+  public static func status(forModules modules: [any Speech.SpeechModule]) async -> Speech.AssetInventory.Status
+  public static func assetInstallationRequest(supporting modules: [any Speech.SpeechModule]) async throws -> Speech.AssetInstallationRequest?
+  @objc deinit
+}

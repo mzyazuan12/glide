@@ -59,6 +59,7 @@ const GRAMMAR_HELP = [
   "look                  stop this reply and wait for the next picture",
   "note TEXT             keep a short note across pictures (note clear N drops one)",
   "say TEXT              one short line to the user",
+  "ask QUESTION | CHOICE | CHOICE   ask the user and wait; the answer comes with the next picture (choices only when there are a few clear ones)",
   "done TEXT             the task is finished: what you did",
   "fail TEXT             you cannot finish: why",
   "# TEXT                a private comment (ignored)",
@@ -320,6 +321,10 @@ function parseLine(line, { picture = null } = {}) {
     case "note":
       if (/^clear(\s+\d+)?$/i.test(restRaw.trim())) return { kind: "noteClear", index: tokens[1] ? Number(tokens[1]) : null };
       return restRaw.trim() ? { kind: "note", text: restRaw.trim().slice(0, 300) } : { error: "note needs text." };
+    case "ask": {
+      const [text = "", ...choices] = restRaw.split("|").map((part) => part.trim());
+      return text ? { kind: "ask", text: text.slice(0, 240), choices: choices.filter(Boolean).slice(0, 4).map((choice) => choice.slice(0, 60)) } : { error: "ask needs a question." };
+    }
     case "say": case "tell":
       return restRaw.trim() ? { kind: "say", text: restRaw.trim().slice(0, 400) } : { error: "say needs text." };
     case "done": case "finish": case "finished":

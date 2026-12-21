@@ -505,6 +505,25 @@ test("sound is cut at pauses, and silence is never sent on", async () => {
   hearing.close();
 });
 
+test("ask: the run waits for the user's answer, and the model gets it with the next picture", async () => {
+  const desk = new FakeDesk();
+  const brain = model(["click 1,1\nask Which Sam? | Sam Rivera | Sam Lee\nclick 9,9", "done Wrote to him"]);
+  const events = [];
+  const live = session(desk, brain, { onEvent: (event) => { events.push(event); if (event.type === "question") setTimeout(() => live.steer("Rivera", { spoken: true }), 60); } });
+  const result = await live.run({ task: "tell Sam" });
+  assert.equal(result.status, "done");
+  assert.deepEqual(events.find((event) => event.type === "question"), { type: "question", text: "Which Sam?", choices: ["Sam Rivera", "Sam Lee"] });
+  assert.match(brain.told(1), /You asked: "Which Sam\?" The user answered: "Rivera"\. \(These words were spoken/);
+  assert.equal(desk.ops().filter((op) => op === "click").length, 1, "nothing after the question runs");
+});
+
+test("ask: with nobody there it goes on at once and is told so", async () => {
+  const brain = model(["ask Which Sam?", "fail Which Sam do you mean?"]);
+  const result = await session(new FakeDesk(), brain, { options: { askMs: 0 } }).run({ task: "tell Sam" });
+  assert.equal(result.status, "failed");
+  assert.match(brain.told(1), /Nobody can answer now/);
+});
+
 function host(extra = {}) {
   const desks = [];
   const brain = extra.brain || model(["click 1,1\ndone did it"]);

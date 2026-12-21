@@ -20,7 +20,7 @@
 // stdin (one JSON object per line). Points are global desktop points
 // (CGDisplayBounds space, origin top-left of the main display).
 //   {"op":"start","fps":12,"maxEdge":1280,"quality":0.55,"display":0,
-//    "displays":"all"|"one","agentCursor":false,"cursorColor":"#7c5cff",
+//    "displays":"all"|"one","agentCursor":false,"cursorColor":"#ffd60a",
 //    "dir":"/tmp/x","heartbeatMs":1000,"excludePids":[1,2],"textDelayUs":250}
 //      displays "all" (default): every display in one composite; display N
 //      pins N as the main display. "one": only display N (0 = under the
@@ -2211,7 +2211,10 @@ static GlideLiveCapture *gCapture = nil;
 typedef struct { double r, g, b, a; } InkRGBA;
 
 static const InkRGBA kInkDefault = { 1.0, 0.176, 0.42, 1.0 };     // #ff2d6b
-static const InkRGBA kCursorDefault = { 0.486, 0.361, 1.0, 1.0 }; // #7c5cff
+// Yellow: the bright colour that stays most distinct from what screens show,
+// for colour-blind eyes too. Its black rim carries it on white pages.
+static const InkRGBA kCursorDefault = { 1.0, 0.839, 0.039, 1.0 }; // #ffd60a
+static const InkRGBA kReviewDefault = { 0.486, 0.361, 1.0, 1.0 }; // #7c5cff, white text reads on it
 
 static id inkCG(InkRGBA color, double alpha) {
   return (__bridge_transfer id)CGColorCreateSRGB(color.r, color.g, color.b, color.a * alpha);
@@ -2282,7 +2285,7 @@ static atomic_bool gCursorEnabled = false;
 static atomic_bool gCursorMovePending = false;
 static _Atomic(double) gCursorX = 0;
 static _Atomic(double) gCursorY = 0;
-static InkRGBA gCursorColor = { 0.486, 0.361, 1.0, 1.0 };
+static InkRGBA gCursorColor = { 1.0, 0.839, 0.039, 1.0 };
 static BOOL gCursorShown = NO;
 static CGDirectDisplayID gCursorDisplay = 0;
 static dispatch_source_t gCursorTimer = nil;
@@ -2307,29 +2310,58 @@ static double inkBackingScale(CGDirectDisplayID displayID, CGRect bounds) {
   return scale;
 }
 
-static CAShapeLayer *inkMakeCursorLayer(void) {
-  static const double outline[][2] = { {0, 0}, {0, 17}, {4.4, 13.2}, {7.3, 19.6}, {9.9, 18.4}, {7.1, 12.2}, {12.4, 12.2} };
-  const double size = 1.25, pad = 3;
-  double width = 12.4 * size + 2 * pad, height = 19.6 * size + 2 * pad;
+// The agent's own pointer: a tail-less arrowhead whose tip is the hotspot.
+// From outside in: a white line, a black rim and the coloured face, so one of
+// them stands out on any background.
+static CGPathRef inkCursorPath(double pad, double size, double height) CF_RETURNS_RETAINED {
+  static const double outline[][2] = { {0, 0}, {4.7, 16.4}, {8.4, 10.6}, {15.4, 9.6} };
   CGMutablePathRef path = CGPathCreateMutable();
   for (size_t index = 0; index < sizeof(outline) / sizeof(outline[0]); index += 1) {
     double x = pad + outline[index][0] * size, y = height - (pad + outline[index][1] * size);
     if (index == 0) CGPathMoveToPoint(path, NULL, x, y); else CGPathAddLineToPoint(path, NULL, x, y);
   }
   CGPathCloseSubpath(path);
-  CAShapeLayer *layer = [CAShapeLayer layer];
-  layer.bounds = CGRectMake(0, 0, width, height);
+  return path;
+}
+
+static void inkTintCursor(CAShapeLayer *cursor, InkRGBA color) {
+  CAGradientLayer *face = (CAGradientLayer *)cursor.sublayers.lastObject;
+  InkRGBA light = { color.r + (1 - color.r) * 0.42, color.g + (1 - color.g) * 0.42, color.b + (1 - color.b) * 0.42, color.a };
+  face.colors = @[ inkCG(light, 1), inkCG(color, 1) ];
+}
+
+static CAShapeLayer *inkMakeCursorLayer(void) {
+  const double size = 1.35, pad = 5;
+  double width = 15.4 * size + 2 * pad, height = 16.4 * size + 2 * pad;
+  CGPathRef path = inkCursorPath(pad, size, height);
+  CGRect box = CGRectMake(0, 0, width, height);
+  CAShapeLayer *layer = [CAShapeLayer layer], *rim = [CAShapeLayer layer], *shape = [CAShapeLayer layer];
+  layer.bounds = box;
   layer.anchorPoint = CGPointMake(pad / width, (height - pad) / height); // the tip
-  layer.path = path;
+  for (CAShapeLayer *each in @[ layer, rim, shape ]) {
+    each.path = path;
+    each.lineJoin = kCALineJoinRound;
+  }
   CGPathRelease(path);
-  layer.strokeColor = (__bridge CGColorRef)inkCG((InkRGBA){ 1, 1, 1, 1 }, 1);
-  layer.lineWidth = 1.5;
-  layer.lineJoin = kCALineJoinRound;
+  layer.fillColor = layer.strokeColor = (__bridge CGColorRef)inkCG((InkRGBA){ 1, 1, 1, 1 }, 1);
+  layer.lineWidth = 6;
+  rim.frame = box;
+  rim.fillColor = rim.strokeColor = (__bridge CGColorRef)inkCG((InkRGBA){ 0.04, 0.04, 0.05, 1 }, 1);
+  rim.lineWidth = 3.6;
+  shape.frame = box;
+  CAGradientLayer *face = [CAGradientLayer layer];
+  face.frame = box;
+  face.startPoint = CGPointMake(0, 1);
+  face.endPoint = CGPointMake(0.9, 0);
+  face.mask = shape;
   layer.shadowColor = (__bridge CGColorRef)inkCG((InkRGBA){ 0, 0, 0, 1 }, 1);
   layer.shadowOpacity = 0.4;
   layer.shadowRadius = 2;
   layer.shadowOffset = CGSizeMake(0, -1);
   layer.opacity = 0;
+  [layer addSublayer:rim];
+  [layer addSublayer:face];
+  inkTintCursor(layer, gCursorColor);
   return layer;
 }
 
@@ -2357,7 +2389,6 @@ static GlideOverlay *inkMakeOverlay(CGDirectDisplayID displayID) {
   overlay.ink = [CALayer layer];
   [root addSublayer:overlay.ink];
   overlay.cursor = inkMakeCursorLayer();
-  overlay.cursor.fillColor = (__bridge CGColorRef)inkCG(gCursorColor, 1);
   [root addSublayer:overlay.cursor];
   return overlay;
 }
@@ -2373,6 +2404,7 @@ static void inkPlaceOverlay(GlideOverlay *overlay, CGRect bounds, double primary
   overlay.ink.frame = overlay.root.bounds;
   overlay.root.contentsScale = overlay.scale;
   overlay.cursor.contentsScale = overlay.scale;
+  for (CALayer *part in overlay.cursor.sublayers) part.contentsScale = part.mask.contentsScale = overlay.scale;
   [CATransaction commit];
   [overlay.window orderFrontRegardless];
 }
@@ -2931,7 +2963,8 @@ static void inkShowReview(CGPoint point, double ms, NSString *label, BOOL approv
     gReviewShown = token;
     GlideOverlay *overlay = inkOverlayAt(point);
     if (!overlay) return;
-    InkRGBA accent = gCursorColor;
+    BOOL usual = memcmp(&gCursorColor, &kCursorDefault, sizeof(InkRGBA)) == 0;
+    InkRGBA accent = usual ? kReviewDefault : gCursorColor;
     CGRect bounds = overlay.bounds;
     CGPoint center = inkLocal(overlay, point.x, point.y);
     CALayer *group = [CALayer layer];
@@ -3424,7 +3457,7 @@ static void startCapture(NSDictionary *request) {
   inkSyncOverlays();
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
-  for (GlideOverlay *overlay in gOverlays.allValues) overlay.cursor.fillColor = (__bridge CGColorRef)inkCG(gCursorColor, 1);
+  for (GlideOverlay *overlay in gOverlays.allValues) inkTintCursor(overlay.cursor, gCursorColor);
   [CATransaction commit];
 
   GlideLiveCapture *capture = [[GlideLiveCapture alloc] init];

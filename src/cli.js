@@ -180,6 +180,7 @@ async function main() {
       pointerSpeed: options.pointer,
       onUserInput: options.onUser === "stop" ? "stop" : "pause",
       fps: Math.max(2, Math.min(30, options.fps || 12)),
+      ...(process.stdin.isTTY && !options.json ? {} : { askMs: 0 }),
     }, {
       model,
       signal: controller.signal,
@@ -187,6 +188,7 @@ async function main() {
         if (options.json) return;
         if (event.type === "action") process.stdout.write(`${event.ok ? "  " : "✗ "}${event.line}\n`);
         else if (event.type === "say") process.stdout.write(`» ${event.text}\n`);
+        else if (event.type === "question") process.stdout.write(`? ${event.text}${event.choices.length ? ` (${event.choices.join(" / ")})` : ""}  Type your answer:\n`);
         else if (event.type === "remembered") process.stdout.write(`· Remembered: ${event.text}\n`);
         else if (event.type === "status" && event.message) process.stdout.write(`· ${event.message}\n`);
       },

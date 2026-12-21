@@ -81,7 +81,7 @@ test("start defaults: all displays, no agent cursor, one display when asked", as
   const first = await startedDesk();
   assert.equal(first.helper.written[0].displays, "all");
   assert.equal(first.helper.written[0].agentCursor, false);
-  assert.equal(first.helper.written[0].cursorColor, "#7c5cff");
+  assert.equal(first.helper.written[0].cursorColor, "#ffd60a");
   first.desk.stop();
   const second = await startedDesk({ options: { displays: "one", display: 7 } });
   assert.equal(second.helper.written[0].displays, "one");

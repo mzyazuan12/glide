@@ -1,0 +1,204 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
+const test = require("node:test");
+const { Bar, stepText, isStop, isFiller, isUnfinished } = require("../src/bar");
+const { createLiveHost } = require("../src/host");
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const until = async (check, ms = 3000) => { const end = Date.now() + ms; while (!check()) { if (Date.now() > end) throw new Error("It did not happen in time."); await wait(5); } };
+
+// A host that only writes down what it is asked.
+function rig() {
+  const calls = [];
+  const sent = [];
+  const timers = [];
+  let clock = 0;
+  let end;
+  const host = {
+    prewarm: () => calls.push(["prewarm"]),
+    run: (args) => { calls.push(["run", args]); return new Promise((resolve) => { end = resolve; }); },
+    hear: (text, options) => calls.push(["hear", text, options]),
+    steer: (text, options) => calls.push(["steer", text, options]),
+    queue: (text) => calls.push(["queue", text]),
+    compose: (on) => calls.push(["compose", on]),
+    stop: () => { calls.push(["stop"]); end?.({ status: "stopped", summary: "Stopped." }); },
+    dispose() {},
+  };
+  const bar = new Bar({
+    createHost: () => host,
+    send: (message) => sent.push(message),
+    setTimer: (run, ms) => { const timer = { run, ms }; timers.push(timer); return timer; },
+    now: () => clock,
+    clearTimer: (timer) => { const at = timers.indexOf(timer); if (at >= 0) timers.splice(at, 1); },
+  });
+  bar.receive({ type: "setup", model: "x:y" });
+  const say = (words) => { bar.receive({ type: "voice", on: true }); for (const guess of words.slice(0, -1)) bar.receive({ type: "words", guess }); bar.receive({ type: "voice", on: false }); bar.receive({ type: "words", final: words.at(-1) }); };
+  // The pause is over: the recogniser is asked for its last word, and gives it.
+  const step = () => { const timer = timers.shift(), before = sent.length; clock += timer.ms; timer.run(); if (sent.slice(before).some((message) => message.type === "settle")) bar.receive({ type: "settled" }); };
+  const pause = () => { step(); if (timers.length && timers[0].ms < 400) step(); };
+  return { bar, calls, sent, timers, say, pause, finish: (result) => end(result), named: (name) => calls.filter((call) => call[0] === name) };
+}
+
+test("a task is made ready while it is said, and starts when the words are in", async () => {
+  const { bar, named, sent, say, pause } = rig();
+  say(["Open", "Open Mail", "Open Mail and write", "Open Mail and write to Sam."]);
+  assert.deepEqual(named("run")[0][1], { task: "Open Mail and write", listening: true, spoken: false, maxSeconds: 300 });
+  assert.equal(named("hear").at(-1)[2], undefined, "still only getting ready");
+  pause();
+  assert.deepEqual(named("hear").at(-1), ["hear", "Open Mail and write to Sam.", { final: true, spoken: true }]);
+  assert.equal(named("run").length, 1);
+  assert.equal(sent.at(-1).task, "Open Mail and write to Sam.");
+  assert.equal(bar.words, "");
+});
+
+test("a pause in the middle of a sentence is not its end", () => {
+  const { calls, timers, say, pause, named } = rig();
+  say(["Open Safari", "Open Safari and"]);
+  const before = calls.length;
+  pause();
+  assert.equal(calls.length, before, "it waits for the rest");
+  assert.equal(timers[0].ms > 1000, true);
+  say(["go to", " go to the news."]);
+  pause();
+  assert.equal(named("hear").at(-1)[1], "Open Safari and go to the news.");
+});
+
+test("what is said during a task changes it; thanks and hums do not", () => {
+  const { bar, named, say, pause } = rig();
+  bar.receive({ type: "submit", text: "Sort the photos" });
+  say(["Use the blue one instead."]);
+  pause();
+  assert.deepEqual(named("steer"), [["steer", "Use the blue one instead.", { spoken: true }]]);
+  for (const words of ["Okay, thanks.", "Mm-hmm.", "Um"]) { say([words]); pause(); }
+  assert.equal(named("steer").length, 1);
+  assert.equal(named("run").length, 1);
+});
+
+test("a breath between two words starts nothing", () => {
+  const { bar, timers, sent, named } = rig();
+  bar.receive({ type: "voice", on: true });
+  bar.receive({ type: "words", guess: "Rename" });
+  bar.receive({ type: "voice", on: false });
+  timers.shift().run();
+  assert.equal(sent.at(-1).type, "settle");
+  bar.receive({ type: "voice", on: true });
+  bar.receive({ type: "words", final: "-.. Rename" });
+  bar.receive({ type: "settled" });
+  assert.equal(named("run").length, 0);
+  assert.equal(bar.words, "Rename");
+});
+
+test("stop means stop, but a task about stopping is a task", () => {
+  for (const words of ["Stop.", "stop it", "Okay, stop.", "No, wait, stop", "Never mind.", "Cancel that please"]) assert.equal(isStop(words), true, words);
+  for (const words of ["Stop the timer in Clock", "Cancel my 3 o'clock meeting", "Don't stop", "Find the bus stop"]) assert.equal(isStop(words), false, words);
+  const { bar, named, say, pause } = rig();
+  bar.receive({ type: "submit", text: "Sort the photos" });
+  say(["Stop."]);
+  pause();
+  assert.equal(named("stop").length, 1);
+  assert.equal(named("steer").length, 0);
+});
+
+test("typing: Return changes the task, Option+Return adds one for later", async () => {
+  const { bar, named, sent, finish } = rig();
+  bar.receive({ type: "submit", text: "  " });
+  assert.equal(named("run").length, 0);
+  bar.receive({ type: "submit", text: "Sort the photos" });
+  bar.receive({ type: "compose", on: true });
+  bar.receive({ type: "submit", text: "only this year's" });
+  bar.receive({ type: "submit", text: "then close Photos", later: true });
+  assert.deepEqual([named("compose")[0], named("steer")[0], named("queue")[0]], [["compose", true], ["steer", "only this year's", undefined], ["queue", "then close Photos"]]);
+  finish({ status: "done", summary: "Sorted.", timing: { elapsedMs: 4210, actions: 9 } });
+  await wait(0);
+  assert.deepEqual(sent.at(-1), { type: "state", state: "finished", outcome: "done", text: "Sorted.", code: "", seconds: 4.2, actions: 9 });
+});
+
+test("switching the microphone off drops a task that was only half said", () => {
+  const { bar, named } = rig();
+  bar.receive({ type: "voice", on: true });
+  bar.receive({ type: "words", guess: "Open Mail and" });
+  bar.receive({ type: "quiet" });
+  assert.equal(named("stop").length, 1);
+  assert.equal(bar.words, "");
+});
+
+test("a question from the model is answered by typing or talking, even with one small word", () => {
+  for (const reply of ["typed", "spoken"]) {
+    let tell;
+    const sent = [], steered = [], timers = [];
+    const bar = new Bar({ createHost: (_message, onEvent) => { tell = onEvent; return { prewarm() {}, run: () => new Promise(() => {}), steer: (text, options) => steered.push([text, options]), compose() {}, dispose() {} }; }, send: (message) => sent.push(message), setTimer: (run) => { timers.push(run); return run; }, clearTimer() {}, now: () => 1e6 * timers.length });
+    bar.receive({ type: "setup", model: "x:y" });
+    bar.receive({ type: "submit", text: "Tell Sam" });
+    tell({ type: "question", text: "Should I add the photos?", choices: ["Yes", "No"] });
+    assert.deepEqual(sent.at(-1), { type: "state", state: "question", text: "Should I add the photos?", choices: ["Yes", "No"] });
+    if (reply === "typed") bar.receive({ type: "submit", text: "Yes" });
+    else { bar.receive({ type: "voice", on: true }); bar.receive({ type: "voice", on: false }); bar.receive({ type: "words", final: "Yeah." }); timers.at(-1)(); bar.receive({ type: "settled" }); }
+    assert.deepEqual(steered, [reply === "typed" ? ["Yes", undefined] : ["Yeah.", { spoken: true }]]);
+    assert.equal(sent.at(-1).state, "running");
+  }
+});
+
+test("without a usable model it asks for one", () => {
+  const sent = [];
+  const bar = new Bar({ createHost: () => { throw new Error("Set ANTHROPIC_API_KEY"); }, send: (message) => sent.push(message) });
+  bar.receive({ type: "setup", model: "" });
+  bar.receive({ type: "submit", text: "Open Mail" });
+  assert.deepEqual(sent.at(-1), { type: "state", state: "setup", text: "Set ANTHROPIC_API_KEY" });
+});
+
+test("command lines are shown in plain words", () => {
+  const shown = ["click 412,233", "click right", "click 5,5 x2", "text Hi Sam", "open Mail", "key cmd+shift+n", "scroll -400 at 5,5", "look", "move 5,5"].map(stepText);
+  assert.deepEqual(shown, ["Click", "Right-click", "Double-click", "Type “Hi Sam”", "Open Mail", "Press ⌘⇧N", "Scroll", "", ""]);
+  assert.equal(isFiller("Okay, thanks."), true);
+  assert.equal(isFiller("Okay, open Mail"), false);
+  assert.equal(isUnfinished("Rename it to"), true);
+  assert.equal(isUnfinished("Rename it to report."), false);
+});
+
+test("with the real engine: words, task, change and end, on a pretend screen", async () => {
+  class Desk extends EventEmitter {
+    constructor(options) { super(); Object.assign(this, { options, requests: [], seq: 1, picture: { w: 1000, h: 600 }, closed: false }); Desk.last = this; }
+    start() { return Promise.resolve({ picture: this.picture }); }
+    arm() {} cancel() {} stop() {} linger() {}
+    latestFrame() { return { seq: this.seq, t: this.seq, path: null, cursor: { x: 1, y: 1 }, change: 0.5, receivedAt: Date.now() }; }
+    async waitForFrame() { this.seq += 1; return this.latestFrame(); }
+    async request(payload) { this.requests.push(payload); return { ok: true, t: this.seq }; }
+    async openApp(name) { this.requests.push({ op: "open", name }); return { ok: true }; }
+    toPoint(x, y) { return { x, y }; } toPicture(point) { return point; } pointsPerPixel() { return 1; }
+  }
+  const told = [];
+  let changed = false;
+  const model = { async *stream({ messages, signal }) {
+    const text = messages.at(-1).content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
+    told.push(text);
+    if (text.includes("STILL SPEAKING")) { yield { text: "open Mail\nclick 1,1\n" }; return; }
+    if (text.includes("blue one")) { changed = true; yield { text: "click 20,20\ndone Used the blue one.\n" }; return; }
+    yield { text: "click 10,10\n" };
+    while (!signal?.aborted) await wait(5);
+  } };
+  const sent = [];
+  const bar = new Bar({
+    createHost: (_message, onEvent) => { const host = createLiveHost({ helperPath: () => "/fake", createModel: () => model, excludePids: () => [42], Desk }); host.onEvent(onEvent); return { ...host, run: (args) => host.run(args, { model }) }; },
+    send: (message) => { sent.push(message); if (message.type === "settle") setImmediate(() => bar.receive({ type: "settled" })); },
+  });
+  bar.receive({ type: "setup", model: "x:y" });
+  bar.receive({ type: "voice", on: true });
+  bar.receive({ type: "words", guess: "Open Mail and pick" });
+  await until(() => Desk.last?.requests.some((request) => request.op === "open"));
+  assert.equal(Desk.last.requests.some((request) => request.op === "click"), false, "no clicks before the sentence is over");
+  bar.receive({ type: "voice", on: false });
+  bar.receive({ type: "words", final: "Open Mail and pick a colour." });
+  await until(() => sent.some((message) => message.type === "step" && message.text === "Click"));
+  assert.match(told.find((text) => text.includes("finished speaking")), /may be misheard/);
+  bar.receive({ type: "voice", on: true });
+  bar.receive({ type: "voice", on: false });
+  bar.receive({ type: "words", final: "No, the blue one." });
+  await until(() => sent.some((message) => message.state === "finished"));
+  assert.equal(changed, true);
+  assert.deepEqual(Desk.last.options.excludePids, [42]);
+  const last = sent.findLast((message) => message.state === "finished");
+  assert.deepEqual([last.outcome, last.text], ["done", "Used the blue one."]);
+  bar.dispose();
+});
