@@ -270,6 +270,22 @@ final class Access: ObservableObject {
 
   // After an update macOS can show the switch as on and still say no: it belongs
   // to the old copy. Forgetting it for Glide alone lets macOS ask again.
+  // Another version of Glide is another app to macOS: its old switches are removed.
+  static func clear(_ then: @escaping () -> Void) {
+    guard testing == nil, let id = Bundle.main.bundleIdentifier else { return }
+    DispatchQueue.global(qos: .userInitiated).async {
+      for name in ["ScreenCapture", "Accessibility", "Microphone"] {
+        let tool = Process()
+        tool.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+        tool.arguments = ["reset", name, id]
+        tool.standardOutput = FileHandle.nullDevice
+        tool.standardError = FileHandle.nullDevice
+        if (try? tool.run()) != nil { tool.waitUntilExit() }
+      }
+      DispatchQueue.main.async(execute: then)
+    }
+  }
+
   func again(_ kind: Kind) {
     guard testing == nil, let id = Bundle.main.bundleIdentifier else { return }
     let tool = Process()

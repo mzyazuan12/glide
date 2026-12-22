@@ -28,7 +28,7 @@ final class Sheet: NSView {
 }
 
 final class Companion: NSObject, NSTextFieldDelegate {
-  private enum State { case resting, listening, running, asking, question, finished }
+  private enum State { case resting, listening, running, asking, question, finished, update }
   static let widest: CGFloat = 320
 
   // ── Parts ──
@@ -96,7 +96,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     for view in [box, sign, ear, line, question, field, stop, fix, learned, undo] as [NSView] { view.wantsLayer = true; view.isHidden = true; sheet.addSubview(view) }
 
     dart.toolTip = "Click to tell Glide what to do. Drag to move it, right-click for the menu."
-    dart.press = { [weak self] event in if let self, !self.drag(event) { self.open || self.state != .resting ? self.menu(event, in: self.dart) : self.show(typing: true) } }
+    dart.press = { [weak self] event in if let self, !self.drag(event) { if self.update.waits && !self.working { self.renew(); return }; self.open || self.state != .resting ? self.menu(event, in: self.dart) : self.show(typing: true) } }
     dart.menuFor = { [weak self] event in if let self { self.menu(event, in: self.dart) } }
     sheet.press = { [weak self] event in if let self, !self.drag(event) { self.write() } }
     sheet.menuFor = { [weak self] event in if let self { self.menu(event, in: self.sheet) } }
@@ -113,6 +113,12 @@ final class Companion: NSObject, NSTextFieldDelegate {
     setup.onCheck = settings.onCheck
     setup.onChange = { [weak self] in self?.engine.renew() }
     setup.onDone = { [weak self] task in self?.begin(with: task) }
+    update.onFound = { [weak self] in
+      guard let self else { return }
+      self.dart.update = self.update.waits ? self.update.found?.version ?? "" : ""
+      // Not into a task, a sentence or something half written: then the badge says it.
+      if !self.working && !self.written && !self.ears.on && self.state != .update { self.offer(); self.foldLater(15) }
+    }
     engine.onMessage = { [weak self] message in self?.receive(message) }
     ears.onOpen = { [weak self] in self?.watchSilence(); self?.arrange() }
     ears.onVoice = { [weak self] on in self?.voice(on) }
@@ -272,6 +278,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
   // Opens the line to write in: beside your mouse, or where Glide rests.
   func show(typing: Bool, beside: Bool = false) {
     guard Settings.welcomed || testing != nil else { setup.show(); return }
+    if update.waits && !working { offer(); return }
     guard !Settings.model.isEmpty else { setup.show(.tool); return }
     fold?.invalidate()
     if state == .finished { state = .resting; line.stringValue = ""; learnedNow = []; problem = false }
@@ -288,6 +295,52 @@ final class Companion: NSObject, NSTextFieldDelegate {
     arrange()
     if typing { write() }
     if Settings.talk { talk(true) }
+  }
+
+  // ── A new Glide ──
+
+  private let update = Update()
+
+  // An older Glide is used again after the update.
+  private func offer() {
+    guard let new = update.found, !update.busy else { return }
+    fold?.invalidate()
+    talk(false)
+    open = false
+    problem = false
+    state = .update
+    line.stringValue = "macOS will ask for its permissions again."
+    ask("Glide \(new.version) is here. You have \(Update.version).", ["Update", "Not now"])
+    choices[0].press = { [weak self] in self?.renew() }
+    choices[1].press = { [weak self] in self?.clear() }
+    if !here && !out { place() }
+    present(true)
+    arrange()
+  }
+
+  private func renew() {
+    guard !update.busy else { return }
+    fold?.invalidate()
+    talk(false)
+    open = false
+    ask("", [])
+    state = .update
+    present(true)
+    update.install({ [weak self] step in self?.say(step); self?.arrange() }, failed: { [weak self] why in
+      self?.dart.update = ""
+      self?.tell(why)
+    })
+  }
+
+  @objc private func menuUpdate() {
+    if update.waits { offer(); return }
+    update.check { [weak self] newer in
+      guard let self, newer != true, !self.working, !self.open else { return }
+      if newer == nil { self.tell("GitHub did not answer. Try again later."); return }
+      self.tell("You have the newest Glide, \(Update.version).")
+      self.problem = false
+      self.arrange()
+    }
   }
 
   // One press opens it and listens. While something is being done, a press only
@@ -412,6 +465,20 @@ final class Companion: NSObject, NSTextFieldDelegate {
       put(field, 45, y + 7, wide - 50, answer.height)
       size = NSSize(width: size.width + 13, height: y + answer.height + 14 + 13)
       box.effectiveAppearance.performAsCurrentDrawingAppearance { box.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor }
+    case .update where choices.isEmpty:
+      sign.kind = .dots
+      let words = self.size(line, 232)
+      put(sign, 11, 8)
+      put(line, 37, 10.5, words.width, words.height)
+      size = NSSize(width: size.width + 14, height: words.height + 21)
+    case .update:
+      let words = self.size(question, Companion.widest - 28)
+      put(question, 14, 12, words.width, words.height)
+      let more = self.size(line, Companion.widest - 28)
+      put(line, 14, 12 + words.height + 3, more.width, more.height)
+      var x: CGFloat = 13
+      for choice in choices { put(choice, x, 12 + words.height + 3 + more.height + 11); x += choice.frame.width + 7 }
+      size = NSSize(width: size.width + 14, height: size.height + 13)
     case .finished where pointing && learnedNow.isEmpty: break // the marks say it
     case .finished:
       sign.kind = problem ? .problem : .tick
@@ -751,7 +818,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
 
   private func mouseMoved(_ event: NSEvent?) {
     let mouse = NSEvent.mouseLocation
-    let onArrow = !(working || pointing) && NSRect(x: tip.x - 5, y: tip.y - 27, width: 32, height: 33).contains(mouse)
+    let onArrow = !(working || pointing) && dart.reach.offsetBy(dx: tip.x - Dart.tip.x, dy: tip.y - Dart.tip.y).contains(mouse)
     if pointer.ignoresMouseEvents == onArrow { pointer.ignoresMouseEvents = !onArrow }
     guard working else {
       if bubble.ignoresMouseEvents { bubble.ignoresMouseEvents = false }
@@ -770,6 +837,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     let add = { (menu: NSMenu, title: String, action: Selector?, on: Bool, tag: Int) in let item = menu.addItem(withTitle: title, action: action, keyEquivalent: ""); item.target = self; item.state = on ? .on : .off; item.tag = tag }
     if Shortcut.works { add(menu, "Talk from anywhere: \(Settings.shortcut)", nil, false, 0) } else { add(menu, "Tell Glide what to do", #selector(menuOpen), false, 0) }
     menu.addItem(.separator())
+    if Update.ready { add(menu, update.waits ? "Update to Glide \(update.found?.version ?? "")…" : "Check for updates…", #selector(menuUpdate), false, 0) }
     add(menu, "Settings…", #selector(openSettings), false, 0)
     add(menu, "Your words…", #selector(openWords), false, 0)
     add(menu, "Keep the microphone on", #selector(menuTalk), ears.on && Settings.talk, 0)
@@ -799,8 +867,11 @@ final class Companion: NSObject, NSTextFieldDelegate {
 
   // Glide was opened.
   func start() {
+    update.start()
+    let changed = Update.changed()
     guard Settings.welcomed || testing != nil else { setup.show(); return }
     place()
+    if changed && !AXIsProcessTrusted() { Access.clear { [weak self] in self?.setup.show(.permissions) }; return }
     if Settings.model.isEmpty { setup.show(.tool); return }
     show(typing: false)
     foldLater(4)
@@ -814,6 +885,9 @@ final class Companion: NSObject, NSTextFieldDelegate {
       for (index, level) in [0.2, 0.7, 0.45, 0.9, 0.55, 0.3].enumerated() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05 * Double(index)) { self.sign.hear(Float(level)); self.ear.hear(Float(level)); self.dart.hear(Float(level) * 0.6) } }
       return
     }
+    if message["check"] != nil { update.check(); return }
+    if message["renew"] != nil { renew(); return }
+    if message["open"] != nil { show(typing: false); return }
     if message["quiet"] != nil { pretend = false; arrange(); return }
     if message["where"] != nil { FileHandle.standardError.write(Data("where \(Int(tipX.value - Dart.tip.x)) \(Int(tipY.value - Dart.tip.y)) \(Int(left.value)) \(Int(top.value - tall.value)) \(Int(wide.value)) \(Int(tall.value))\n".utf8)); return }
     if let text = message["write"] as? String { open = true; field.stringValue = text; field.currentEditor()?.selectedRange = NSRange(location: (text as NSString).length, length: 0); written = !text.isEmpty; arrange() } else if let words = message["learned"] as? [String] { tell(learned: words) } else { receive(message) }

@@ -77,7 +77,7 @@ extension CALayer {
 // line, a black rim and the yellow face, so one of them stands out anywhere.
 final class Dart: NSView {
   static let size = NSSize(width: 60, height: 60), tip = CGPoint(x: 20, y: 40) // the tip, from the lower left
-  private let body = CALayer(), halo = CAShapeLayer()
+  private let body = CALayer(), halo = CAShapeLayer(), badge = CAShapeLayer()
   var press: (NSEvent) -> Void = { _ in }, menuFor: (NSEvent) -> Void = { _ in }
 
   static func path(_ scale: CGFloat, tip: CGPoint, up: Bool) -> CGPath {
@@ -124,6 +124,24 @@ final class Dart: NSView {
     layer?.addSublayer(halo)
     layer?.addSublayer(body)
     [line, rim, face].forEach { body.addSublayer($0) }
+    // A new Glide is there: a small arrow down, next to the pointer's foot.
+    badge.path = CGPath(ellipseIn: CGRect(x: -8, y: -8, width: 16, height: 16), transform: nil)
+    badge.fillColor = CGColor(gray: 0.045, alpha: 1)
+    badge.strokeColor = .white
+    badge.lineWidth = 1.6
+    badge.position = CGPoint(x: 47, y: 13)
+    badge.opacity = 0
+    let down = CAShapeLayer(), stroke = CGMutablePath()
+    stroke.addLines(between: [CGPoint(x: 0, y: 4), CGPoint(x: 0, y: -3.6)])
+    stroke.addLines(between: [CGPoint(x: -3.2, y: -0.6), CGPoint(x: 0, y: -3.8), CGPoint(x: 3.2, y: -0.6)])
+    down.path = stroke
+    down.fillColor = nil
+    down.strokeColor = yellow.cgColor
+    down.lineWidth = 2
+    down.lineCap = .round
+    down.lineJoin = .round
+    badge.addSublayer(down)
+    layer?.addSublayer(badge)
     setAccessibilityLabel("Glide")
     setAccessibilityHelp("Click to tell Glide what to do. Right-click for the menu.")
     setAccessibilityRole(.button)
@@ -131,8 +149,19 @@ final class Dart: NSView {
   }
   required init?(coder: NSCoder) { nil }
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+  // The arrow is a button for the update while there is one.
+  var update = "" { didSet {
+    guard update != oldValue else { return }
+    badge.opacity = update.isEmpty ? 0 : 1
+    if !update.isEmpty { badge.pop(0.3) }
+    toolTip = update.isEmpty ? "Click to tell Glide what to do. Drag to move it, right-click for the menu." : "Click to update to Glide \(update). Right-click for the menu."
+    setAccessibilityHelp(toolTip)
+  } }
+
+  // Where it takes clicks, from the lower left of its window.
+  var reach: NSRect { update.isEmpty ? NSRect(x: 15, y: 13, width: 32, height: 33) : NSRect(x: 15, y: 4, width: 41, height: 42) }
   // Only the arrow itself, not the clear square around it.
-  override func hitTest(_ point: NSPoint) -> NSView? { NSRect(x: Dart.tip.x - 5, y: Dart.tip.y - 27, width: 32, height: 33).contains(convert(point, from: superview)) ? self : nil }
+  override func hitTest(_ point: NSPoint) -> NSView? { reach.contains(convert(point, from: superview)) ? self : nil }
   override func mouseDown(with event: NSEvent) { event.modifierFlags.contains(.control) ? menuFor(event) : press(event) }
   override func rightMouseDown(with event: NSEvent) { menuFor(event) }
   override func accessibilityPerformPress() -> Bool { if let event = NSApp.currentEvent { press(event) }; return true }

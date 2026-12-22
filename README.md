@@ -32,6 +32,8 @@ It downloads the newest Glide from [Releases](https://github.com/mzyazuan12/glid
 
 Everything Glide needs is inside the app, Node included.
 
+When a new version is out, the pointer gets a small arrow. Click it and Glide updates itself. An older version asks you to update before you go on using it. After an update macOS wants its permissions again, and Glide takes you through them. Versions before 0.8 can't do this yet: run the line above once more.
+
 ### Build it yourself
 
 On an Intel Mac, or to change something, build it from the source. You need Apple's command line tools (`xcode-select --install`) and [Node](https://nodejs.org) 20 or later.
@@ -289,7 +291,7 @@ If a line fails, the rest of that reply is skipped, held keys are released, and 
 
 What you say is turned into words on your Mac. The sound never leaves it. The words go to your model with the task. The names Glide learned stay in `~/.glide/words.json` and are not sent anywhere: they only help the recogniser on your Mac.
 
-Pictures of your screen go to the AI you picked and nowhere else, and only while Glide works. Glide doesn't keep them. Tasks and the things you asked it to remember stay in `~/.glide/tasks.json`. Movies are only made with `--record`.
+Pictures of your screen go to the AI you picked and nowhere else, and only while Glide works. Glide doesn't keep them. Tasks and the things you asked it to remember stay in `~/.glide/tasks.json`. The ready-made app asks GitHub for the newest version when it opens and every six hours, and sends nothing about you with that. Movies are only made with `--record`.
 
 ## The code
 
@@ -297,6 +299,7 @@ Pictures of your screen go to the AI you picked and nowhere else, and only while
 |---|---|
 | `native/app/Companion.swift` | the pointer and its bubble |
 | `native/app/Ears.swift`, `Words.swift`, `Learning.swift` | listening, the words it knows, learning from your corrections |
+| `native/app/Update.swift` | finding a new version and putting it in place |
 | `native/app/Setup.swift`, `SettingsWindow.swift`, `Parts.swift` | the first-time setup and the settings |
 | `src/bar.js` | connects the app to the engine |
 | `native/livedesk.m` | the helper: watches the screen, reads what is written on it, moves the mouse, types, draws the marks |
