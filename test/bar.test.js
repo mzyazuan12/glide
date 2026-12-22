@@ -236,3 +236,27 @@ test("with the real engine: words, task, change and end, on a pretend screen", a
   assert.deepEqual([last.outcome, last.text], ["done", "Used the blue one."]);
   bar.dispose();
 });
+
+test("music that never stops does not keep a sentence open", () => {
+  const { bar, named, sent, timers } = rig();
+  bar.receive({ type: "voice", on: true });
+  for (const text of ["Open", "Open Mail and", "Open Mail and write to Sam."]) bar.receive({ type: "words", text });
+  assert.equal(timers.length, 1, "one timer, begun again with every new word");
+  assert.ok(timers[0].ms >= 1200 && timers[0].ms <= 1500);
+  timers.shift().run();
+  assert.equal(sent.at(-1).type, "settle");
+  bar.receive({ type: "settled", text: "Open Mail and write to Sam." });
+  assert.deepEqual(named("hear").at(-1), ["hear", "Open Mail and write to Sam.", { final: true, spoken: true }]);
+  // The next thing somebody says over the same music.
+  bar.receive({ type: "words", text: "Oh, and tell him they are early." });
+  timers.shift().run();
+  bar.receive({ type: "settled", text: "Oh, and tell him they are early." });
+  assert.equal(named("steer").at(-1)[1], "Oh, and tell him they are early.");
+});
+
+test("a sentence that clearly goes on gets more time, also over music", () => {
+  const { bar, timers } = rig();
+  bar.receive({ type: "voice", on: true });
+  bar.receive({ type: "words", text: "Open Mail and" });
+  assert.ok(timers[0].ms > 2000);
+});

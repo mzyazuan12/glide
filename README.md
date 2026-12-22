@@ -81,7 +81,7 @@ Waiting for you, Glide takes about 23 MB of memory, 35 MB while a settings windo
 
 Glide turns your voice into words on your Mac, with the speech recognition that comes with macOS. On macOS 26 and later it uses Apple's dictation model and tells it which names to expect: yours, the apps on your Mac, and names in the window in front of you.
 
-Each sentence gets its own recogniser, which hears all of it, pauses included, and the next one is ready before you start the next sentence. A sentence is over after about two thirds of a second of quiet, or nearly two when it clearly goes on ("open Safari and…").
+Each sentence gets its own recogniser, which hears all of it, pauses included, and the next one is ready before you start the next sentence. A sentence is over after about two thirds of a second of quiet, or nearly two when it clearly goes on ("open Safari and…"). Music, a game or a fan may go on: then it counts when no new word comes. You don't press Return for what you say.
 
 **It learns the words you use.** Put a word right once, and Glide writes it correctly from then on:
 

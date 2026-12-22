@@ -5,6 +5,7 @@
 // on screen after it. prewarm() keeps a helper ready, so the first picture is
 // there when the user presses Return.
 
+const { warmPlayer } = require("./player");
 const { LiveDesk } = require("./desk");
 const { LiveControlSession } = require("./loop");
 const { createSafetyJudge, wordsJudge } = require("./safety");
@@ -67,6 +68,9 @@ function createLiveHost({
     warm.timer.unref?.();
     return true;
   }
+
+  // The words so far: a game needs its player.
+  function expect(words) { return /\bplay\b|\bgames?\b|\bsurfers?\b/i.test(words) && Boolean(helperPath()) && warmPlayer(helperPath()); }
 
   function clearMarks() {
     marksDesk?.stop();
@@ -175,7 +179,7 @@ function createLiveHost({
   }
 
   return {
-    run, prewarm, cool, clearMarks, captureKeys, tasks,
+    run, prewarm, expect, cool, clearMarks, captureKeys, tasks,
     active: () => Boolean(session),
     marksUp: () => Boolean(marksDesk?.child),
     steer(text, options) { if (!session) return false; session.steer(String(text || "").slice(0, 2000), options); return true; },

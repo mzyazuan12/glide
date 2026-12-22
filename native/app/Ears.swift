@@ -149,6 +149,7 @@ final class Ears {
   private var sentence = false                 // between its first sound and the end that settle() marks
   private var floorLevel: Float = -58
   private var loud = 0, quietFor = 1e9, talking = false
+  private var lately: [(level: Float, seconds: Double)] = [] // the last seconds, for the sound that never stops
   private var round = 0                        // changes when the microphone is switched off
 
   // What it can listen to, as identifiers like en_GB.
@@ -292,7 +293,13 @@ final class Ears {
   private func hear(_ buffer: AVAudioPCMBuffer, level: Float, seconds: Double) {
     // The room: falls quickly, rises slowly, so a fan is not a voice.
     floorLevel += (level - floorLevel) * (level < floorLevel ? 0.25 : talking ? 0.002 : 0.02)
-    floorLevel = min(max(floorLevel, -75), -30)
+    // Somebody who talks breathes; music, a game or a fan goes on. What does not
+    // stop for some seconds is the room, however loud it is.
+    lately.append((level, seconds))
+    var span = lately.reduce(0) { $0 + $1.seconds }
+    while let first = lately.first, span - first.seconds > 2.4 { span -= first.seconds; lately.removeFirst() }
+    if span > 2.2, let least = lately.map(\.level).min() { floorLevel = max(floorLevel, least) }
+    floorLevel = min(max(floorLevel, -75), -20)
     let voice = level > max(floorLevel + 8, -56)
     loud = voice ? loud + 1 : 0
     quietFor = voice ? 0 : quietFor + seconds

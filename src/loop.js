@@ -556,9 +556,11 @@ class LiveControlSession {
     if (!player) return { ok: false, error: "there is no game player here; play with short replies" };
     this.player = player;
     this.#emit({ type: "status", status: "player", message: "Getting ready to play." });
+    this.tasks?.log(this.taskId, "play", "the game player starts");
     const opened = await player.open();
     if (this.player !== player) return { ok: false, error: "the game player was stopped" };
     if (!opened.ok) { this.player = null; return { ok: false, error: `the game player did not start: ${opened.error}` }; }
+    this.tasks?.log(this.taskId, "play", "it watches the screen");
     this.pendingFeedback.push("The game player is ready and looks for the game. Start the game now if it waits. You are told when the player knows it.");
     return { ok: true, t: this.#helperNow() };
   }
@@ -580,6 +582,7 @@ class LiveControlSession {
     const words = this.steering.length;
     let told = player.runs.length;
     this.#emit({ type: "status", status: "player", message: "Playing." });
+    if (!player.told) { player.told = true; this.tasks?.log(this.taskId, "play", "it knows the game"); }
     while (!this.stopped && this.player === player && player.state !== "over" && this.steering.length === words && !this.composing) {
       await pause(60);
       if (player.runs.length > told) { this.#emit({ type: "status", status: "player", message: `That run lasted ${Math.round(player.runs.at(-1))} seconds.` }); told = player.runs.length; this.tasks?.log(this.taskId, "play", `a run of ${player.runs.at(-1)} s`); }

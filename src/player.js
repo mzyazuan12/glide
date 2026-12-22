@@ -173,6 +173,19 @@ class Player extends EventEmitter {
   }
 }
 
+// macOS prepares the network once for every new copy of Glide, which takes some
+// seconds. Done while the person still talks, the game does not wait for it.
+let warmed = false;
+function warmPlayer(helperPath) {
+  const files = warmed ? null : playerFiles(helperPath);
+  if (!files) return false;
+  warmed = true;
+  const child = spawn(files.helper, [files.model, "pictures"], { stdio: "ignore" });
+  child.on("error", () => {});
+  child.unref();
+  return true;
+}
+
 // Beside the other helper, with its network. Null when this build has none.
 function playerFiles(helperPath) {
   const folder = path.dirname(helperPath);
@@ -182,4 +195,4 @@ function playerFiles(helperPath) {
 
 if (!isMainThread && workerData?.gamePlayer) work(workerData.gamePlayer);
 
-module.exports = { Player, Play, playerFiles, unpack };
+module.exports = { Player, Play, playerFiles, warmPlayer, unpack };

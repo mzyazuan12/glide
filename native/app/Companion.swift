@@ -345,8 +345,10 @@ final class Companion: NSObject, NSTextFieldDelegate {
 
   // One press opens it and listens. While something is being done, a press only
   // switches the microphone, so asking for a change never stops the work.
+  private var called = Date.distantPast
   func shortcut() {
     if setup.pressed() { return }
+    called = Date()
     if !working && open && ears.on { putAway(); return }
     if working && ears.on { talk(false); return }
     if !working { show(typing: true, beside: true) }
@@ -420,7 +422,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
       size = NSSize(width: max(size.width, view.frame.maxX), height: max(size.height, view.frame.maxY))
       shown.append(view)
     }
-    var hint = listening ? "Say what you want done" : "What should I do?"
+    var hint = listening ? "Just say it, I start when you stop" : "What should I do?"
     if state == .question { hint = listening ? "Say or type your answer" : "Type your answer" } else if state == .running || state == .asking { hint = "Change or add something" }
     field.placeholderAttributedString = NSAttributedString(string: hint, attributes: Companion.hint)
     switch state {
@@ -557,6 +559,9 @@ final class Companion: NSObject, NSTextFieldDelegate {
   private var kept = ""   // sentences before this one that belong to the same task
 
   func controlTextDidChange(_ note: Notification) {
+    // One sign that slips in with the shortcut (Option+Space types one) is no
+    // writing: it would switch the microphone off.
+    if Date().timeIntervalSince(called) < 0.5, field.stringValue.count == 1, field.stringValue.first?.isLetter == false { field.stringValue = ""; return }
     // With the first letter the microphone goes off: a voice in the room or a
     // video must not take the line, or the keyboard, from somebody who types.
     if ears.on {
@@ -650,7 +655,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
 
   private func voice(_ on: Bool) {
     guard ears.on else { return }
-    if on { fold?.invalidate() }
+    if on && field.stringValue.isEmpty == false { fold?.invalidate() }
     watchSilence()
     engine.send(["type": "voice", "on": on])
   }
@@ -660,6 +665,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     guard ears.on else { return }
     let sentence = Words.shared.fix(text, names: Names.known), words = kept + sentence
     if written { guard field.stringValue.isEmpty else { return }; written = false } // somebody typed: that stays
+    if !words.isEmpty { fold?.invalidate() }
     if state == .finished && !words.isEmpty { line.stringValue = ""; learnedNow = []; problem = false; open = true; state = .resting }
     field.stringValue = words
     spoken = words
@@ -774,7 +780,8 @@ final class Companion: NSObject, NSTextFieldDelegate {
       let marks = message["marks"] as? Double ?? 0
       if marks <= 0 { pointing = false }
       if done, let typed = message["typed"] as? [String], !spokenTask.isEmpty, Settings.learns { watcher.watch(typed: typed, heard: spokenTask) }
-      foldLater(marks > 0 ? marks / 1000 + 1 : page ? 60 : min(16, 3.2 + Double(text.count) * 0.055 + (learnedNow.isEmpty ? 0 : 4) + (done ? 0 : 4)))
+      // After something you said it listens a little longer, for the next thing.
+      foldLater(marks > 0 ? marks / 1000 + 1 : page ? 60 : max(ears.on ? 10 : 0, min(16, 3.2 + Double(text.count) * 0.055 + (learnedNow.isEmpty ? 0 : 4) + (done ? 0 : 4))))
     }
     arrange()
   }

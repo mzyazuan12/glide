@@ -19,6 +19,7 @@ const { LiveTasks } = require("./tasks");
 const EARLY_WORDS = 3;      // words of a spoken task before the screen is made ready for it
 const PAUSE_MS = 420;       // quiet this long after a word: the sentence is over
 const UNFINISHED_MS = 1500; // more patience when it clearly goes on
+const STILL_MS = 1300;      // no new word for this long: the sentence is over, whatever else can be heard
 const RUN_SECONDS = 300;
 
 const STOP = /^(?:(?:ok(?:ay)?|no|wait|please|glide|hey)[, ]+)*(?:stop|cancel|abort|quit|halt|never ?mind|forget it)(?: (?:it|that|this|now|everything|glide|please))*$/i;
@@ -75,6 +76,8 @@ class Bar {
     this.asking = false;    // the model has put a question to the user
     this.closing = false;   // the app was asked for the final words
     this.timer = null;
+    this.still = null;      // runs while the words stay the same
+    this.over = false;      // the words stopped, though the room did not
   }
 
   get words() { return joined(this.kept, this.guess).replace(/^[\s.,;:…–—-]+/, "").trim(); }
@@ -119,7 +122,9 @@ class Bar {
 
   #reset() {
     this.clearTimer(this.timer);
-    this.timer = null;
+    this.clearTimer(this.still);
+    this.timer = this.still = null;
+    this.over = false;
     this.kept = "";
     this.guess = "";
     this.closing = false;
@@ -129,6 +134,7 @@ class Bar {
     this.talking = on;
     this.clearTimer(this.timer);
     this.timer = null;
+    this.#stillness();
     if (on) { if (!this.running) this.host?.prewarm(); return; }
     this.#wait();
   }
@@ -138,15 +144,35 @@ class Bar {
     this.clearTimer(this.timer);
     this.timer = null;
     if (!this.words || this.closing) return;
-    this.timer = this.setTimer(() => { this.timer = null; if (this.talking) return; this.closing = true; this.send({ type: "settle" }); }, isUnfinished(this.words) ? UNFINISHED_MS : PAUSE_MS);
+    this.timer = this.setTimer(() => { this.timer = null; if (!this.talking) this.#close(); }, isUnfinished(this.words) ? UNFINISHED_MS : PAUSE_MS);
+  }
+
+  #close() {
+    if (this.closing) return;
+    this.clearTimer(this.timer);
+    this.clearTimer(this.still);
+    this.timer = this.still = null;
+    this.closing = true;
+    this.send({ type: "settle" });
+  }
+
+  // Music or a game can go on when the person has stopped. Then the words tell.
+  #stillness() {
+    this.clearTimer(this.still);
+    this.still = null;
+    if (!this.talking || !this.words || this.closing) return;
+    this.still = this.setTimer(() => { this.still = null; this.over = true; this.#close(); }, STILL_MS + (isUnfinished(this.words) ? UNFINISHED_MS - PAUSE_MS : 0));
   }
 
   // The sentence so far. Every guess replaces the one before it.
   #heard({ text = "" }) {
-    const first = !this.words;
+    const before = this.words;
+    const first = !before;
     this.guess = String(text || "");
     const words = this.words;
     if (!words) return;
+    if (words !== before) this.#stillness();
+    this.host?.expect?.(words);
     if (this.listening) this.host.hear(words);
     else if (!this.running && wordCount(words) >= EARLY_WORDS && !isStop(words)) this.#run(words, { listening: true });
     if (!this.talking && (first || !this.timer)) this.#wait();
@@ -160,7 +186,7 @@ class Bar {
     const words = this.words;
     if (!words) { if (this.listening) { this.listening = false; this.host.stop(); } return; } // it was no speech after all
     // Somebody went on talking while the sentence was being closed.
-    if (this.talking) { this.send({ type: "kept", text: this.kept }); return; }
+    if (this.talking && !this.over) { this.send({ type: "kept", text: this.kept }); return; }
     this.#reset();
     this.#spoken(words);
   }
@@ -197,6 +223,7 @@ class Bar {
 
   async #run(task, { listening = false, spoken = false } = {}) {
     if (!this.host) { this.send({ type: "state", state: "setup", text: this.setupError }); return; }
+    this.host.expect?.(task);
     this.running = true;
     this.listening = listening;
     this.spoken = spoken;
