@@ -2,7 +2,9 @@
 
 Glide lets an AI model use your Mac. Tell it what you want, out loud or by typing, and its yellow pointer clicks, types and shows you around in your real apps while you watch.
 
-![Glide's yellow pointer above a lake at sunrise, next to the name Glide](docs/cover.jpg)
+https://github.com/user-attachments/assets/c55aff81-8f23-4b7c-b17f-572c12b7ce2b
+
+The film is 96 seconds long, with sound. The Mac screen in it is drawn, not recorded.
 
 Glide is the pointer. It rests in a corner of your screen. Press Control+Space anywhere and it comes to your mouse, with a small bubble under it. Talk:
 
