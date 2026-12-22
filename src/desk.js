@@ -16,6 +16,7 @@
 // screen capture leaves out, so the model never sees it. Its coordinates are
 // desktop points: map picture pixels with toPoint first.
 
+const { Player, playerFiles } = require("./player");
 const { EventEmitter } = require("node:events");
 const { execFile, spawn } = require("node:child_process");
 const os = require("node:os");
@@ -326,6 +327,14 @@ class LiveDesk extends EventEmitter {
   listen(on) { return this.request({ op: "listen", on: Boolean(on) }, 2000); }
 
   // The user's typing arrives as "typed" events instead of in the front app.
+  // The game player (player.js) for the display the pictures show large. Null
+  // when this build has none.
+  player() {
+    const files = playerFiles(this.helperPath);
+    const large = (this.layout || []).find((region) => region.kind !== "thumb");
+    return files && new Player({ ...files, display: Number(large?.displayId) || 0, exclude: [...this.excludePids, ...(this.child?.pid ? [this.child.pid] : [])] });
+  }
+
   captureKeys(on) { return this.request({ op: "captureKeys", on: Boolean(on) }, 1500); }
 
   activateLast() { return this.request({ op: "activateLast" }, 2500); }

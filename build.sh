@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds Glide (macOS 13+, Apple silicon or Intel). Needs the Xcode Command Line Tools.
 #   bin/livedesk   the helper: sees the screen, moves the mouse, types
+#   bin/player     the game player, started only while a game is played
 #   Glide.app      the app, with everything it needs inside except Node
 #
 #   ./build.sh release   also makes dist/Glide.zip, with Node inside, to give to others
@@ -18,6 +19,18 @@ xcrun clang -fobjc-arc -fmodules -O2 -Wall \
 codesign --force --sign - --identifier dev.glide.livedesk "$work/livedesk" 2>/dev/null
 mv -f "$work/livedesk" "$root/bin/livedesk"
 echo "built bin/livedesk"
+
+# The game player: a program of its own, started only while a game is played.
+xcrun clang -fobjc-arc -fmodules -O2 -Wall \
+  "$root/native/player.m" \
+  -framework Accelerate -framework AppKit -framework CoreML -framework CoreMedia -framework CoreVideo -framework QuartzCore \
+  -framework CoreGraphics -framework Foundation -weak_framework ScreenCaptureKit \
+  -o "$work/player"
+codesign --force --sign - --identifier dev.glide.player "$work/player" 2>/dev/null
+mv -f "$work/player" "$root/bin/player"
+rm -rf "$root/bin/runner-sight.mlmodelc"
+cp -R "$root/native/runner-sight.mlmodelc" "$root/bin/runner-sight.mlmodelc"
+echo "built bin/player"
 
 # The app. Its new speech recogniser needs macOS 26; an Xcode older than that
 # does not know it yet, so its description is added from native/speech26.swiftinterface.
@@ -49,10 +62,12 @@ mv "$work/Glide" "$app/MacOS/Glide"
 cp "$root/native/Glide-Info.plist" "$app/Info.plist"
 cp -R "$root/src" "$engine/src"
 cp "$root/package.json" "$root/LICENSE" "$engine/"
-cp "$root/bin/livedesk" "$engine/bin/livedesk"
+cp "$root/bin/livedesk" "$root/bin/player" "$engine/bin/"
+cp -R "$root/bin/runner-sight.mlmodelc" "$engine/bin/runner-sight.mlmodelc"
 [ -f "$root/native/Glide.icns" ] && cp "$root/native/Glide.icns" "$app/Resources/Glide.icns"
 sign() {
   codesign --force --sign - --identifier dev.glide.livedesk "$1/Contents/Resources/engine/bin/livedesk" 2>/dev/null
+  codesign --force --sign - --identifier dev.glide.player "$1/Contents/Resources/engine/bin/player" 2>/dev/null
   codesign --force --sign - --identifier dev.glide.app "$1" 2>/dev/null
 }
 

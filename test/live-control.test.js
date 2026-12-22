@@ -448,3 +448,48 @@ test("point and click go to the words they name, not to where the model guessed"
   const moved = desk.requests.filter((request) => request.op === "move")[0]; // the last one brings the mouse back
   assert.deepEqual([moved.x, moved.y], [479, 707]);
 });
+
+// ---------------------------------------------------------------- the game player
+
+function fakePlayer(script) {
+  const player = new EventEmitter();
+  Object.assign(player, { state: "starting", runs: [], why: "", startedAt: Date.now(), changedAt: Date.now(), stopped: 0, again() { player.searched = true; },
+    set(state, run) { player.state = state; if (run) player.runs.push(run); player.changedAt = Date.now(); },
+    async open() { player.set("looking"); script(player); return { ok: true }; },
+    stop() { player.stopped += 1; player.state = "over"; } });
+  return player;
+}
+
+test("while the game player plays, the model is not asked; it hears how the runs went", async () => {
+  const desk = new FakeDesk();
+  const player = fakePlayer((mine) => { setTimeout(() => mine.set("between"), 60); setTimeout(() => mine.set("playing"), 90); setTimeout(() => mine.set("between", 42.5), 500); });
+  desk.player = () => player;
+  const model = scriptedModel(["play\nkey space", "look", "done it lasted 42 seconds"], { lineDelayMs: 1 });
+  const session = new LiveControlSession({ desk, model, options: { maxSeconds: 10, playWakeMs: 250 } });
+  const result = await session.run({ task: "play the game" });
+  assert.equal(result.status, "done");
+  assert.ok(player.searched, "the start key makes it look for the game afresh");
+  assert.ok(model.calls.length <= 4, `asked ${model.calls.length} times`);
+  const last = model.calls.at(-1).at(-1).content[0].text;
+  assert.match(last, /no new run has begun[\s\S]*42\.5 s/);
+  assert.equal(player.stopped, 1, "it ends with the task");
+});
+
+test("the user's own key or click stops the game player, moving the mouse does not", async () => {
+  const desk = new FakeDesk();
+  const player = fakePlayer((mine) => { mine.set("playing"); setTimeout(() => desk.emit("user", { kind: "mouse", t: 0 }), 80); setTimeout(() => { player.after = player.stopped; desk.emit("user", { kind: "key", t: 0 }); }, 220); });
+  desk.player = () => player;
+  const model = scriptedModel(["play", "done stopped"], { lineDelayMs: 1 });
+  const session = new LiveControlSession({ desk, model, options: { maxSeconds: 10, resumeAfterMs: 30 } });
+  await session.run({ task: "play the game" });
+  assert.equal(player.after, 0);
+  assert.equal(player.stopped, 1);
+  assert.match(model.calls.at(-1).at(-1).content[0].text, /pressed a key or clicked, so the game player stopped/);
+});
+
+test("without a game player in the build, play says so and the run goes on", async () => {
+  const model = scriptedModel(["play", "done"], { lineDelayMs: 1 });
+  const session = new LiveControlSession({ desk: new FakeDesk(), model, options: { maxSeconds: 10 } });
+  await session.run({ task: "play the game" });
+  assert.match(model.calls[1].at(-1).content[0].text, /no game player here/);
+});

@@ -229,7 +229,7 @@ class Bar {
     else if (event.type === "status" && event.status === "answered") { if (this.asking) { this.asking = false; this.send({ type: "state", state: "running" }); } }
     else if (event.type === "tasks") this.send({ type: "tasks", waiting: event.tasks.filter((task) => task.state === "queued").map((task) => task.title) });
     else if (event.type === "status" && event.status === "approval") this.send({ type: "state", state: "asking", text: event.message });
-    else if (event.type === "status" && ["review", "queued", "next_task", "recording_failed"].includes(event.status)) this.send({ type: "step", text: event.message });
+    else if (event.type === "status" && ["review", "queued", "next_task", "recording_failed", "player"].includes(event.status)) this.send({ type: "step", text: event.message });
   }
 
   dispose() { this.#reset(); this.host?.dispose(); this.host = null; }

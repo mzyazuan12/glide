@@ -58,6 +58,7 @@ const GRAMMAR_HELP = [
   "platter X1,Y1 X2,Y2 [COLOR]       a card to write on; put labels on it with: label X,Y plain size 16 : TEXT",
   "                      any shape: width N; circle and rect: fill COLOR; label: size N, plain, [[sf:NAME]] for a system symbol",
   "erase [ID]            remove ink (all when no ID); add id NAME to any ink line to name it",
+  "play / play off       the built-in game player: it sees every picture and presses the keys itself, in games where a figure runs or rides away from you on three lanes (Subway Surfers and the like)",
   "look                  stop this reply and wait for the next picture",
   "note TEXT             keep a short note across pictures (note clear N drops one)",
   "say TEXT              one short line to the user",
@@ -283,6 +284,9 @@ function parseLine(line, { picture = null } = {}) {
       if (area.w < 4 || area.h < 4) return { error: "That area is too small; give two opposite corners." };
       return { kind: "action", op: "inspect", area };
     }
+    case "play":
+      if (/^(off|stop)$/i.test(restRaw.trim())) return { kind: "action", op: "playOff" };
+      return { kind: "action", op: "play" };
     case "motion":
       if (!/^(on|off)$/i.test(restRaw.trim())) return { error: "Use motion on or motion off." };
       return { kind: "motion", on: /^on$/i.test(restRaw.trim()) };

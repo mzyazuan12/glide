@@ -175,6 +175,18 @@ If Claude asks before each step, choose to always allow Glide. Your clicks count
 
 The pictures of your screen become part of the chat: they go to Claude, and Claude Code keeps them on your Mac with the rest of that chat.
 
+## Games
+
+An AI model needs most of a second for one answer. In a game where trains rush at you, that is too late. So Glide has a game player of its own for one kind of game: you run or ride away from the camera on three lanes, jump, roll and change lanes, as in Subway Surfers. Ask "play this and get as far as you can" and the model starts the game, then hands over.
+
+The player looks at up to 60 pictures a second with a small network that runs on your Mac, on the Neural Engine, and presses the arrow keys itself. The model is only asked again when something is in the way, so a long game costs almost nothing. After a crash it starts the next run. Press any key or click to take over.
+
+One try each in the browser version of Subway Surfers, both starting with the game's tutorial, with Claude Haiku 5.5, 22 December 2026: version 0.6 scored 44 and never got past the first barrier. Version 0.7 ran for 64 seconds and scored 815. It still crashes, mostly into trains it sees late.
+
+It does not know other kinds of games. There the model plays by itself, which is fine for chess and too slow for most games with a clock.
+
+The player is a separate program that starts with the game and ends with it. It takes about 30 MB while it plays and nothing the rest of the time.
+
 ## Staying in control
 
 - **Your mouse and keyboard come first.** Click or scroll and Glide stops what it was doing, waits until you are finished, looks again and carries on.
@@ -264,6 +276,7 @@ point X,Y ["WORDS"] [COLOR] : TEXT    label X,Y [COLOR] : TEXT    click X,Y "WOR
 arrow X1,Y1 X2,Y2    circle X,Y R    rect X1,Y1 X2,Y2    arc, polyline, pen, platter    erase [ID]
 stroke X,Y X,Y ... [curve]      hold KEY+KEY [MS]     window left|right|full|...
 task add|start|pause|drop|done|title|list        remember TEXT    forget N    recall WORDS
+play      play off
 look      note TEXT      say TEXT      ask QUESTION | CHOICE | CHOICE      done TEXT      fail TEXT
 ```
 
@@ -289,6 +302,8 @@ Pictures of your screen go to the AI you picked and nowhere else, and only while
 | `src/aim.js` | puts the model's points right |
 | `src/grammar.js`, `src/line-stream.js` | reads the model's lines as they arrive |
 | `src/desk.js` | talks to the helper |
+| `src/player.js`, `src/runner.js`, `native/player.m` | the game player: its thread, how it decides, its eyes and keys |
+| `native/runner-sight.mlmodelc` | the small network the game player sees with |
 | `src/agents.js` | uses the AI tools you already have |
 | `src/model.js` | talks to a model with your key |
 | `src/safety.js` | the second look at risky clicks |
