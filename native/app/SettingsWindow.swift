@@ -4,7 +4,7 @@ import Speech
 import SwiftUI
 
 final class SettingsWindow: NSObject {
-  enum Page: String, CaseIterable { case general = "General", words = "Your words", access = "Permissions" }
+  enum Page: String, CaseIterable { case general = "General", voice = "Voice", words = "Your words", access = "Permissions" }
   var onSave: () -> Void = {}, onFind: () -> Void = {}, onSetup: () -> Void = {}, onCheck: () -> Void = {}
   private let choice = Choice(), access = Access(), state = PageState()
   private var window: Window?
@@ -51,6 +51,7 @@ private struct SettingsView: View {
         Group {
           switch state.page {
           case .general: General(choice: choice, save: save, setup: setup)
+          case .voice: VoiceSettings()
           case .words: WordsView()
           case .access: AccessView(access: access)
           }
@@ -76,8 +77,6 @@ private struct General: View {
   @State private var shortcut = Settings.shortcut
   @State private var comes = Settings.comes
   @State private var stays = Settings.stays
-  @State private var language = Settings.language
-  @State private var languages: [String] = []
   @State private var login = SMAppService.mainApp.status == .enabled
   private var clash: String? { testing == nil ? Shortcut.owner(of: shortcut).map { "\($0) already uses \(shortcut). Pick a different one, or free it there." } : nil }
   var body: some View {
@@ -94,17 +93,12 @@ private struct General: View {
           }
         }
       }
-      Section(title: "Listening") {
-        Card { row("I speak") { Picker("", selection: $language) { Text("The language of this Mac").tag(""); ForEach(languages, id: \.self) { Text(Locale.current.localizedString(forIdentifier: $0) ?? $0).tag($0) } }.labelsHidden().fixedSize() } }
-      }
       Button("Go through the setup again") { setup() }.buttonStyle(Push(small: true))
     }
     .onChange(of: shortcut) { name in Settings.shortcut = name; if testing == nil { Shortcut.use() } }
     .onChange(of: comes) { Settings.comes = $0 }
     .onChange(of: stays) { Settings.stays = $0; save() }
-    .onChange(of: language) { Settings.language = $0 }
     .onChange(of: login) { on in guard testing == nil else { return }; do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { login = SMAppService.mainApp.status == .enabled } }
-    .task { languages = await Ears.languages() }
   }
   private func row<Control: View>(_ name: String, @ViewBuilder _ control: () -> Control) -> some View { HStack { Text(name).font(.system(size: 13.5)); Spacer(); control() }.frame(minHeight: 24) }
 }

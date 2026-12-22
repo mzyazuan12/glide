@@ -150,7 +150,25 @@ final class Ears {
   private var floorLevel: Float = -58
   private var loud = 0, quietFor = 1e9, talking = false
   private var lately: [(level: Float, seconds: Double)] = [] // the last seconds, for the sound that never stops
+  private var kept: [Int16] = [], keptRate = 16000 // this sentence, for a speech service
+  private var muted = false
   private var round = 0                        // changes when the microphone is switched off
+
+  var onTrouble: (String) -> Void = { _ in }
+
+  // While Glide itself talks, nothing is heard.
+  func mute(_ on: Bool) {
+    queue.async {
+      self.muted = on
+      self.loud = 0
+      if on && self.talking { self.talking = false; DispatchQueue.main.async { self.onVoice(false) } }
+    }
+  }
+
+  private static func ask(_ service: String, _ sound: Data?, _ names: [String]) async -> Result<String, Error>? {
+    guard let sound else { return nil }
+    do { return .success(try await Hearing.words(service, sound, names: names, within: 3)) } catch { return .failure(error) }
+  }
 
   // What it can listen to, as identifiers like en_GB.
   static func languages() async -> [String] {
@@ -291,6 +309,7 @@ final class Ears {
   }
 
   private func hear(_ buffer: AVAudioPCMBuffer, level: Float, seconds: Double) {
+    if muted { return }
     // The room: falls quickly, rises slowly, so a fan is not a voice.
     floorLevel += (level - floorLevel) * (level < floorLevel ? 0.25 : talking ? 0.002 : 0.02)
     // Somebody who talks breathes; music, a game or a fan goes on. What does not
@@ -326,6 +345,11 @@ final class Ears {
 
   private var held: [AVAudioPCMBuffer] = [] // converted sound that has no recogniser yet
   private func pass(_ buffer: AVAudioPCMBuffer) {
+    if !Settings.hearing.isEmpty, kept.count < 60 * keptRate {
+      let count = Int(buffer.frameLength), step = buffer.stride
+      keptRate = Int(buffer.format.sampleRate)
+      if let data = buffer.int16ChannelData?[0] { for index in 0..<count { kept.append(data[index * step]) } } else if let data = buffer.floatChannelData?[0] { for index in 0..<count { kept.append(Int16(max(-1, min(1, data[index * step])) * 32767)) } }
+    }
     if now == nil, let one = next { next = nil; take(one) }
     guard let now else { held.append(buffer); if held.count > 400 { held.removeFirst() }; return }
     held.forEach { now.feed($0) }
@@ -335,18 +359,28 @@ final class Ears {
 
   // The sentence is over. Its best text, and the ears are free for the next one.
   func settle() async -> String {
-    let done = queue.sync { () -> Recogniser? in
-      guard sentence else { return nil }
+    let service = Settings.hearing
+    let (done, sound) = queue.sync { () -> (Recogniser?, Data?) in
+      guard sentence else { return (nil, nil) }
       sentence = false
+      let sound = service.isEmpty || kept.isEmpty ? nil : Hearing.wav(kept, rate: keptRate)
+      kept = []
       let done = now
       now = nil
       if let one = next { next = nil; take(one) }
-      return done
+      return (done, sound)
     }
     guard let done else { return "" }
+    let names = await MainActor.run { Words.shared.hints([]) }
+    async let better: Result<String, Error>? = Ears.ask(service, sound, names)
     let text = await done.finish()
     Task { try? await prepare() }
-    return text
+    guard !text.isEmpty else { return "" } // a noise, whatever the service makes of it
+    switch await better {
+    case .success(let words)?: return words.isEmpty ? text : words
+    case .failure(let error)?: await MainActor.run { onTrouble("\(error.localizedDescription) This Mac's own words were used.") }; return text
+    case nil: return text
+    }
   }
 
   func stop() {
@@ -361,6 +395,7 @@ final class Ears {
       self.format = nil
       self.before = []
       self.waiting = []
+      self.kept = []
       self.held = []
       self.sentence = false
       self.talking = false

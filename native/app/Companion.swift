@@ -124,6 +124,9 @@ final class Companion: NSObject, NSTextFieldDelegate {
     ears.onVoice = { [weak self] on in self?.voice(on) }
     ears.onLevel = { [weak self] level in self?.sign.hear(level); self?.ear.hear(level); if self?.dart.mood == .listening { self?.dart.hear(level) } }
     ears.onText = { [weak self] text in self?.heard(text) }
+    ears.onTrouble = { [weak self] why in self?.note(why) }
+    Voice.shared.trouble = { [weak self] why in self?.note(why) }
+    Voice.shared.onTalk = { [weak self] on in self?.ears.mute(on) }
     watcher.onLearn = { [weak self] words in self?.tell(learned: words) }
     NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.place() }
   }
@@ -349,6 +352,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
   func shortcut() {
     if setup.pressed() { return }
     called = Date()
+    if Voice.shared.talks { Voice.shared.hush() } // a press also means: I have heard enough
     if !working && open && ears.on { putAway(); return }
     if working && ears.on { talk(false); return }
     if !working { show(typing: true, beside: true) }
@@ -364,6 +368,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
 
   // Everything is over: the bubble closes and the pointer flies home.
   private func clear() {
+    Voice.shared.hush()
     fold?.invalidate()
     if !Settings.talk { talk(false) } // opened with the shortcut, it closes with the bubble
     kept = ""
@@ -626,7 +631,22 @@ final class Companion: NSObject, NSTextFieldDelegate {
     foldLater(7)
   }
 
-  private func halt() { if state != .resting && state != .finished { engine.send(["type": "stop"]) } }
+  private func halt() {
+    Voice.shared.hush()
+    if state != .resting && state != .finished { engine.send(["type": "stop"]) }
+  }
+
+  // ── Talking back ──
+
+  private var speaking = false // somebody talks right now
+  private var trouble = "", told: Set<String> = []
+  private func note(_ why: String) { if told.insert(why).inserted { trouble = why } }
+
+  // What was said aloud is answered aloud, unless somebody already goes on talking or writing.
+  private func answer(_ text: String) {
+    guard !Settings.voice.isEmpty, !spokenTask.isEmpty, !speaking, !written, field.stringValue.isEmpty else { return }
+    Voice.shared.say(text)
+  }
 
   // ── Talking ──
 
@@ -654,6 +674,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
   }
 
   private func voice(_ on: Bool) {
+    speaking = on
     guard ears.on else { return }
     if on && field.stringValue.isEmpty == false { fold?.invalidate() }
     watchSilence()
@@ -757,9 +778,11 @@ final class Companion: NSObject, NSTextFieldDelegate {
       ask(text, message["choices"] as? [String] ?? [])
       state = .question
       dart.layer?.pop(0.7)
+      let picks = message["choices"] as? [String] ?? []
+      answer(picks.isEmpty ? text : text + " " + picks.joined(separator: ", or ") + "?")
       // Nothing is typed until there is an answer, so the keyboard can come here.
       if !ears.on { DispatchQueue.main.async { self.write() } }
-    case "asking": state = .asking
+    case "asking": state = .asking; answer(text)
     case "setup":
       state = .resting
       open = false
@@ -770,7 +793,10 @@ final class Companion: NSObject, NSTextFieldDelegate {
       let page = Companion.permission(message["code"] as? String ?? "", text)
       showsFix = page
       problem = !done && !stopped
-      say(text.isEmpty ? done ? "Done" : "Stopped" : text)
+      if !stopped { answer(text.isEmpty ? "Done." : text) }
+      say((text.isEmpty ? done ? "Done" : "Stopped" : text) + (trouble.isEmpty ? "" : "\n\n" + trouble))
+      let extra = trouble.isEmpty ? 0.0 : 6
+      trouble = ""
       composing = false
       // Somebody is writing the next thing: the line stays, and that is all.
       if written { state = .resting; open = true; pointing = false; arrange(); return }
@@ -781,7 +807,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
       if marks <= 0 { pointing = false }
       if done, let typed = message["typed"] as? [String], !spokenTask.isEmpty, Settings.learns { watcher.watch(typed: typed, heard: spokenTask) }
       // After something you said it listens a little longer, for the next thing.
-      foldLater(marks > 0 ? marks / 1000 + 1 : page ? 60 : max(ears.on ? 10 : 0, min(16, 3.2 + Double(text.count) * 0.055 + (learnedNow.isEmpty ? 0 : 4) + (done ? 0 : 4))))
+      foldLater(marks > 0 ? marks / 1000 + 1 : page ? 60 : max(ears.on ? 10 : 0, min(16, 3.2 + Double(text.count) * 0.055 + (learnedNow.isEmpty ? 0 : 4) + (done ? 0 : 4)) + extra))
     }
     arrange()
   }
@@ -790,6 +816,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     fold?.invalidate()
     fold = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
       guard let self, !self.written else { return }
+      if Voice.shared.talks { self.foldLater(3); return }
       // Somebody is reading it.
       if self.talks && self.bubble.frame.insetBy(dx: -6, dy: -6).contains(NSEvent.mouseLocation) { self.foldLater(2); return }
       Settings.talk ? self.backToListening() : self.clear()

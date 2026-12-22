@@ -1,0 +1,277 @@
+// Speech services of your own, for people who want them. Without one everything
+// stays on this Mac.
+//
+//   Hearing   the Mac shows the words while you talk; the finished sentence goes to
+//             the service once, and its words are used. No answer in three seconds:
+//             the Mac's words count, so nothing ever waits for the network.
+//   Voice     Glide says its answer to what you said: with the Mac's own voice or
+//             with a service, which starts to talk while the rest is still coming.
+//
+// Every service is one request. To add one, add it to the list and to its switch.
+
+import AppKit
+import AVFoundation
+
+struct Service: Identifiable {
+  let id: String, name: String, page: String // where people get their key
+  static let own = "own"                     // an address that works like OpenAI's
+  static let ears = [
+    Service(id: "deepgram", name: "Deepgram", page: "https://console.deepgram.com"),
+    Service(id: "openai", name: "OpenAI", page: "https://platform.openai.com/api-keys"),
+    Service(id: "elevenlabs", name: "ElevenLabs", page: "https://elevenlabs.io/app/settings/api-keys"),
+    Service(id: "groq", name: "Groq", page: "https://console.groq.com/keys"),
+    Service(id: "assemblyai", name: "AssemblyAI", page: "https://www.assemblyai.com/dashboard"),
+    Service(id: own, name: "Another service", page: ""),
+  ]
+  static let voices = [
+    Service(id: "elevenlabs", name: "ElevenLabs", page: "https://elevenlabs.io/app/settings/api-keys"),
+    Service(id: "cartesia", name: "Cartesia", page: "https://play.cartesia.ai/keys"),
+    Service(id: "deepgram", name: "Deepgram", page: "https://console.deepgram.com"),
+    Service(id: "fish", name: "Fish Audio", page: "https://fish.audio/app/api-keys"),
+    Service(id: own, name: "Another service", page: ""),
+  ]
+  static func name(_ id: String) -> String { (ears + voices).first { $0.id == id }?.name ?? id }
+  static func key(_ id: String) -> String { testing != nil ? "test-key" : Settings.key(for: "speech " + id) }
+  static func save(_ key: String, for id: String) { if testing == nil { Settings.save(key: key, for: "speech " + id) } }
+
+  // Tests answer in the services' place.
+  static func url(_ text: String) throws -> URL {
+    guard var url = URLComponents(string: text), url.scheme == "https" || url.scheme == "http", url.host != nil else { throw Problem("The address has to start with https:// or http://.") }
+    if testing != nil, let stand = ProcessInfo.processInfo.environment["GLIDE_SPEECH"], let other = URLComponents(string: stand) { url.path = other.path + "/" + (url.host ?? "") + url.path; url.scheme = other.scheme; url.host = other.host; url.port = other.port }
+    return url.url!
+  }
+  static func own(_ path: String, _ base: String) -> String { (base.hasSuffix("/") ? String(base.dropLast()) : base) + path }
+
+  static func check(_ response: URLResponse, _ id: String) throws {
+    let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+    guard code != 200 else { return }
+    switch code {
+    case 401, 403: throw Problem("\(name(id)) did not accept the key.")
+    case 402: throw Problem("\(name(id)) wants credit on your account first.")
+    case 429: throw Problem("\(name(id)) says it is asked too often. Wait a moment.")
+    default: throw Problem("\(name(id)) could not do it (error \(code)).")
+    }
+  }
+}
+
+// ── Hearing ──────────────────────────────────────────────────────────────
+
+enum Hearing {
+  static func wav(_ samples: [Int16], rate: Int) -> Data {
+    var data = Data(capacity: 44 + samples.count * 2)
+    func add<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+    data.append(contentsOf: Array("RIFF".utf8)); add(UInt32(36 + samples.count * 2)); data.append(contentsOf: Array("WAVEfmt ".utf8)); add(UInt32(16))
+    add(UInt16(1)); add(UInt16(1)); add(UInt32(rate)); add(UInt32(rate * 2)); add(UInt16(2)); add(UInt16(16))
+    data.append(contentsOf: Array("data".utf8)); add(UInt32(samples.count * 2))
+    samples.withUnsafeBytes { data.append(contentsOf: $0) }
+    return data
+  }
+
+  // `names`: only the words somebody added or taught, never what is on the screen.
+  static func request(_ id: String, _ sound: Data, names: [String], language: String) throws -> URLRequest {
+    let key = Service.key(id), names = Array(names.filter { $0.count < 50 && !$0.contains { "<>{}[]\\\r\n".contains($0) } }.prefix(50))
+    var form: [(String, String)] = []
+    switch id {
+    case "deepgram":
+      var url = URLComponents(url: try Service.url("https://api.deepgram.com/v1/listen"), resolvingAgainstBaseURL: false)!
+      url.queryItems = [URLQueryItem(name: "model", value: "nova-3"), URLQueryItem(name: "smart_format", value: "true"), URLQueryItem(name: "language", value: language)] + names.map { URLQueryItem(name: "keyterm", value: $0) }
+      var request = post(url.url!, ["Authorization": "Token \(key)", "Content-Type": "audio/wav"])
+      request.httpBody = sound
+      return request
+    case "elevenlabs":
+      form = [("model_id", "scribe_v2"), ("language_code", language), ("tag_audio_events", "false")] + names.map { ("keyterms", $0) }
+      return multipart(try Service.url("https://api.elevenlabs.io/v1/speech-to-text"), ["xi-api-key": key], form, "file", sound)
+    case "assemblyai":
+      var config: [String: Any] = ["language_codes": [language]]
+      if !names.isEmpty { config["keyterms_prompt"] = names }
+      form = [("config", String(decoding: try JSONSerialization.data(withJSONObject: config), as: UTF8.self))]
+      return multipart(try Service.url("https://sync.assemblyai.com/v1/transcribe"), ["Authorization": key, "X-AAI-Model": "universal-3-6-pro"], form, "audio", sound)
+    case "openai":
+      form = [("model", "gpt-transcribe"), ("response_format", "json"), ("languages[]", language)] + names.map { ("keywords[]", $0) }
+      return multipart(try Service.url("https://api.openai.com/v1/audio/transcriptions"), ["Authorization": "Bearer \(key)"], form, "file", sound)
+    default:
+      let groq = id == "groq", address = groq ? "https://api.groq.com/openai/v1/audio/transcriptions" : Service.own("/audio/transcriptions", Settings.own("ears address"))
+      form = [("model", groq ? "whisper-large-v3-turbo" : Settings.own("ears model")), ("response_format", "json"), ("language", language)]
+      if !names.isEmpty { form.append(("prompt", names.prefix(25).joined(separator: ", "))) }
+      return multipart(try Service.url(address), key.isEmpty ? [:] : ["Authorization": "Bearer \(key)"], form, "file", sound)
+    }
+  }
+
+  static func read(_ id: String, _ data: Data) throws -> String {
+    guard let all = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw Problem("\(Service.name(id)) sent something that could not be read.") }
+    var text = all["text"] as? String
+    if id == "deepgram" { text = (((all["results"] as? [String: Any])?["channels"] as? [[String: Any]])?.first?["alternatives"] as? [[String: Any]])?.first?["transcript"] as? String }
+    guard let text else { throw Problem("\(Service.name(id)) sent something that could not be read.") }
+    return text.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  static func words(_ id: String, _ sound: Data, names: [String], within seconds: Double) async throws -> String {
+    let language = (Settings.language.isEmpty ? Locale.current : Locale(identifier: Settings.language)).language.languageCode?.identifier ?? "en"
+    let request = try request(id, sound, names: names, language: language)
+    return try await withThrowingTaskGroup(of: String.self) { group in
+      group.addTask { let (data, response) = try await URLSession.shared.data(for: request); try Service.check(response, id); return try read(id, data) }
+      group.addTask { try await Task.sleep(nanoseconds: UInt64(seconds * 1e9)); throw Problem("\(Service.name(id)) took too long.") }
+      defer { group.cancelAll() }
+      do { return try await group.next()! } catch let problem as Problem { throw problem } catch { throw Problem("\(Service.name(id)) could not be reached.") }
+    }
+  }
+
+  static func post(_ url: URL, _ headers: [String: String]) -> URLRequest {
+    var request = URLRequest(url: url, timeoutInterval: 20)
+    request.httpMethod = "POST"
+    headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+    return request
+  }
+
+  private static func multipart(_ url: URL, _ headers: [String: String], _ form: [(String, String)], _ file: String, _ sound: Data) -> URLRequest {
+    let edge = "glide-\(UUID().uuidString)"
+    var request = post(url, headers), body = Data()
+    request.setValue("multipart/form-data; boundary=\(edge)", forHTTPHeaderField: "Content-Type")
+    for (name, value) in form { body.append(Data("--\(edge)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8)) }
+    body.append(Data("--\(edge)\r\nContent-Disposition: form-data; name=\"\(file)\"; filename=\"sentence.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8))
+    body.append(sound)
+    body.append(Data("\r\n--\(edge)--\r\n".utf8))
+    request.httpBody = body
+    return request
+  }
+}
+
+// ── Voice ────────────────────────────────────────────────────────────────
+
+final class Voice: NSObject, AVSpeechSynthesizerDelegate {
+  static let shared = Voice()
+  var onTalk: (Bool) -> Void = { _ in }   // while it talks, Glide does not listen to itself
+  var trouble: (String) -> Void = { _ in }
+  private(set) var talks = false { didSet { if talks != oldValue { onTalk(talks) } } }
+  private var mac: AVSpeechSynthesizer?
+  private var engine: AVAudioEngine?, player: AVAudioPlayerNode?
+  private var job: Task<Void, Never>?
+  private static let rate = 24000.0
+
+  func say(_ text: String, with id: String = Settings.voice, failed: ((String) -> Void)? = nil, done: ((Double) -> Void)? = nil) {
+    hush()
+    let text = Voice.short(text)
+    guard !id.isEmpty, !text.isEmpty else { return }
+    talks = true
+    if id == "mac" { speak(text); done?(0); return }
+    let began = Date()
+    job = Task { @MainActor [weak self] in
+      do { try await self?.stream(text, id) { done?(Date().timeIntervalSince(began)) } } catch {
+        guard !Task.isCancelled, let self else { return }
+        self.close()
+        let why = (error as? Problem)?.text ?? "\(Service.name(id)) could not be reached."
+        if let failed { self.talks = false; failed(why) } else { self.trouble(why); self.speak(text) } // it still answers
+      }
+    }
+  }
+
+  func hush() {
+    job?.cancel()
+    job = nil
+    mac?.delegate = nil
+    mac?.stopSpeaking(at: .immediate)
+    mac = nil
+    close()
+    talks = false
+  }
+
+  // Nobody wants a page read out: the first sentences.
+  static func short(_ text: String) -> String {
+    let plain = text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
+    guard plain.count > 280 else { return plain }
+    let start = String(plain.prefix(280))
+    if let end = start.lastIndex(where: { ".!?".contains($0) }), start.distance(from: start.startIndex, to: end) > 60 { return String(start[...end]) }
+    return start + "…"
+  }
+
+  private func speak(_ text: String) {
+    if testing != nil { FileHandle.standardError.write(Data("mac says: \(text)\n".utf8)); talks = false; return }
+    let mac = AVSpeechSynthesizer(), words = AVSpeechUtterance(string: text)
+    words.voice = AVSpeechSynthesisVoice(language: Settings.language.isEmpty ? AVSpeechSynthesisVoice.currentLanguageCode() : Settings.language.replacingOccurrences(of: "_", with: "-"))
+    mac.delegate = self
+    self.mac = mac
+    talks = true
+    mac.speak(words)
+  }
+  func speechSynthesizer(_ mac: AVSpeechSynthesizer, didFinish words: AVSpeechUtterance) { DispatchQueue.main.async { if self.mac === mac { self.mac = nil; self.talks = false } } }
+
+  // 24 kHz, 16 bit, one channel, from every service.
+  static func request(_ id: String, _ text: String, free: Bool = false) throws -> URLRequest {
+    let key = Service.key(id), chosen = Settings.own("voice \(id)")
+    let url: String, headers: [String: String], body: [String: Any]
+    switch id {
+    case "elevenlabs":
+      url = "https://api.elevenlabs.io/v1/text-to-speech/\(chosen.isEmpty ? "JBFqnCBsd6RMkjVDRZzb" : chosen.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")/stream?output_format=pcm_24000"
+      headers = ["xi-api-key": key]
+      body = ["text": text, "model_id": "eleven_flash_v2_5"]
+    case "cartesia":
+      url = "https://api.cartesia.ai/tts/bytes"
+      headers = ["Authorization": "Bearer \(key)", "Cartesia-Version": "2026-08-14"]
+      body = ["model_id": "sonic-3.6", "transcript": text, "voice": ["id": chosen.isEmpty ? "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4" : chosen], "output_format": ["container": "raw", "encoding": "pcm_s16le", "sample_rate": 24000]]
+    case "deepgram":
+      url = "https://api.deepgram.com/v1/speak?model=\(chosen.isEmpty ? "aura-2-thalia-en" : chosen.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed) ?? "")&encoding=linear16&sample_rate=24000&container=none"
+      headers = ["Authorization": "Token \(key)"]
+      body = ["text": text]
+    case "fish":
+      url = "https://api.fish.audio/v1/tts"
+      headers = ["Authorization": "Bearer \(key)", "model": free ? "s3-pro-free" : "s3-pro"]
+      var all: [String: Any] = ["text": text, "format": "pcm", "sample_rate": 24000, "latency": "low"]
+      if !chosen.isEmpty { all["reference_id"] = chosen }
+      body = all
+    default:
+      url = Service.own("/audio/speech", Settings.own("voice address"))
+      headers = key.isEmpty ? [:] : ["Authorization": "Bearer \(key)"]
+      body = ["model": Settings.own("voice model"), "input": text, "voice": chosen, "response_format": "pcm"]
+    }
+    var request = Hearing.post(try Service.url(url), headers)
+    request.timeoutInterval = 6
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.httpBody = try JSONSerialization.data(withJSONObject: body)
+    return request
+  }
+
+  @MainActor private func stream(_ text: String, _ id: String, _ first: () -> Void) async throws {
+    var (bytes, response) = try await URLSession.shared.bytes(for: Voice.request(id, text))
+    if id == "fish", (response as? HTTPURLResponse)?.statusCode == 402 { (bytes, response) = try await URLSession.shared.bytes(for: Voice.request(id, text, free: true)) }
+    try Service.check(response, id)
+    var part = [UInt8](), began = false, heard = 0
+    part.reserveCapacity(9600)
+    for try await byte in bytes {
+      part.append(byte)
+      guard part.count >= (began ? 4800 : 7200) else { continue }
+      if !began { if part.starts(with: Array("RIFF".utf8)) { part.removeFirst(44) }; try open(); began = true; first() }
+      heard += play(part)
+      part.removeAll(keepingCapacity: true)
+    }
+    try Task.checkCancellation()
+    if !began { guard part.count > 1000 else { throw Problem("\(Service.name(id)) sent no sound.") }; if part.starts(with: Array("RIFF".utf8)) { part.removeFirst(44) }; try open(); first() }
+    heard += play(part)
+    guard let player, let end = AVAudioPCMBuffer(pcmFormat: AVAudioFormat(standardFormatWithSampleRate: Voice.rate, channels: 1)!, frameCapacity: 2400) else { return }
+    end.frameLength = 2400 // a breath of silence, so the last sound is not cut
+    await player.scheduleBuffer(end, completionCallbackType: .dataPlayedBack)
+    if testing != nil { FileHandle.standardError.write(Data("said \(id) \(heard)\n".utf8)) }
+    if !Task.isCancelled { close(); talks = false }
+  }
+
+  private func open() throws {
+    let engine = AVAudioEngine(), player = AVAudioPlayerNode()
+    engine.attach(player)
+    engine.connect(player, to: engine.mainMixerNode, format: AVAudioFormat(standardFormatWithSampleRate: Voice.rate, channels: 1))
+    if testing != nil { engine.mainMixerNode.outputVolume = 0 } // tests are silent
+    try engine.start()
+    player.play()
+    (self.engine, self.player) = (engine, player)
+  }
+
+  private func play(_ bytes: [UInt8]) -> Int {
+    let count = bytes.count / 2
+    guard count > 0 else { return 0 }
+    guard let player, let buffer = AVAudioPCMBuffer(pcmFormat: AVAudioFormat(standardFormatWithSampleRate: Voice.rate, channels: 1)!, frameCapacity: AVAudioFrameCount(count)), let out = buffer.floatChannelData?[0] else { return count }
+    buffer.frameLength = AVAudioFrameCount(count)
+    for index in 0..<count { out[index] = Float(Int16(bitPattern: UInt16(bytes[2 * index]) | UInt16(bytes[2 * index + 1]) << 8)) / 32768 }
+    player.scheduleBuffer(buffer, completionHandler: nil)
+    return count
+  }
+
+  private func close() { player?.stop(); engine?.stop(); player = nil; engine = nil }
+}

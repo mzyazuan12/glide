@@ -40,7 +40,7 @@ final class Glide: NSObject, NSApplicationDelegate {
     press.setEventHandler { [weak self] in self?.companion.shortcut() }
     press.resume()
     signals = [press]
-    if testing == "settings" { companion.settings.show() } else if testing == "words" { companion.settings.show(.words) } else if testing!.hasPrefix("setup") { companion.setup.show(SetupWindow.Step(rawValue: Int(testing!.dropFirst(5)) ?? 0) ?? .welcome) } else { companion.show(typing: false) }
+    if testing == "settings" { companion.settings.show() } else if testing == "words" { companion.settings.show(.words) } else if testing == "voice" { companion.settings.show(.voice) } else if testing!.hasPrefix("setup") { companion.setup.show(SetupWindow.Step(rawValue: Int(testing!.dropFirst(5)) ?? 0) ?? .welcome) } else { companion.show(typing: false) }
     DispatchQueue.global().async { [weak self] in
       while let line = readLine() {
         guard let message = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }

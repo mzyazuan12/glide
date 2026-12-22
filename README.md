@@ -101,6 +101,17 @@ How often it got a word wrong, on 120 recordings: 40 commands full of app and pe
 
 With a pause in the middle of a sentence, 0.5 got 46 % of the words wrong and 0.6 gets 7 %. Recorded voices are clearer than people in a real room, so expect more mistakes than this.
 
+### Another ear, and a voice
+
+This Mac's own recogniser is free and offline, and Glide is quiet. Settings › Voice changes both:
+
+| | Services |
+|---|---|
+| Writes down what you say | Deepgram, OpenAI, ElevenLabs, Groq, AssemblyAI, or any address that works like OpenAI's |
+| Answers aloud when you talk to it | this Mac's voice, ElevenLabs, Cartesia, Deepgram, Fish Audio, or any address that works like OpenAI's |
+
+You need your own key for them, kept in the Mac's keychain. "Try it" says at once whether it works and how long it took. You still see your words while you talk; the service gets each finished sentence once. When it has no answer after three seconds, Glide goes on with this Mac's own words. While Glide talks it doesn't listen, and the shortcut makes it quiet.
+
 ## Pointing
 
 Ask "where do I turn off notifications?" and the pointer flies there, a yellow outline closes around the right control and a note beside it explains. Several things at once are numbered. The marks stay until you click, scroll, or the screen changes.
@@ -289,7 +300,7 @@ If a line fails, the rest of that reply is skipped, held keys are released, and 
 
 ## Privacy
 
-What you say is turned into words on your Mac. The sound never leaves it. The words go to your model with the task. The names Glide learned stay in `~/.glide/words.json` and are not sent anywhere: they only help the recogniser on your Mac.
+What you say is turned into words on your Mac. The sound never leaves it, unless you pick a speech service: then that company gets each sentence you say, and the words you added under Your words. The words go to your model with the task. The names Glide learned stay in `~/.glide/words.json` and are not sent anywhere: they only help the recogniser on your Mac.
 
 Pictures of your screen go to the AI you picked and nowhere else, and only while Glide works. Glide doesn't keep them. Tasks and the things you asked it to remember stay in `~/.glide/tasks.json`. The ready-made app asks GitHub for the newest version when it opens and every six hours, and sends nothing about you with that. Movies are only made with `--record`.
 
@@ -300,6 +311,7 @@ Pictures of your screen go to the AI you picked and nowhere else, and only while
 | `native/app/Companion.swift` | the pointer and its bubble |
 | `native/app/Ears.swift`, `Words.swift`, `Learning.swift` | listening, the words it knows, learning from your corrections |
 | `native/app/Update.swift` | finding a new version and putting it in place |
+| `native/app/Services.swift`, `VoiceSettings.swift` | speech services of your own, and answering aloud |
 | `native/app/Setup.swift`, `SettingsWindow.swift`, `Parts.swift` | the first-time setup and the settings |
 | `src/bar.js` | connects the app to the engine |
 | `native/livedesk.m` | the helper: watches the screen, reads what is written on it, moves the mouse, types, draws the marks |

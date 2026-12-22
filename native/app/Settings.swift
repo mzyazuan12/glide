@@ -39,6 +39,11 @@ enum Settings {
   static var comes: Bool { get { defaults.object(forKey: "comes") as? Bool ?? true } set { defaults.set(newValue, forKey: "comes") } }
   // The small pointer stays in its place while there is nothing to do. Off: it goes away.
   static var stays: Bool { get { defaults.object(forKey: "stays") as? Bool ?? true } set { defaults.set(newValue, forKey: "stays") } }
+  // Speech services (Services.swift). "": this Mac hears, and Glide does not talk.
+  static var hearing: String { get { defaults.string(forKey: "hearing") ?? "" } set { defaults.set(newValue, forKey: "hearing") } }
+  static var voice: String { get { defaults.string(forKey: "voice") ?? "" } set { defaults.set(newValue, forKey: "voice") } }
+  static func own(_ name: String) -> String { defaults.string(forKey: "speech " + name) ?? "" }
+  static func own(_ name: String, _ value: String) { defaults.set(value.trimmingCharacters(in: .whitespaces), forKey: "speech " + name) }
   static var learns: Bool { get { defaults.object(forKey: "learns") as? Bool ?? true } set { defaults.set(newValue, forKey: "learns") } }
   static var welcomed: Bool { get { defaults.bool(forKey: "welcomed") } set { defaults.set(newValue, forKey: "welcomed") } } // the first-time setup is done
   static func provider(_ model: String) -> String { String(model.split(separator: ":", maxSplits: 1).first ?? "") }
