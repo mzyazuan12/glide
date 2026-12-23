@@ -17,6 +17,7 @@ const { LineStream } = require("./line-stream");
 const { placeCallout, targetFrame, tipOn, flightMs, lingerMs, overlap, LABEL_SIZE, LABEL_WRAP } = require("./callouts");
 const { riskyWord, askedFor, controlLabel } = require("./safety");
 const { titleFrom } = require("./tasks");
+const { RepeatGuard } = require("./repeats");
 
 const DEFAULTS = Object.freeze({
   maxSeconds: 180,
@@ -58,6 +59,7 @@ function liveSystemPrompt({ task, picture, extraRules = "", withTasks = false, p
     "Rules:",
     `- Coordinates are pixels of the newest picture (${picture.w}x${picture.h}, origin top-left). Aim at the center of what you click.`,
     "- Earlier commands may already have worked. Check the new picture before repeating anything; never repeat an action blindly.",
+    "- Do only what the user requested, once unless they specified a count. After a close, submit, creation or deletion, stop writing and check the next picture. A new tab or item taking the old one's place is not another target. Finish with done when the requested action has run.",
     "- Drawing in an app: draw it big, 15 to 60 strokes in the right proportions, the outline first (curve for anything round), then the features that make it recognisable; look once and add what is missing.",
     "- Prefer keyboard shortcuts and typing over searching with the pointer. Use text for words; use key only for single keys and chords.",
     "- inspect, read and recall answer with the next picture, so end the reply there. Use inspect when print is too small to be sure of, read when you need exact words or the exact place of a control. Do not use them when the picture already shows enough.",
@@ -389,6 +391,9 @@ class LiveControlSession {
     this.idleReplies = 0;
     this.next = null;
     this.taskStartedAt = this.now();
+    this.guard = new RepeatGuard();
+    this.textStarted = false;
+    this.actionCounts = new Map();
     this.taskPausedMs = this.pausedMs;
     this.taskReplies = this.stats.replies;
     this.#emitTasks();
@@ -397,6 +402,12 @@ class LiveControlSession {
   // How one task ended, kept with the task.
   #finish(outcome) {
     if (!this.tasks || this.taskId == null) return;
+    // Counts make a repeat diagnosable without saving keystrokes or text.
+    if (this.actionCounts?.size) {
+      const counts = [...this.actionCounts].map(([kind, n]) => kind + " " + n);
+      if (this.model.provider) counts.unshift(this.model.provider);
+      this.tasks.log(this.taskId, "actions", counts.join(", "));
+    }
     const state = outcome.status === "done" ? "done" : outcome.status === "failed" && !/^confirm\b/i.test(outcome.summary) ? "failed" : outcome.state || "paused";
     this.tasks.log(this.taskId, "end", `${outcome.status}: ${outcome.summary}`);
     this.tasks.setState(this.taskId, state, { ended: outcome.status, ...(state === "paused" ? { reason: outcome.summary } : { summary: outcome.summary }) });
@@ -432,7 +443,7 @@ class LiveControlSession {
         if (!outcome) break; // stopped from outside
         this.#finish(outcome);
         if (outcome.status !== "switched") finished.push({ id: this.taskId, title: this.tasks?.get(this.taskId)?.title || titleFrom(this.task), status: outcome.status, summary: outcome.summary });
-        if (outcome.status === "error") break;
+        if (outcome.status === "error" || outcome.code === "repeat_blocked") break;
         const next = this.next != null ? this.tasks?.get(this.next) : this.tasks?.nextQueued();
         if (!next || this.stopped) break;
         this.pendingFeedback.push(`The task before this one ended (${outcome.status}): ${outcome.summary.slice(0, 200)}`);
@@ -731,6 +742,7 @@ class LiveControlSession {
     const kept = [];
     let chain = Promise.resolve();
     let failure = null;
+    let blocked = null;
     let terminal = null;
     let finished = false;
     let actions = 0;
@@ -741,7 +753,7 @@ class LiveControlSession {
     let brokeOff = null;
     this.taken.clear();
     const ranAt = [];
-    const gone = () => failure || this.stopped || this.turnInterrupted;
+    const gone = () => blocked || failure || this.stopped || this.turnInterrupted;
     const fail = (label, result) => {
       this.stats.failures += 1;
       if (!failure) failure = { line: label, error: result.error || result.code || "failed", code: result.code };
@@ -759,7 +771,8 @@ class LiveControlSession {
     // A long `text` line is typed as it is written, not after its newline.
     let typed = 0;
     const typeAhead = () => {
-      if (finished || failure) return;
+      // Buffer later text lines until their complete contents can be checked.
+      if (finished || failure || this.textStarted || this.listening) return;
       const words = partialText(lines.open);
       if (words.length - typed < options.typeAheadChars) return;
       const piece = words.slice(typed);
@@ -780,7 +793,8 @@ class LiveControlSession {
       if (finished || failure) return;
       lineNo += 1;
       const parsed = parseLine(line, { picture: this.picture });
-      if (typed && parsed.op === "text") parsed.text = parsed.text.slice(typed);
+      if (parsed.op === "text" || parsed.op === "paste") this.textStarted = true;
+      const partial = typed && parsed.op === "text" ? { ...parsed, text: parsed.text.slice(typed) } : null;
       typed = 0;
       if (parsed.kind === "skip") return;
       kept.push(line.trim());
@@ -828,7 +842,7 @@ class LiveControlSession {
           finished = true;
           if (!this.listening) {
             actions += 1; // waiting for an answer is not idling
-            chain = chain.then(() => { if (!failure && !this.stopped && !this.turnInterrupted) return this.#ask(parsed); });
+          chain = chain.then(() => { if (!gone()) return this.#ask(parsed); });
           }
           abort.abort();
           return;
@@ -860,13 +874,21 @@ class LiveControlSession {
               }
             }
             const begin = this.now();
-            const result = await this.#execute(parsed);
+            const result = parsed.op === "click" ? await this.#execute(parsed)
+              : await this.guard.run(parsed, { task: this.task, held: this.held }, () => this.#execute(partial || parsed));
+            if (result?.code === "repeat_blocked") {
+              blocked = { status: "paused", code: result.code, summary: result.error };
+              finished = true;
+              abort.abort();
+              return;
+            }
             this.stats.actionMs.push(this.now() - begin);
             this.stats.actions += 1;
             this.actedAt = this.now();
             if (result?.t) this.lastActionT = Math.max(this.lastActionT, result.t);
             this.#emit({ type: "action", line: label, ok: result?.ok !== false });
             if (result?.ok === false) { fail(label, result); return; }
+            if (!PASSIVE.has(parsed.op)) this.actionCounts.set(parsed.op, (this.actionCounts.get(parsed.op) || 0) + 1);
             ran += 1;
             ranAt.push(`${label.slice(0, 60)} at ${this.#helperNow().toFixed(2)}`);
             this.#trackHeld(parsed);
@@ -901,6 +923,13 @@ class LiveControlSession {
     }
     await chain;
     this.turnAbort = null;
+    if (blocked) {
+      this.stats.replies += 1;
+      return { terminal: blocked };
+    }
+    if (typed && !this.turnInterrupted && !this.stopped) {
+      return { terminal: { status: "paused", code: "repeat_blocked", summary: "Typing was interrupted. Check the text before trying again." } };
+    }
     if (late && !this.turnInterrupted && !this.stopped) brokeOff = new Error("The model did not answer in time.");
     // Nothing of this reply arrived: ask again with a fresh picture. What did
     // arrive has run, and the next message says so.
@@ -1005,7 +1034,7 @@ class LiveControlSession {
           if (!moved.ok) return moved;
         }
         const reviewed = await this.#reviewIfRisky(pointerNow());
-        if (reviewed && !reviewed.ok) return reviewed;
+        if (reviewed?.ok === false) return reviewed;
         if (reviewed?.allowed) {
           const back = await this.#afterDecision(reviewed.allowed, async (point) => {
             const moved = await desk.request({ op: "move", x: point.x, y: point.y, ms: 120 }, 3000);
@@ -1016,7 +1045,8 @@ class LiveControlSession {
         }
         // A click goes where the pointer is: not where the user just took it.
         if (this.taken.has("click")) return TAKEN;
-        return desk.request({ op: "click", button: action.button, count: action.count });
+        return this.guard.run(action, { task: this.task, point: pointerNow(), label: reviewed?.control },
+          () => desk.request({ op: "click", button: action.button, count: action.count }));
       }
       case "review": {
         if (typeof desk.review !== "function") return { ok: true, t: this.#helperNow(), note: "review unavailable" };
@@ -1354,10 +1384,13 @@ class LiveControlSession {
   // Sending, paying, deleting… waits a few seconds on screen so the user can
   // press Escape. Longer when the task never asked for that action.
   async #reviewIfRisky(point) {
-    if (!this.options.reviewRisky || !point || typeof this.desk.axAt !== "function" || typeof this.desk.review !== "function") return null;
+    if (!point || typeof this.desk.axAt !== "function") return null;
     const probe = await this.desk.axAt(point.x, point.y).catch(() => null);
     if (!probe?.ok || !probe.element) return null;
-    return this.#review({ point, label: controlLabel(probe.element), app: probe.element.appName, act: "click" });
+    const control = controlLabel(probe.element);
+    const review = this.options.reviewRisky && typeof this.desk.review === "function"
+      ? await this.#review({ point, label: control, app: probe.element.appName, act: "click" }) : null;
+    return { control, ...review };
   }
 
   // Return presses a dialog's default button, so it is reviewed like a click.

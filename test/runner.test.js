@@ -44,6 +44,15 @@ test("with every way shut it presses the game's own way out, once", () => {
   assert.ok(boards[0][1] > 8 && boards[0][1] < 70, `at ${boards[0][1]}`);
 });
 
+test("when the way out only opens a shop, it is not pressed for ever", () => {
+  const things = [0, 1, 2].map((lane) => thing(lane, "wall", 300, 400)); const runner = makeRunner(); let presses = 0; let t = 0;
+  for (let run = 0; run < 4; run += 1) {
+    let z = 0; let still = 0;
+    for (let n = 0; n < 700; n += 1) { t += 1 / 60; const numbers = look(things, { z, x: 0, h: 0, speed: 120 }, 1 / 60, { random: randomOf(4) }); if (still) numbers[1 + 3 * BINS * EACH + 3] = 0; else z += 2; runner.see(numbers, t); const key = runner.next(t); if (key) runner.did(key, t); if (key === "space") { presses += 1; still = 1; } if (z > 292) break; }
+  }
+  assert.equal(presses, 2);
+});
+
 test("whole courses without a loss when it sees well, long runs when one look in five is wrong", () => {
   for (const seed of [1, 2, 3, 4]) { const run = play({ seed, seconds: 25, fps: 30 }); assert.equal(run.by, "", JSON.stringify(run)); }
   const noisy = [1, 2, 4, 5].map((seed) => play({ seed, seconds: 25, fps: 30, sight: { miss: 0.2, mix: 0.15, shift: 2 } }).lasted);

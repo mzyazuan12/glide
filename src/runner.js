@@ -166,6 +166,9 @@
       // A picture of the game that stands still (it was caught, a box is in
       // front) is not being played: no key belongs there.
       const goes = numbers[0] > 0.02 && numbers[0] < 0.6 ? numbers[tail + 3] * 10 / numbers[0] > 35 ? 1 : 0 : me.going; me.going += (goes - me.going) * min(1, max(dt, 0.004) * 7);
+      // The way out was pressed and the game stood still at once: there is none
+      // left (it opens a shop instead). Twice in a row, and it is not tried again.
+      if (doom.watch && t - doom.at > 1.5) { doom.watch = false; doom.empty = 0; } else if (doom.watch && me.going < 0.3) { doom.watch = false; doom.empty += 1; }
       me.playing += ((me.going < 0.3 ? 0 : playing) - me.playing) * 0.3;
       if (dt > 0.6 || dt < 0) reset();
       me.t = t;
@@ -206,7 +209,7 @@
     // knows best that something stands there, these know best where exactly.
     // Do its own keys move the figure? Where they never do, it is another game.
     const answers = { asked: null, yes: 0, no: 0 };
-    const RESCUE = 0.3; const doom = { looks: 0, at: -9 };
+    const RESCUE = 0.3; const doom = { looks: 0, at: -9, watch: false, empty: 0 };
     const LOOKBACK = 1; const WAYS = [-1, 0, ...PACES];
     const fronts = [[], [], []]; const known = [[], [], []]; const tracks = [[], [], []];
     function mark(numbers, t) {
@@ -438,7 +441,7 @@
       root.lastPlan = best;
       // No way out at all: whatever the game keeps for such a moment (a board
       // that takes the blow). Looked at twice, so one bad look spends nothing.
-      if (best && best.lives < RESCUE) { doom.looks += 1; if (doom.looks >= 3 && t - doom.at > 2) { doom.at = t; doom.looks = 0; return "space"; } } else doom.looks = 0;
+      if (best && best.lives < RESCUE) { doom.looks += 1; if (doom.looks >= 3 && t - doom.at > 2 && doom.empty < 2) { doom.at = t; doom.looks = 0; doom.watch = true; return "space"; } } else doom.looks = 0;
       if (!best || best.act === "stay") { intent.act = ""; return ""; }
       // What was to be done in a moment is done then, though every new look
       // may find that a moment later would do as well.
