@@ -9,6 +9,14 @@ final class Engine {
   private var process: Process?
   private var input: FileHandle?
   private var pending = Data()
+  private var configured = false
+  private var awaitingKey: [[String: Any]] = []
+  private let loadKey: (String) -> Credentials.Result
+  init(loadKey: @escaping (String) -> Credentials.Result = { account in
+    testing == nil ? Credentials.login.key(account) : .value("test-key")
+  }) { self.loadKey = loadKey }
+
+  var waitingForAccess: Bool { !awaitingKey.isEmpty }
   private var idle: Timer?
   var busy = false { didSet { rest(); if !busy && stale { stale = false; stop() } } }
   private var stale = false
@@ -34,8 +42,62 @@ final class Engine {
 
   func send(_ message: [String: Any]) {
     if process == nil && !start() { return }
-    write(message)
     rest()
+    let type = message["type"] as? String ?? ""
+    // Tool discovery and opening an empty editor don't need a model secret.
+    if type == "find" || configured { write(message); return }
+    if waitingForAccess {
+      if type == "stop" { stop(); return }
+      // On dismissal or switching to typing, discard earlier dictation before
+      // it can trigger any speculative clicks. Retain explicit submissions.
+      if type == "quiet" || type == "typing" {
+        awaitingKey.removeAll { ["voice", "words", "settled"].contains($0["type"] as? String ?? "") }
+      }
+      if type == "prepare" { return }
+      if type == "words", awaitingKey.last?["type"] as? String == type { awaitingKey.removeLast() }
+      awaitingKey.append(message)
+      return
+    }
+    guard !["stop", "quiet", "typing", "compose"].contains(type) else { return }
+    let model = Settings.model, provider = Settings.provider(model)
+    let custom = provider == "custom" && Settings.valid(Settings.endpoint)
+    let endpoint = custom ? Settings.endpoint : ""
+    let account = Settings.account(provider)
+    guard Settings.needsKey(model) || custom else {
+      configure(model: model, endpoint: endpoint, key: "")
+      write(message)
+      return
+    }
+    guard let process else { return }
+    awaitingKey = [message]
+    DispatchQueue.global(qos: .userInitiated).async { [weak self, loadKey] in
+      let result = loadKey(account)
+      DispatchQueue.main.async {
+        guard let self, self.process === process else { return }
+        let messages = self.awaitingKey
+        self.awaitingKey = []
+        switch result {
+        case .value(let key): self.configure(model: model, endpoint: endpoint, key: key)
+        case .missing where custom: self.configure(model: model, endpoint: endpoint, key: "")
+        case .missing, .unavailable:
+          let text = result == .missing ? "Add a model key in Settings." : "Keychain access paused. Open Settings and click Try it to retry."
+          if messages.contains(where: { $0["type"] as? String == "check" }) {
+            self.onMessage(["type": "checked", "ok": false, "text": text])
+          }
+          if messages.contains(where: { ["submit", "settled", "words"].contains($0["type"] as? String ?? "") }) {
+            self.onMessage(["type": "state", "state": "finished", "outcome": "error", "text": text])
+          }
+          return
+        }
+        messages.forEach(self.write)
+      }
+    }
+  }
+
+  private func configure(model: String, endpoint: String, key: String) {
+    configured = true
+    write(["type": "setup", "model": model, "baseUrl": endpoint, "key": key, "effort": Settings.effort,
+           "helper": Self.folder + "/bin/livedesk", "pid": Int(getpid())])
   }
 
   private func write(_ message: [String: Any]) {
@@ -54,17 +116,15 @@ final class Engine {
     fromEngine.fileHandleForReading.readabilityHandler = { [weak self] handle in
       let data = handle.availableData
       if data.isEmpty { handle.readabilityHandler = nil; return }
-      DispatchQueue.main.async { self?.read(data) }
+      DispatchQueue.main.async { if self?.process === process { self?.read(data) } }
     }
     process.terminationHandler = { [weak self] ended in DispatchQueue.main.async { self?.gone(ended) } }
     do { try process.run() } catch { return false }
     self.process = process
     input = toEngine.fileHandleForWriting
     pending = Data()
-    let model = Settings.model, provider = Settings.provider(model)
-    let custom = provider == "custom" && Settings.valid(Settings.endpoint)
-    write(["type": "setup", "model": model, "baseUrl": custom ? Settings.endpoint : "",
-           "key": Settings.needsKey(model) || custom ? Settings.key(for: Settings.account(provider)) : "", "effort": Settings.effort, "helper": folder + "/bin/livedesk", "pid": Int(getpid())])
+    configured = false
+    awaitingKey = []
     return true
   }
 
@@ -81,6 +141,7 @@ final class Engine {
     guard ended === process else { return }
     process = nil
     input = nil
+    awaitingKey = []
     if !busy { onMessage(["type": "gone"]); if ended.terminationStatus != 0 { onMessage(["type": "state", "state": "finished", "outcome": "error", "text": "Glide's engine stopped by itself. Try again."]) } }
     if busy { busy = false; onMessage(["type": "state", "state": "finished", "outcome": "error", "text": "The engine stopped by itself. Try again."]) }
   }
@@ -96,6 +157,7 @@ final class Engine {
     idle?.invalidate()
     try? input?.close()
     input = nil
+    awaitingKey = []
     process = nil
   }
 }

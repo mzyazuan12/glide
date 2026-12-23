@@ -127,7 +127,7 @@ final class Choice: ObservableObject {
   var models: [String] { chosen?.models ?? Settings.models }
   private var spec: String { let written = model.trimmingCharacters(in: .whitespaces); return chosen.map { "\($0.id):\(written.isEmpty ? $0.models[0] : written)" } ?? (tool == Choice.own ? written : "") }
   var provider: String { Settings.provider(spec) }
-  var saved: Bool { !Settings.key(for: Settings.account(provider)).isEmpty }
+  var saved: Bool { complete && Settings.hasSavedKey(Settings.account(provider)) }
   var hasKey: Bool { !Settings.needsKey(spec) || saved }
   var complete: Bool { !tool.isEmpty && spec.contains(":") && !spec.hasSuffix(":") && (provider != "custom" || Settings.valid(Settings.endpoint)) }
   var ready: Bool { complete && Settings.model == spec && hasKey }
@@ -153,12 +153,22 @@ final class Choice: ObservableObject {
     let pasted = key.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !pasted.isEmpty, !provider.isEmpty else { return }
     guard complete else { return }
-    Settings.save(key: pasted, for: Settings.account(provider))
+    guard testing != nil || Credentials.login.save(pasted, for: Settings.account(provider)) else {
+      check = (false, "Keychain did not save the key. Unlock it and click Save to retry.")
+      return
+    }
     key = ""
     keep()
     objectWillChange.send()
   }
-  func test() { save(); checking = true; check = nil; onCheck() }
+  func test() {
+    save()
+    guard key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    Credentials.login.retry(Settings.account(provider))
+    checking = true
+    check = nil
+    onCheck()
+  }
 }
 
 struct ChoiceView: View {

@@ -33,15 +33,18 @@ final class Companion: NSObject, NSTextFieldDelegate {
 
   // ── Parts ──
   private let pointer = BubblePanel(contentRect: NSRect(origin: .zero, size: Dart.size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-  private let bubble = BubblePanel(contentRect: NSRect(x: 0, y: 0, width: 200, height: 40), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+  private let housing = NotchView()
+  private let dock = BubblePanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+  private var notch = Notch.current()
+  private var rowSize = NSSize.zero
+  private var bubble: BubblePanel { docked ? dock : floating }
+  private let floating = BubblePanel(contentRect: NSRect(x: 0, y: 0, width: 200, height: 40), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
   private let dart = Dart(), sheet = Sheet(frame: NSRect(x: 0, y: 0, width: 200, height: 40)), sign = Sign(), ear = Sign()
   private let field = Field(), line = NSTextField(wrappingLabelWithString: ""), question = NSTextField(wrappingLabelWithString: ""), learned = NSTextField(labelWithString: "")
   private let box = NSView(), stop = Pill("Stop", symbol: "stop.fill"), fix = Pill("Fix this", strong: true), undo = Pill("Undo", small: true)
   private var answerPanel: AnswerPanel?
-  private let askGlide = Pill("Ask Glide", strong: true, small: true)
-  private let preferences = Pill("Settings", small: true)
+  private let send = Pill("Send", symbol: "arrow.up", strong: true)
   private let collapse = Pill("Collapse", symbol: "chevron.up")
-  private let brand = NSTextField(labelWithString: "Glide")
   private var docked = Settings.docked
   private var choices: [Pill] = []
   private let engine = Engine(), ears = Ears(), watcher = Watcher()
@@ -66,10 +69,10 @@ final class Companion: NSObject, NSTextFieldDelegate {
     settings = SettingsWindow()
     setup = SetupWindow()
     super.init()
-    for panel in [pointer, bubble] {
+    for panel in [pointer, floating, dock] {
       panel.isOpaque = false
       panel.backgroundColor = .clear
-      panel.hasShadow = panel === bubble
+      panel.hasShadow = panel === floating
       panel.level = testing == nil ? NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1) : .normal
       panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
       panel.hidesOnDeactivate = false
@@ -80,19 +83,26 @@ final class Companion: NSObject, NSTextFieldDelegate {
     pointer.contentView = dart
     pointer.mayType = false // dragging it leaves the keyboard where it is
     pointer.acceptsMouseMovedEvents = true // so the mouse is followed over it too
-    bubble.becomesKeyOnlyIfNeeded = true // its buttons leave the keyboard where it is
+    floating.becomesKeyOnlyIfNeeded = true
+    dock.becomesKeyOnlyIfNeeded = true
+    dock.contentView = housing
+    dock.appearance = NSAppearance(named: .darkAqua)
+    dock.alphaValue = 1
+    housing.activate = { [weak self] in self?.activateDock() }
+    housing.press = { [weak self] event in
+      guard let self else { return }
+      if self.docked && !self.working && !self.pointing && self.drag(event, fromDock: true) { return }
+      self.activateDock()
+    }
+    housing.settings = { [weak self] in self?.openSettings() }
+    housing.menuFor = { [weak self] event in if let self { self.menu(event, in: self.housing) } }
     configureSurface()
-    brand.font = .systemFont(ofSize: 13, weight: .bold)
-    brand.textColor = yellow
-    brand.sizeToFit()
-    askGlide.press = { [weak self] in self?.show(typing: true) }
-    preferences.press = { [weak self] in self?.openSettings() }
+    send.press = { [weak self] in self?.submit(later: false) }
     collapse.press = { [weak self] in self?.putAway() }
 
     field.isBordered = false
     field.drawsBackground = false
     field.focusRingType = .none
-    field.font = .systemFont(ofSize: 14)
     field.cell?.wraps = true
     field.cell?.isScrollable = false
     field.cell?.usesSingleLineMode = false
@@ -107,7 +117,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     learned.textColor = .labelColor.withAlphaComponent(0.75)
     box.wantsLayer = true
     box.layer?.cornerRadius = 10
-    for view in [askGlide, brand, preferences, collapse, box, sign, ear, line, question, field, stop, fix, learned, undo] as [NSView] { view.wantsLayer = true; view.isHidden = true; sheet.addSubview(view) }
+    for view in [send, collapse, box, sign, ear, line, question, field, stop, fix, learned, undo] as [NSView] { view.wantsLayer = true; view.isHidden = true; sheet.addSubview(view) }
 
     dart.toolTip = "Click to tell Glide what to do. Drag to move it, right-click for the menu."
     dart.press = { [weak self] event in if let self, !self.drag(event) { if self.update.waits && !self.working { self.renew(); return }; self.open || self.state != .resting ? self.menu(event, in: self.dart) : self.show(typing: true) } }
@@ -123,7 +133,8 @@ final class Companion: NSObject, NSTextFieldDelegate {
     stop.press = { [weak self] in self?.halt() }
     fix.press = { [weak self] in self?.setup.show(.permissions) }
     undo.press = { [weak self] in if let self { Words.shared.undo(self.learnedNow); self.learnedNow = []; self.arrange() } }
-    settings.onSave = { [weak self] in self?.engine.renew(); self?.refreshSurface() }
+    settings.onSave = { [weak self] in self?.engine.renew() }
+    settings.onPlacement = { [weak self] in self?.refreshSurface() }
     settings.onFind = { [weak self] in self?.engine.send(["type": "find"]) }
     settings.onSetup = { [weak self] in self?.setup.show(.welcome) }
     settings.onCheck = { [weak self] in self?.engine.send(["type": "check"]) }
@@ -146,48 +157,78 @@ final class Companion: NSObject, NSTextFieldDelegate {
     Voice.shared.trouble = { [weak self] why in self?.note(why) }
     Voice.shared.onTalk = { [weak self] on in self?.ears.mute(on) }
     watcher.onLearn = { [weak self] words in self?.tell(learned: words) }
-    screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.place() }
+    screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+      guard let self, !self.closed else { return }
+      self.notch = Notch.current()
+      self.place()
+      self.arrange()
+    }
   }
 
-  // Reuse the same editor, mic, task and Stop button in both placements.
+  private func activateDock() {
+    if !docked { setDocked(true); return }
+    if working { write(); return }
+    if open && !written && state == .resting { putAway() }
+    else { show(typing: true) }
+  }
+
+  private func setDocked(_ value: Bool) {
+    if !value && !Settings.stays { Settings.stays = true }
+    Settings.defaults.set(value, forKey: "docked")
+    refreshSurface()
+  }
+
+  // Reuse the editor, microphone, task and Stop button in both placements.
   private func configureSurface() {
     sheet.removeFromSuperview()
-    sheet.frame = NSRect(origin: .zero, size: bubble.frame.size)
-    bubble.appearance = docked ? NSAppearance(named: .darkAqua) : nil
+    sheet.alphaValue = 1
+    sheet.isHidden = false
+    field.font = .systemFont(ofSize: docked ? 16 : 14)
     if docked {
-      bubble.contentView = sheet
-      sheet.wantsLayer = true
-      sheet.layer?.backgroundColor = NSColor.black.cgColor
-      sheet.layer?.cornerRadius = 16
-      sheet.layer?.cornerCurve = .continuous
-      sheet.layer?.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-      sheet.layer?.masksToBounds = true
+      floating.orderOut(nil)
+      floating.contentView = nil
+      housing.addSubview(sheet)
+      sheet.autoresizingMask = []
     } else {
-      sheet.layer?.backgroundColor = nil
-      sheet.layer?.cornerRadius = 0
-      bubble.contentView = glass(around: sheet, radius: 17)
+      sheet.frame = NSRect(origin: .zero, size: floating.frame.size)
+      floating.contentView = glass(around: sheet, radius: 17)
+      floating.contentView?.autoresizingMask = [.width, .height]
+      sheet.autoresizingMask = [.width, .height]
+      dock.ignoresMouseEvents = false
+      dock.mayType = false
     }
-    bubble.contentView?.autoresizingMask = [.width, .height]
-    sheet.autoresizingMask = [.width, .height]
   }
 
   private func refreshSurface() {
     guard !closed else { return }
     if docked != Settings.docked {
+      let editing = field.currentEditor() != nil
+      if editing { giveKeysBack() }
+      ticker.stop()
+      let bringHome = Settings.docked && here && !working && !calm
+      returning = false
       docked = Settings.docked
+      if !working { out = bringHome; flight = nil }
+      talks = false
+      rowSize = .zero
+      fitted = nil
       configureSurface()
+      place()
       arrange()
-      present(Settings.stays || open || state != .resting)
-    }
-    place(gently: !docked)
+      if bringHome { goHome() }
+      if editing { write() }
+    } else { place(gently: !docked) }
   }
 
   // ── Moving ──
 
   private var tipX = Spring(0, stiff: 900, damp: 56), tipY = Spring(0, stiff: 900, damp: 56) // the pointer's tip, from the lower left of the main screen
   private var left = Spring(0, stiff: 330, damp: 31), top = Spring(0, stiff: 330, damp: 31), wide = Spring(60, stiff: 420, damp: 34), tall = Spring(30, stiff: 420, damp: 34) // the bubble follows, a little behind
+  private var returning = false
   private var flight: (from: CGPoint, bend: CGPoint, to: CGPoint, begun: Double, seconds: Double)?
-  private lazy var ticker = Ticker(dart) { [weak self] time in self?.move(time) ?? false }
+  private var ticker: Ticker { docked ? dockTicker : pointerTicker }
+  private lazy var dockTicker = Ticker(housing) { [weak self] time in self?.move(time) ?? false }
+  private lazy var pointerTicker = Ticker(dart) { [weak self] time in self?.move(time) ?? false }
   private var tip: CGPoint { CGPoint(x: tipX.value, y: tipY.value) }
   private var goal: CGPoint { flight?.to ?? CGPoint(x: tipX.goal, y: tipY.goal) }
 
@@ -197,7 +238,10 @@ final class Companion: NSObject, NSTextFieldDelegate {
       let part = min(1, (CACurrentMediaTime() - now.begun) / now.seconds), t = CGFloat(part * part * part * (10 - 15 * part + 6 * part * part)) // slow at both ends, like a hand
       tipX.jump((1 - t) * (1 - t) * now.from.x + 2 * (1 - t) * t * now.bend.x + t * t * now.to.x)
       tipY.jump((1 - t) * (1 - t) * now.from.y + 2 * (1 - t) * t * now.bend.y + t * t * now.to.y)
-      if part >= 1 { flight = nil }
+      if part >= 1 {
+        flight = nil
+        if returning { land() }
+      }
     } else { tipX.step(time); tipY.step(time) }
     follow()
     for spring in [\Companion.left, \.top, \.wide, \.tall] { self[keyPath: spring].step(time) }
@@ -209,15 +253,38 @@ final class Companion: NSObject, NSTextFieldDelegate {
   private func settle() {
     let test = testing != nil // tests stay off the screen, but for a hair: macOS takes no picture of a window that is all outside
     pointer.setFrameOrigin(NSPoint(x: test ? 2 - Dart.size.width : tipX.value - Dart.tip.x, y: tipY.value - Dart.tip.y))
-    if docked, let display = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.screens.first {
-      guard bubble.isVisible else { return }
-      var frame = Notch.frame(display: display.frame, visible: display.visibleFrame, inset: display.safeAreaInsets.top,
-                              size: NSSize(width: max(30, wide.value), height: max(28, tall.value)))
-      if test { frame.origin.x = 2 - frame.width }
-      if bubble.frame != frame { bubble.setFrame(frame, display: true) }
+    if docked {
+      positionDock(size: NSSize(width: wide.value, height: tall.value))
       return
     }
     if bubble.isVisible { bubble.setFrame(NSRect(x: test ? 2 - max(30, wide.value) : left.value, y: top.value - tall.value, width: max(30, wide.value), height: max(28, tall.value)), display: true) }
+  }
+
+  // Skip relayout when only the task pointer moved.
+  private struct Layout: Equatable {
+    let notch: Notch
+    let size, row: CGSize
+  }
+  private var fitted: Layout?
+  private func positionDock(size: NSSize? = nil) {
+    guard let notch, docked || (notch.attached && Settings.stays) else {
+      if dock.isVisible { dock.orderOut(nil) }
+      return
+    }
+    var frame = notch.frame(size ?? notch.compact)
+    if testing != nil { frame.origin.x = 2 - frame.width }
+    if dock.frame != frame { dock.setFrame(frame, display: false) }
+    let row = docked ? rowSize : .zero
+    let layout = Layout(notch: notch, size: frame.size, row: row)
+    if fitted != layout {
+      housing.fit(notch, sheet: docked ? sheet : nil, row: row)
+      fitted = layout
+    }
+    housing.showPointer(docked && !out, listening: ears.on)
+    if !dock.isVisible {
+      dock.displayIfNeeded()
+      if testing != nil { dock.orderBack(nil); note("notch", dock) } else { dock.orderFrontRegardless() }
+    }
   }
 
   // The bubble hangs right under the pointer, on the screen the pointer is on.
@@ -251,13 +318,20 @@ final class Companion: NSObject, NSTextFieldDelegate {
     return NSRect(x: area.minX + 14, y: area.minY + 36, width: max(1, area.width - 14 - 38), height: max(1, area.height - 36 - 14))
   }
   private var home: CGPoint {
+    if docked, let notch { return notch.tip }
     guard let screen = out ? NSScreen.screens.first : Companion.screen(at: tip) else { return tip }
     let room = Companion.room(screen), spot = Settings.spot
     return CGPoint(x: room.minX + spot.x * room.width, y: room.minY + spot.y * room.height)
   }
 
   private func place(gently: Bool = false) {
-    if docked { settle() }
+    if docked {
+      if let notch {
+        let size = notch.size(for: rowSize)
+        wide.jump(size.width); tall.jump(size.height)
+      }
+      settle()
+    } else { positionDock() }
     guard !out else { return }
     if gently { fly(to: home) } else { flight = nil; tipX.jump(home.x); tipY.jump(home.y); follow(); left.jump(left.goal); top.jump(top.goal); settle() }
     present(Settings.stays || open || state != .resting)
@@ -265,14 +339,43 @@ final class Companion: NSObject, NSTextFieldDelegate {
 
   // It goes where it is dragged and rests there from then on. Near the middle
   // and the edges it lines up by itself. False if it was only a click.
-  private func drag(_ event: NSEvent) -> Bool {
-    let from = NSEvent.mouseLocation, start = tip
+  private func drag(_ event: NSEvent, fromDock: Bool = false) -> Bool {
+    guard event.type == .leftMouseDown, let source = event.window else { return false }
+    let from = source.convertPoint(toScreen: event.locationInWindow)
+    let start = fromDock ? CGPoint(x: from.x - 7, y: from.y + 8) : tip
+    var targeted = false
     var moved = false, lined = false, spot = Settings.spot
-    while let next = event.window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]), next.type == .leftMouseDragged {
-      let hand = NSEvent.mouseLocation
+    // Use each event's screen location, including the final mouse-up. Sampling
+    // the live mouse here can skip the whole gesture on a quick trackpad drag.
+    var released = false
+    while !released, let next = source.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+      released = next.type == .leftMouseUp
+      let hand = next.window?.convertPoint(toScreen: next.locationInWindow) ?? next.locationInWindow
       if !moved && hypot(hand.x - from.x, hand.y - from.y) < 4 { continue }
-      moved = true
       guard let screen = Companion.screen(at: hand) else { continue }
+      let inside = notch?.target.contains(hand) == true
+      if fromDock && !moved && inside {
+        if released { return true }
+        continue
+      }
+      if fromDock && !moved {
+        returning = false
+        flight = nil
+        out = true
+        present(true)
+      }
+      moved = true
+      if inside != targeted {
+        targeted = inside
+        housing.showPointer(false, targeted: inside)
+        if inside { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
+      }
+      if inside, let notch {
+        flight = nil
+        tipX.jump(notch.tip.x); tipY.jump(notch.tip.y)
+        settle()
+        continue
+      }
       let room = Companion.room(screen), to = CGPoint(x: start.x + hand.x - from.x, y: start.y + hand.y - from.y)
       let corner = CGPoint(x: Companion.lined(to.x, [room.minX, room.midX, room.maxX], room.minX, room.maxX), y: Companion.lined(to.y, [room.minY, room.maxY], room.minY, room.maxY))
       let now = corner.x != to.x || corner.y != to.y
@@ -284,7 +387,17 @@ final class Companion: NSObject, NSTextFieldDelegate {
       _ = move(1 / 60)
       spot = CGPoint(x: (corner.x - room.minX) / room.width, y: (corner.y - room.minY) / room.height)
     }
-    if moved { Settings.spot = spot; out = false; ticker.start() }
+    if moved {
+      out = false
+      if targeted {
+        if state == .resting && !written && !ears.on { open = false; giveKeysBack() }
+        if !docked { setDocked(true) } else { place(); arrange() }
+      } else {
+        Settings.spot = spot
+        if fromDock { setDocked(false) }
+      }
+      ticker.start()
+    }
     return moved
   }
 
@@ -297,6 +410,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
   private var here = false // the pointer is up
   private func present(_ requested: Bool) {
     guard !closed else { return }
+    if docked { housing.showPointer(!out, listening: ears.on) }
     let on = requested && (!docked || out)
     guard on != here else { return }
     here = on
@@ -310,6 +424,21 @@ final class Companion: NSObject, NSTextFieldDelegate {
 
   private var talks = false // the bubble is up
   private func speak(_ on: Bool, size: NSSize) {
+    if docked {
+      rowSize = on ? size : .zero
+      guard let notch else { return }
+      let target = notch.size(for: rowSize)
+      // Order the first frame at the final screen coordinates. Only subsequent
+      // transitions animate, always with the same top edge and camera center.
+      if !dock.isVisible || calm {
+        wide.jump(target.width); tall.jump(target.height)
+      } else {
+        wide.goal = target.width; tall.goal = target.height
+      }
+      settle()
+      if !wide.still || !tall.still { ticker.start() }
+      return
+    }
     if on {
       // Growing, it keeps up with the words; shrinking, it takes its time.
       for (spring, goal) in [(\Companion.wide, size.width), (\Companion.tall, size.height)] {
@@ -332,7 +461,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
       talks = false
       wide.goal = 40
       tall.goal = 28
-      NSAnimationContext.runAnimationGroup({ $0.duration = 0.15; bubble.animator().alphaValue = 0 }, completionHandler: { [weak self] in if let self, !self.talks { self.bubble.orderOut(nil) } })
+      NSAnimationContext.runAnimationGroup({ $0.duration = 0.15; bubble.animator().alphaValue = 0 }, completionHandler: { [weak self] in if let self, !self.talks { self.floating.orderOut(nil) } })
     }
     follow()
     ticker.start()
@@ -349,7 +478,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     guard !Settings.model.isEmpty else { setup.show(.tool); return }
     fold?.invalidate()
     if state == .finished { state = .resting; line.stringValue = ""; learnedNow = []; problem = false }
-    if !here && !out { place() }
+    if !here && !out && (!docked || !dock.isVisible) { place() }
     if !docked && beside && Settings.comes && !working {
       let mouse = NSEvent.mouseLocation, area = (Companion.screen(at: mouse)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)).insetBy(dx: 24, dy: 40)
       let to = CGPoint(x: min(max(mouse.x + 22, area.minX), area.maxX), y: min(max(mouse.y - 16, area.minY), area.maxY))
@@ -383,7 +512,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     ask("Glide \(new.version) is here. You have \(Update.version).", ["Update", "Not now"])
     choices[0].press = { [weak self] in self?.renew() }
     choices[1].press = { [weak self] in self?.clear() }
-    if !here && !out { place() }
+    if !here && !out && (!docked || !dock.isVisible) { place() }
     present(true)
     arrange()
   }
@@ -456,9 +585,26 @@ final class Companion: NSObject, NSTextFieldDelegate {
   private func goHome() {
     guard out else { present(Settings.stays); return }
     let to = home
-    out = false
-    if Settings.stays && !docked { fly(to: to) } else { present(false) }
+    if docked {
+      if here && !calm && hypot(to.x - tip.x, to.y - tip.y) > 2 {
+        returning = true
+        fly(to: to, ms: 280)
+      } else { land() }
+    } else {
+      out = false
+      if Settings.stays { fly(to: to) } else { present(false) }
+    }
     watchMouse()
+  }
+
+  private func land() {
+    returning = false
+    flight = nil
+    out = false
+    tipX.jump(home.x); tipY.jump(home.y)
+    here = false
+    pointer.orderOut(nil)
+    housing.showPointer(true, listening: ears.on)
   }
 
   private func begin(with task: String) {
@@ -502,7 +648,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     guard !closed else { return }
     let listening = ears.on || pretend
     dart.mood = state == .running ? .thinking : listening ? .listening : .still
-    let all = [askGlide, brand, preferences, collapse, box, sign, ear, line, question, field, stop, fix, learned, undo] + choices as [NSView]
+    let all = [send, collapse, box, sign, ear, line, question, field, stop, fix, learned, undo] + choices as [NSView]
     var shown: [NSView] = [], size = NSSize(width: 0, height: 0)
     func put(_ view: NSView, _ x: CGFloat, _ y: CGFloat, _ wide: CGFloat? = nil, _ tall: CGFloat? = nil) {
       view.frame = NSRect(x: x, y: y, width: wide ?? view.frame.width, height: tall ?? view.frame.height)
@@ -517,8 +663,9 @@ final class Companion: NSObject, NSTextFieldDelegate {
     case .resting, .listening:
       sign.kind = listening ? .wave : .microphone
       put(sign, 9, 8)
-      let words = fieldSize(Companion.widest - 38 - 14, least: docked ? 244 : 158)
-      put(field, 35, 10, words.width, words.height)
+      let words = docked ? fieldSize(358, least: 358) : fieldSize(Companion.widest - 52, least: 158)
+      put(field, docked ? 42 : 35, docked ? 9 : 10, words.width, words.height)
+      if docked { put(written ? send : collapse, field.frame.maxX + 10, 8) }
       size = NSSize(width: size.width + 12, height: size.height + 11)
     case .running where pointing && !listening && !written: break
     case .running:
@@ -588,21 +735,6 @@ final class Companion: NSObject, NSTextFieldDelegate {
       }
       size = NSSize(width: size.width + 14, height: y)
     }
-    if docked && (state == .resting || !shown.isEmpty) {
-      if shown.isEmpty {
-        put(askGlide, 8, 5)
-        put(preferences, askGlide.frame.maxX + 8, 5)
-        size = NSSize(width: preferences.frame.maxX + 8, height: 33)
-      } else {
-        let width = max(300, size.width), height = size.height + 31
-        for view in shown { view.frame.origin.y += 31 }
-        put(brand, 15, 8)
-        let canCollapse = state == .resting && !written
-        if canCollapse { put(collapse, width - 31, 5) }
-        put(preferences, width - preferences.frame.width - (canCollapse ? 37 : 10), 5)
-        size = NSSize(width: width, height: height)
-      }
-    }
     for view in all where view.isHidden != !shown.contains(view) {
       view.isHidden = !shown.contains(view)
       if !view.isHidden && !calm {
@@ -650,7 +782,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     if field.currentEditor() != nil { bubble.makeFirstResponder(nil) }
     guard bubble.isKeyWindow else { return }
     bubble.orderOut(nil)
-    if talks { bubble.orderFrontRegardless() }
+    if docked || talks { bubble.orderFrontRegardless() }
   }
 
   // ── Typing ──
@@ -734,7 +866,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
 
   private func halt() {
     Voice.shared.hush()
-    if state != .resting && state != .finished { engine.send(["type": "stop"]) }
+    if engine.waitingForAccess || (state != .resting && state != .finished) { engine.send(["type": "stop"]) }
   }
 
   // ── Talking back ──
@@ -789,7 +921,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     guard ears.on else { return }
     let sentence = Words.shared.fix(text, names: Names.known), words = kept + sentence
     if written { guard field.stringValue.isEmpty else { return }; written = false } // somebody typed: that stays
-    if !words.isEmpty { fold?.invalidate(); answerPanel?.dismiss() }
+    if !words.isEmpty { fold?.invalidate(); answerPanel?.dismiss(); if docked && state == .resting { open = true } }
     if state == .finished && !words.isEmpty { line.stringValue = ""; learnedNow = []; problem = false; open = true; state = .resting }
     field.stringValue = words
     spoken = words
@@ -831,7 +963,9 @@ final class Companion: NSObject, NSTextFieldDelegate {
     case "cursor":
       guard let x = message["x"] as? Double, let y = message["y"] as? Double else { break }
       let to = Companion.here(x, y)
+      returning = false
       out = true
+      if docked { housing.showPointer(false) }
       if let ms = message["fly"] as? Double { if !pointing { pointing = true; arrange() }; fly(to: to, ms: ms); break }
       if pointing { pointing = false; arrange() }
       present(true)
@@ -937,12 +1071,12 @@ final class Companion: NSObject, NSTextFieldDelegate {
       guard let self, !self.written else { return }
       if Voice.shared.talks { self.foldLater(3); return }
       // Somebody is reading it.
-      if self.talks && self.bubble.frame.insetBy(dx: -6, dy: -6).contains(NSEvent.mouseLocation) { self.foldLater(2); return }
+      if (self.talks || self.docked) && self.bubble.frame.insetBy(dx: -6, dy: -6).contains(NSEvent.mouseLocation) { self.foldLater(2); return }
       Settings.talk && self.ears.on ? self.backToListening() : self.clear()
     }
   }
 
-  private func backToListening() { line.stringValue = ""; learnedNow = []; problem = false; pointing = false; state = .resting; open = true; arrange(); goHome() }
+  private func backToListening() { line.stringValue = ""; learnedNow = []; problem = false; pointing = false; state = .resting; open = !docked; arrange(); goHome() }
 
   private func ask(_ text: String, _ answers: [String]) {
     question.stringValue = text
@@ -1014,8 +1148,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     NSMenu.popUpContextMenu(menu, with: event, for: view)
   }
   @objc private func menuDock() {
-    Settings.defaults.set(!docked, forKey: "docked")
-    refreshSurface()
+    setDocked(!docked)
   }
   @objc private func menuOpen() { show(typing: true) }
   @objc private func menuSpot(_ item: NSMenuItem) { Settings.spot = Settings.spots[item.tag].at; out = false; present(true); fly(to: home) }
@@ -1023,16 +1156,30 @@ final class Companion: NSObject, NSTextFieldDelegate {
   @objc private func openWords() { settings.show(.words) }
   @objc private func openSetup() { setup.show(.welcome) }
   @objc private func menuTalk() { Settings.talk = !(ears.on && Settings.talk); if Settings.talk { show(typing: false); if !Ears.canResume { talk(true) } } else { talk(false) }; watchSilence() }
-  @objc private func menuStays() { Settings.stays.toggle(); if state == .resting && !open { present(Settings.stays) } }
+  @objc private func menuStays() { Settings.stays.toggle(); if state == .resting && !open { place() } }
   @objc private func menuQuit() { onClose() }
   @objc private func menuExit() { NSApp.terminate(nil) }
 
   // Glide was opened.
   func start(_ reason: GlideSession.Open) {
+    if docked { place(); arrange() } else { positionDock() }
+    if testing == nil && notch?.attached != true {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { [weak self] in
+        guard let self, !self.closed, let refreshed = Notch.current(),
+              self.notch == nil || refreshed.attached else { return }
+        self.notch = refreshed
+        self.place()
+        self.arrange()
+      }
+    }
     update.start()
     guard Settings.welcomed || testing != nil else { setup.show(); return }
     if Settings.model.isEmpty { setup.show(.tool); return }
     if reason == .shortcut { shortcut(); return }
+    if docked && reason == .launch {
+      if Settings.talk && Ears.canResume { talk(true) }
+      return
+    }
     place()
     show(typing: reason == .reopen)
     if reason == .launch { foldLater(4) }
@@ -1074,7 +1221,8 @@ final class Companion: NSObject, NSTextFieldDelegate {
     answerPanel = nil
     settings.close()
     setup.close()
-    bubble.orderOut(nil)
+    floating.orderOut(nil)
+    dock.orderOut(nil)
     pointer.orderOut(nil)
   }
 }

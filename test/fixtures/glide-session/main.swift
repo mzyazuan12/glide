@@ -54,20 +54,66 @@ for suggestion in ["", "Open Notes", "Find a packing list"] {
   precondition(submitted == [suggestion])
 }
 
+// Attached windows reach the top pixel, including when the menu bar hides.
+// The camera can be off-center on a display with another display to its left.
 for origin in [CGPoint.zero, CGPoint(x: -1728, y: 910), CGPoint(x: 700, y: -1117)] {
-  for top in [0, 24, 38] {
-    for inset in [CGFloat(0), 38] {
-      let display = CGRect(origin: origin, size: CGSize(width: 1728, height: 1117))
-      var area = display
-      area.size.height -= CGFloat(top)
-      for size in [CGSize(width: 174, height: 33), CGSize(width: 300, height: 72), CGSize(width: 319, height: 400)] {
-        let rect = Notch.frame(display: display, visible: area, inset: inset, size: size)
-        precondition(area.contains(rect) && rect.maxY <= display.maxY - inset)
-        precondition(abs(rect.midX - display.midX) <= 0.5)
+  let display = CGRect(origin: origin, size: CGSize(width: 1728, height: 1117))
+  for top: CGFloat in [0, 24, 38] {
+    var area = display
+    area.size.height -= top
+    let boot = Notch(display: display, visible: area, inset: 0, builtIn: true)
+    precondition(boot.attached == (top >= 32))
+    let flat = Notch(display: display, visible: area, inset: 0)
+    precondition(!flat.attached && flat.frame(flat.compact).maxY == area.maxY - 6)
+    for inset: CGFloat in [32, 37, 38] {
+      let left = CGRect(x: display.minX, y: display.maxY - inset, width: 769, height: inset)
+      let right = CGRect(x: display.minX + 975, y: left.minY, width: 753, height: inset)
+      let notch = Notch(display: display, visible: area, inset: inset, left: left, right: right)
+      let idle = notch.frame(notch.size(for: .zero))
+      precondition(notch.attached && notch.cameraWidth == 206 && idle.height == inset)
+      precondition(idle.minX + Notch.inset + 18 <= left.maxX && idle.maxX - Notch.inset - 18 >= right.minX)
+      precondition(notch.target.contains(notch.tip))
+      precondition(notch.target.contains(CGPoint(x: idle.midX, y: idle.minY - 16)))
+      precondition(!notch.target.contains(CGPoint(x: idle.midX, y: idle.minY - 35)))
+      for row in [CGSize.zero, CGSize(width: 444, height: 41), CGSize(width: 319, height: 400)] {
+        let frame = notch.frame(notch.size(for: row))
+        precondition(display.contains(frame) && frame.maxY == display.maxY)
+        precondition(frame.midX == (left.maxX + right.minX) / 2 && frame.height >= inset + row.height)
+        precondition(area.contains(flat.frame(flat.size(for: row))))
       }
+      let fallback = Notch(display: display, visible: area, inset: inset)
+      precondition(fallback.attached && fallback.center == display.midX && fallback.frame(fallback.compact).maxY == display.maxY)
     }
   }
 }
+
+// Fake Keychain. Rendering, simultaneous callers, cancellation, deliberate
+// retry and replacement never read or modify a real login keychain.
+var inspections = 0, reads = 0, allowed = false
+let store = Credentials(inspect: { name in
+  inspections += 1
+  return name == "provider"
+}, read: { name in
+  reads += 1
+  if name == "none" { return .missing }
+  return allowed ? .value(name) : .unavailable
+}, write: { _, key in key != "reject" })
+for _ in 0..<500 { precondition(store.contains("provider")) }
+precondition(inspections == 1 && reads == 0)
+DispatchQueue.concurrentPerform(iterations: 50) { _ in precondition(store.key("provider") == .unavailable) }
+precondition(reads == 1)
+allowed = true
+precondition(store.key("provider") == .unavailable)
+store.retry("provider")
+DispatchQueue.concurrentPerform(iterations: 50) { _ in precondition(store.key("provider") == .value("provider")) }
+precondition(reads == 2)
+store.retry("provider")
+precondition(store.key("provider") == .value("provider") && reads == 2)
+precondition(store.key("speech provider") == .value("speech provider"))
+precondition(store.key("none") == .missing && !store.contains("none"))
+precondition(store.save("updated", for: "provider"))
+precondition(!store.save("reject", for: "provider") && store.key("provider") == .value("updated"))
+precondition(store.key("speech provider") == .value("speech provider") && reads == 4)
 precondition(Notch.isAnswer(task: "What's my name", text: "Sam", actions: 1))
 precondition(Notch.isAnswer(task: "Tell me about my meeting", text: "Friday at noon.", actions: 3))
 precondition(Notch.isAnswer(task: "Read this", text: String(repeating: "a",count: 120), actions: 2))
@@ -90,10 +136,67 @@ precondition(SpeechGate.join("I", "’ll") == "I’ll")
 precondition(SpeechGate.join("Notes", ", please") == "Notes, please")
 precondition(SpeechGate.join("お", "はよう") == "おはよう")
 
-enum Engine { static var folder: String { CommandLine.arguments[1] } }
 struct Problem: Error { let text: String; init(_ text: String) { self.text = text } }
 precondition(testing != nil)
 precondition(Settings.providers.count >= 19)
+Settings.defaults.setVolatileDomain(["model": "deepseek:fixture"], forName: UserDefaults.argumentDomain)
+func waitFor(_ condition: () -> Bool) {
+  let end = Date(timeIntervalSinceNow: 3)
+  while !condition() && Date() < end { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01)) }
+  precondition(condition())
+}
+let gateKey = DispatchSemaphore(value: 0)
+var attempts = 0
+let fixture = Credentials(inspect: { _ in true }, read: { account in
+  precondition(account == "deepseek")
+  attempts += 1
+  precondition(gateKey.wait(timeout: .now() + 4) == .success)
+  return attempts == 1 ? .unavailable : .value("fixture-key")
+}, write: { _,_ in false })
+let engine = Engine(loadKey: fixture.key)
+var received: [String] = []
+engine.onMessage = { event in
+  precondition(event["valid"] as? Bool != false)
+  received.append(event["type"] as! String)
+}
+engine.prime()
+engine.send(["type": "find"])
+waitFor { received == ["find"] }
+precondition(!engine.waitingForAccess && attempts == 0)
+engine.send(["type":"prepare"])
+engine.send(["type":"submit", "text":"discard this"])
+gateKey.signal()
+waitFor { received.last == "state" }
+engine.send(["type":"check"])
+waitFor { received.last == "checked" }
+precondition(attempts == 1)
+fixture.retry("deepseek")
+engine.send(["type":"words", "text":"discard dictated command"])
+engine.send(["type":"typing"])
+engine.send(["type":"check"])
+gateKey.signal()
+waitFor { received.last == "check" }
+precondition(received == ["find", "state", "checked", "setup", "typing", "check"] && attempts == 2)
+engine.stop()
+engine.send(["type":"submit", "text":"first fresh command"])
+waitFor { received.last == "submit" }
+precondition(received.suffix(2) == ["setup", "submit"] && attempts == 2)
+engine.stop()
+
+// Stopping while the dialog is open must also discard its pending input.
+let canceled = Engine(loadKey: { _ in
+  precondition(gateKey.wait(timeout: .now() + 4) == .success)
+  return .value("fixture-key")
+})
+var events: [String] = []
+canceled.onMessage = { events.append($0["type"] as! String) }
+canceled.send(["type":"submit", "text":"canceled"])
+canceled.send(["type":"stop"])
+gateKey.signal()
+canceled.send(["type":"find"])
+waitFor { events.last == "find" }
+precondition(events == ["find"] && !canceled.waitingForAccess)
+canceled.stop()
 precondition(Settings.valid("https://example.com/chat/completions"))
 precondition(Settings.valid("http://127.0.0.1:8080/v1/chat/completions"))
 precondition(!Settings.valid("http://example.com/chat/completions"))

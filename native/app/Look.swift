@@ -361,7 +361,7 @@ final class Pill: NSView {
       super.init(frame: NSRect(x: 0, y: 0, width: height, height: height))
       let image = NSImageView(frame: bounds)
       image.image = NSImage(systemSymbolName: symbol, accessibilityDescription: text)?.withSymbolConfiguration(.init(pointSize: 9.5, weight: .bold))
-      image.contentTintColor = .labelColor
+      image.contentTintColor = strong ? .black : .labelColor
       addSubview(image)
       toolTip = text
     } else {

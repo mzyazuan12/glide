@@ -1,5 +1,4 @@
 import AppKit
-import Security
 
 let agentTag: Int64 = 0x474C4944 // on every event Glide sends itself (native/livedesk.m)
 let yellow = NSColor(srgbRed: 1, green: 0.839, blue: 0.039, alpha: 1)
@@ -70,20 +69,7 @@ enum Settings {
   static func provider(_ model: String) -> String { String(model.split(separator: ":", maxSplits: 1).first ?? "") }
   static func needsKey(_ model: String) -> Bool { !(["ollama", "lmstudio", "custom", ""] + ownSignIn).contains(provider(model)) }
 
-  // Keys live in the Mac's keychain, one per provider.
-  private static func item(_ provider: String) -> [CFString: Any] { [kSecClass: kSecClassGenericPassword, kSecAttrService: "Glide", kSecAttrAccount: provider] }
-  static func key(for provider: String) -> String {
-    var query = item(provider); query[kSecReturnData] = true
-    var found: CFTypeRef?
-    guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess, let data = found as? Data else { return "" }
-    return String(decoding: data, as: UTF8.self)
-  }
-  static func save(key: String, for provider: String) {
-    let data = Data(key.utf8)
-    let status = SecItemUpdate(item(provider) as CFDictionary, [kSecValueData: data] as CFDictionary)
-    if status == errSecItemNotFound {
-      var query = item(provider); query[kSecValueData] = data; query[kSecAttrLabel] = "Glide (\(provider))"
-      SecItemAdd(query as CFDictionary, nil)
-    }
+  static func hasSavedKey(_ account: String) -> Bool {
+    testing == nil && Credentials.login.contains(account)
   }
 }

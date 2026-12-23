@@ -5,7 +5,7 @@ import SwiftUI
 
 final class SettingsWindow: NSObject {
   enum Page: String, CaseIterable { case general = "General", voice = "Voice", words = "Your words", access = "Permissions" }
-  var onSave: () -> Void = {}, onFind: () -> Void = {}, onSetup: () -> Void = {}, onCheck: () -> Void = {}
+  var onPlacement: () -> Void = {}, onSave: () -> Void = {}, onFind: () -> Void = {}, onSetup: () -> Void = {}, onCheck: () -> Void = {}
   private let choice = Choice(), access = Access(), state = PageState()
   private var window: Window?
   private var closing: NSObjectProtocol?
@@ -17,7 +17,7 @@ final class SettingsWindow: NSObject {
   }
   func show(_ page: Page = .general) {
     if window == nil {
-      let window = Window("Glide Settings", NSSize(width: 520, height: 600), SettingsView(state: state, choice: choice, access: access, save: { [weak self] in self?.onSave() }, setup: { [weak self] in self?.window?.close(); self?.onSetup() }))
+      let window = Window("Glide Settings", NSSize(width: 520, height: 600), SettingsView(state: state, choice: choice, access: access, save: { [weak self] in self?.onPlacement() }, setup: { [weak self] in self?.window?.close(); self?.onSetup() }))
       closing = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in self?.access.watch(false) }
       choice.onChange = { [weak self] in self?.onSave() }
       choice.onCheck = { [weak self] in self?.onCheck() }
@@ -83,7 +83,7 @@ private struct General: View {
   @State private var shortcut = Settings.shortcut
   @AppStorage("docked") private var docked = Settings.defaultDock
   @State private var comes = Settings.comes
-  @State private var stays = Settings.stays
+  @AppStorage("stays") private var stays = true
   @State private var login = SMAppService.mainApp.status == .enabled
   private var clash: String? { testing == nil ? Shortcut.owner(of: shortcut).map { "\($0) already uses \(shortcut). Pick a different one, or free it there." } : nil }
   var body: some View {
@@ -108,7 +108,7 @@ private struct General: View {
     .onChange(of: shortcut) { name in Settings.shortcut = name; if testing == nil { Shortcut.use() } }
     .onChange(of: docked) { _ in save() }
     .onChange(of: comes) { Settings.comes = $0 }
-    .onChange(of: stays) { Settings.stays = $0; save() }
+    .onChange(of: stays) { _ in save() }
     .onChange(of: login) { on in guard testing == nil else { return }; do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { login = SMAppService.mainApp.status == .enabled } }
   }
   private func row<Control: View>(_ name: String, @ViewBuilder _ control: () -> Control) -> some View { HStack { Text(name).font(.system(size: 13.5)); Spacer(); control() }.frame(minHeight: 24) }

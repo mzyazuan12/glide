@@ -38,8 +38,15 @@ struct Service: Identifiable {
     Service(id: own, name: "Another service", page: ""),
   ]
   static func name(_ id: String) -> String { (ears + voices).first { $0.id == id }?.name ?? id }
-  static func key(_ id: String) -> String { testing != nil ? "test-key" : Settings.key(for: "speech " + id) }
-  static func save(_ key: String, for id: String) { if testing == nil { Settings.save(key: key, for: "speech " + id) } }
+  static func key(_ id: String) throws -> String {
+    if testing != nil { return "test-key" }
+    switch Credentials.login.key("speech " + id) {
+    case .value(let key): return key
+    case .missing where id == own: return ""
+    case .missing: throw Problem("Add a key for \(name(id)) in Voice settings.")
+    case .unavailable: throw Problem("Keychain access paused. Click Try it in Voice settings to retry.")
+    }
+  }
 
   // Tests answer in the services' place.
   static func url(_ text: String) throws -> URL {
@@ -76,7 +83,7 @@ enum Hearing {
 
   // `names`: only the words somebody added or taught, never what is on the screen.
   static func request(_ id: String, _ sound: Data, names: [String], language: String) throws -> URLRequest {
-    let key = Service.key(id), names = Array(names.filter { $0.count < 50 && !$0.contains { "<>{}[]\\\r\n".contains($0) } }.prefix(50))
+    let key = try Service.key(id), names = Array(names.filter { $0.count < 50 && !$0.contains { "<>{}[]\\\r\n".contains($0) } }.prefix(50))
     var form: [(String, String)] = []
     switch id {
     case "openrouter":
@@ -219,7 +226,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
 
   // Raw speech is 24 kHz, signed 16-bit mono. Compressed audio uses AVAudioPlayer.
   static func request(_ id: String, _ text: String, free: Bool = false) throws -> URLRequest {
-    let key = Service.key(id), chosen = Settings.own("voice \(id)")
+    let key = try Service.key(id), chosen = Settings.own("voice \(id)")
     let url: String, headers: [String: String], body: [String: Any]
     switch id {
     case "openrouter", "groq":
@@ -280,7 +287,8 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
   }
 
   @MainActor private func stream(_ text: String, _ id: String, _ first: () -> Void) async throws {
-    let request = try Voice.request(id, text)
+    let request = try await Task.detached(priority: .userInitiated) { try Voice.request(id, text) }.value
+    try Task.checkCancellation()
     if id == "groq" || (id == "openrouter" && Settings.own("router format") != "pcm") {
       let (data, response) = try await URLSession.shared.data(for: request)
       try Task.checkCancellation()

@@ -78,7 +78,7 @@ private struct ServiceKey: View {
         if let result { Text(result.text).font(.system(size: 12)).foregroundStyle(result.ok ? Color.primary : Color.red).fixedSize(horizontal: false, vertical: true) }
       }
     }
-    .onAppear { saved = id != "mac" && !Service.key(id).isEmpty; address = Settings.own(kind + " address"); model = Settings.own(modelKey); chosen = Settings.own("voice \(id)") }
+    .onAppear { saved = id != "mac" && (testing != nil || Settings.hasSavedKey("speech " + id)); address = Settings.own(kind + " address"); model = Settings.own(modelKey); chosen = Settings.own("voice \(id)") }
     .onChange(of: address) { Settings.own(kind + " address", $0) }
     .onChange(of: model) { Settings.own(modelKey, $0); result = nil }
     .onChange(of: format) { Settings.own("router format", $0); result = nil }
@@ -89,7 +89,10 @@ private struct ServiceKey: View {
   private func keep() {
     let text = key.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { return }
-    Service.save(text, for: id)
+    guard testing != nil || Credentials.login.save(text, for: "speech " + id) else {
+      result = (false, "Keychain did not save the key. Unlock it and click Save to retry.")
+      return
+    }
     key = ""
     saved = true
     result = nil
@@ -97,6 +100,8 @@ private struct ServiceKey: View {
 
   private func attempt() {
     keep()
+    guard key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    if id != "mac" { Credentials.login.retry("speech " + id) }
     busy = true
     result = nil
     let show = { (ok: Bool, text: String) in withAnimation { busy = false; result = (ok, text) } }

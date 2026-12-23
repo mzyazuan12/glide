@@ -4,7 +4,7 @@ Glide lets an AI model use your Mac. Tell it what you want, out loud or by typin
 
 https://github.com/user-attachments/assets/c55aff81-8f23-4b7c-b17f-572c12b7ce2b
 
-Click **Ask Glide** at the top of your screen or press your shortcut, such as Option+Space. You can speak or type in the notch. **Settings** is next to the task field. If you prefer the floating pointer, turn off **Dock Glide in the notch** under Settings → General. Glide preserves an existing hidden or manually placed pointer on upgrade.
+The yellow Glide pointer rests beside the camera at the top of your screen. Click it to type, or press your shortcut, such as Option+Space, to speak. The gear opens **Settings**. Drag the pointer out to let it float. Drag it onto the camera or click the empty ring to dock it again. On displays without a camera cutout, the controls sit just below the menu bar.
 
 Try saying this out loud.
 
@@ -71,7 +71,7 @@ You can repeat setup from Settings → General.
 
 | | |
 |---|---|
-| Click Ask Glide | Type or start the microphone in the notch. |
+| Click the yellow pointer in the notch | Open the editor. Click the microphone to speak, or type and click the send arrow. |
 | Command+, in Glide | Open Settings. |
 | Your setup shortcut | Glide opens and listens. Press again to put it away or stop listening during a task. |
 | Command+Q in Glide | Stops the task, turns off the microphone and closes Glide’s windows. The app stays in the background to handle your shortcut. |
@@ -136,7 +136,7 @@ On 7 screens (5 made-up pages and Calculator and Font Book) with 123 buttons, me
 
 ## The AI it uses
 
-Click **Settings** in the notch, or right-click the floating pointer.
+Click the gear in the notch, or right-click the floating pointer.
 
 | Use | Model at first | Tried |
 |---|---|---|
@@ -148,7 +148,7 @@ Click **Settings** in the notch, or right-click the floating pointer.
 
 Glide starts the installed tool. Usage and charges depend on your account and model. [Grok Build](https://grok.com/docs) requires a signed-in `grok` CLI that supports images over ACP. Check `/usage` there. The Grok API entry uses a separate xAI key. Choosing Grok Build does not transfer plan credits to API requests. The tool only answers: its own abilities, like running commands or changing files, are switched off, and Glide closes it if it tries.
 
-**With an API key**, choose **A key of my own**, select a provider, and enter its exact vision model ID. Keys are kept in the Mac's Keychain. Model availability, access, content policies and fees vary by provider.
+**With an API key**, choose **A key of my own**, select a provider, and enter its exact vision model ID. Keys are kept in the Mac’s Keychain. Glide reuses access to each key for the current app session. If you cancel a Keychain prompt, click **Try it** for that provider to request access again. Use **Settings → Voice** for a speech key. Model availability, access, content policies and fees vary by provider.
 
 The app and CLI use the same [provider catalog](src/providers.json). It lists the endpoint and CLI key variable for each provider. Hosted providers include Anthropic, OpenAI, OpenRouter, DeepSeek, Google Gemini, xAI, Groq, Mistral, Together AI, Fireworks AI, NVIDIA NIM, Vercel AI Gateway, Hugging Face, Z.ai, Alibaba Cloud International and SiliconFlow. You can also choose Ollama, LM Studio, or **Custom** for an OpenAI-compatible server. For Custom, enter the full chat completions URL, including the path. Use HTTPS or a local loopback address. Only choose services you trust with the screenshots required to perform the task.
 

@@ -108,7 +108,7 @@ struct SetupView: View {
         case .tool: page("Which AI should steer it?", "Glide has none of its own. It asks one you already use, right on this Mac.") { ScrollView(showsIndicators: false) { ChoiceView(choice: choice).padding(.bottom, 4) } }.transition(slide)
         case .permissions: page("Let it see and click", "Glide checks what macOS already allows. You can change access in System Settings.") { AccessView(access: access) }.transition(slide)
         case .voice: page("Say something", "Try it: “Open Notes and write down three ideas for dinner.” If a word comes out wrong, click it and put it right. Glide remembers.") { VoiceView(voice: voice) }.transition(slide)
-        case .shortcut: page("Call it from anywhere", "Press the shortcut to speak or type. With the notch on, click Ask Glide or Settings at the top of your screen.") { ShortcutView(state: state) }.transition(slide)
+        case .shortcut: page("Call it from anywhere", "Click the yellow pointer in the notch to type, or press your shortcut to speak. Drag the pointer out or back in. The gear opens Settings.") { ShortcutView(state: state) }.transition(slide)
         case .ready: page("Try it", "Click a task to start it right away. Answers open near the center of your screen.") { Suggestions { state.window.finish($0) } }.transition(slide)
         }
       }
