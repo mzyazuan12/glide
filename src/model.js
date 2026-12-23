@@ -6,13 +6,8 @@
 
 const { AGENTS, createAgentModel } = require("./agents");
 
-const PRESETS = {
-  openai: { url: "https://api.openai.com/v1/chat/completions", keyEnv: "OPENAI_API_KEY" },
-  openrouter: { url: "https://openrouter.ai/api/v1/chat/completions", keyEnv: "OPENROUTER_API_KEY" },
-  deepseek: { url: "https://api.deepseek.com/chat/completions", keyEnv: "DEEPSEEK_API_KEY" },
-  ollama: { url: "http://127.0.0.1:11434/v1/chat/completions", keyEnv: "" },
-  anthropic: { url: "https://api.anthropic.com/v1/messages", keyEnv: "ANTHROPIC_API_KEY" },
-};
+const PRESETS = Object.fromEntries(require("./providers.json").map(entry => [entry.id, entry]));
+const agent = name => Object.hasOwn(AGENTS, name);
 
 // "openrouter:anthropic/claude-haiku-5.5" -> { provider, model }
 function parseModelSpec(spec) {
@@ -20,8 +15,9 @@ function parseModelSpec(spec) {
   const index = text.indexOf(":");
   if (index <= 0) throw new Error(`Use provider:model, for example openrouter:anthropic/claude-haiku-5.5 (got "${text}").`);
   const provider = text.slice(0, index).toLowerCase();
-  const model = text.slice(index + 1);
-  if (!PRESETS[provider] && !AGENTS[provider] && provider !== "custom") throw new Error(`Unknown provider "${provider}". Use ${[...Object.keys(AGENTS), ...Object.keys(PRESETS)].join(", ")} or custom.`);
+  const model = text.slice(index + 1).trim();
+  if (!model && !agent(provider)) throw new Error("Enter the model ID from the selected provider.");
+  if (!Object.hasOwn(PRESETS, provider) && !agent(provider) && provider !== "custom") throw new Error(`Unknown provider "${provider}". Use ${[...Object.keys(AGENTS), ...Object.keys(PRESETS)].join(", ")} or custom.`);
   return { provider, model };
 }
 
@@ -47,6 +43,8 @@ async function* readOpenAiSse(response, signal) {
         if (event.error) throw new Error(String(event.error.message || event.error));
         const text = event.choices?.[0]?.delta?.content;
         if (typeof text === "string" && text) yield { text };
+        if (event.type === "response.output_text.delta" && typeof event.delta === "string") yield { text: event.delta };
+        if (event.type === "response.failed") throw new Error(event.response?.error?.message || "The model stopped before answering.");
         // Anthropic Messages stream
         if (event.type === "content_block_delta" && event.delta?.type === "text_delta") yield { text: event.delta.text };
       }
@@ -76,14 +74,15 @@ function withoutThinking(model) {
   return /^claude-(haiku-5-5|sonnet-5(?!-5)|opus-5(?!-5))/.test(model) ? { type: "disabled" } : null;
 }
 
-function createModel({ spec, apiKey = "", baseUrl = "", fetchImpl = globalThis.fetch, reasoning = "" } = {}) {
+function createModel({ spec, apiKey = "", baseUrl = "", fetchImpl = globalThis.fetch, reasoning = "", useEnv = true } = {}) {
   const { provider, model } = parseModelSpec(spec);
-  if (AGENTS[provider]) return createAgentModel({ id: provider, model, effort: reasoning });
+  if (agent(provider)) return createAgentModel({ id: provider, model, effort: reasoning });
   const preset = PRESETS[provider] || {};
   const url = baseUrl || preset.url;
   if (!url) throw new Error("custom needs --base-url.");
-  const key = apiKey || (preset.keyEnv ? process.env[preset.keyEnv] : "") || process.env.GLIDE_API_KEY || "";
-  if (!key && provider !== "ollama" && provider !== "custom") throw new Error(`Set ${preset.keyEnv} (or GLIDE_API_KEY) for ${provider}.`);
+  const fromEnv = useEnv && (preset.keyEnv || provider === "custom");
+  const key = apiKey || (fromEnv && ((preset.keyEnv && process.env[preset.keyEnv]) || process.env.GLIDE_API_KEY)) || "";
+  if (!key && preset.keyEnv) throw new Error(`Set ${preset.keyEnv} (or GLIDE_API_KEY) for ${provider}.`);
 
   async function* stream({ messages, maxTokens = 700, signal } = {}) {
     let headers = { "Content-Type": "application/json", Accept: "text/event-stream" };
@@ -94,14 +93,27 @@ function createModel({ spec, apiKey = "", baseUrl = "", fetchImpl = globalThis.f
       body = { model, max_tokens: maxTokens, stream: true, ...toAnthropic(messages) };
       const quiet = withoutThinking(model);
       if (quiet) body.thinking = quiet;
+    } else if (provider === "xai") {
+      headers.Authorization = "Bearer " + key;
+      const input = messages.map(({ role, content }) => ({
+        role, content: typeof content === "string" ? content : content.map(part => part.type === "image_url"
+          ? { type: "input_image", image_url: part.image_url.url }
+          : { type: role === "assistant" ? "output_text" : "input_text", text: part.text }),
+      }));
+      body = { model, input, stream: true, store: false, max_output_tokens: maxTokens };
     } else {
       if (key) headers.Authorization = `Bearer ${key}`;
       body = { model, messages, stream: true, max_tokens: maxTokens, temperature: 0.2 };
       if (provider === "deepseek") body.thinking = { type: "disabled" };
       if (provider === "openrouter") { body.reasoning = { effort: "none", exclude: true }; body.provider = { sort: "latency" }; }
-      if (provider === "openai" && reasoning) body.reasoning_effort = reasoning;
+      if (provider === "openai" && /^(gpt-[5-9]|o[1-9])/.test(model)) {
+        delete body.temperature;
+        delete body.max_tokens;
+        body.max_completion_tokens = maxTokens;
+        if (reasoning) body.reasoning_effort = reasoning;
+      }
     }
-    const response = await fetchImpl(url, { method: "POST", headers, body: JSON.stringify(body), signal });
+    const response = await fetchImpl(url, { method: "POST", headers, body: JSON.stringify(body), signal, redirect: "error" });
     if (!response.ok) {
       const detail = await response.text().catch(() => "");
       // The loop tells a passing problem (asked again) from a lasting one by the status.

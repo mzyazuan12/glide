@@ -36,4 +36,5 @@ enum Shortcut {
     heldName = held == nil ? "" : Settings.shortcut
   }
   static var works: Bool { held != nil }
+  static var quitTitle: String { works ? "Quit Glide (Keep \(heldName))" : "Quit Glide" }
 }

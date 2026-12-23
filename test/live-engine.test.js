@@ -709,3 +709,111 @@ test("a compound launch still limits repeated closes on changing screens", async
   assert.equal(result.code, "repeat_blocked");
   assert.deepEqual(desk.ops().filter(op => op !== "release"), ["open", "key"]);
 });
+
+function liveTarget() {
+  const desk = new FakeDesk(), brain = model(["done finished"]);
+  const frame = { x: 10, y: 20, w: 60, h: 20 };
+  const element = { role: "Button", label: "Settings", frame };
+  const tree = { ok: true, pid: 42, app: "Mail", elements: [element] };
+  desk.tree = async () => tree;
+  desk.axAt = async () => ({ ok: true, element: { role: "AXButton", pid: 42, title: "Settings", frame } });
+  const live = session(desk, brain, { options: { quickLaunch: true, silenceMs: 2000 } });
+  return { desk, brain, live, element, tree, clicks: () => desk.requests.filter(a => a.op === "click") };
+}
+
+test("one exact speech click before the final words across model adapters, no second dispatch", async () => {
+  for (const task of ["Click Settings", "Open Mail and click Settings"]) {
+    const { desk, brain, live, clicks } = liveTarget();
+    const run = live.run({ task, listening: true });
+    for (let i = 0; !clicks().length && i < 100; ++i) await wait(5);
+    assert.equal(clicks().length, 1);
+    assert.equal(clicks()[0].expectedX, 40);
+    assert.equal(clicks()[0].expectedY, 30);
+    live.hear(task + " button.", { final: true, spoken: true });
+    assert.equal((await run).status, "done");
+    assert.equal(brain.calls.length, 0);
+    assert.equal(clicks().length, 1);
+    assert.equal(desk.ops().includes("open"), task.startsWith("Open"));
+  }
+});
+
+test("ambiguous, disabled, clipped, changed or dangerous controls never get an early click", async () => {
+  for (const set of [
+    ({ tree, element }) => tree.elements.push({ ...element }),
+    ({ tree }) => tree.cut = true,
+    ({ element }) => element.disabled = true,
+    ({ element }) => element.label = "Settings for Mail",
+    ({ element }) => element.frame.w = 0,
+    ({ desk }) => desk.axAt = async () => ({ ok: true, element: { pid: 77, role: "AXButton", title: "Settings" } }),
+    ({ desk }) => desk.axAt = async () => ({ ok: true, element: { pid: 42, role: "AXButton", title: "Delete" } }),
+    ({ desk }) => desk.tree = async () => { throw Error("offline") },
+  ]) {
+    const t = liveTarget();
+    set(t);
+    const run = t.live.run({ task: "Click Settings", listening: true });
+    await wait(145);
+    assert.equal(t.clicks().length, 0);
+    assert.equal(t.brain.calls.length, 0);
+    t.live.hear("Click Settings", { final: true, spoken: true });
+    await run;
+    assert.equal(t.brain.calls.length, 1, "ordinary model fallback");
+  }
+});
+
+test("correction, mouse takeover and stop during lookup cancel a pending speech click", async () => {
+  for (const action of ["correction","mouse","stop"]) {
+    const { desk, live, clicks } = liveTarget();
+    const run = live.run({ task: "Click Settings", listening: true });
+    await wait(20);
+    if (action === "correction") live.hear("Click Settings, actually don't");
+    if (action === "mouse") desk.emit("user", { kind: "mouse" });
+    if (action === "stop") live.stop();
+    await wait(115);
+    live.stop();
+    await run;
+    assert.equal(clicks().length, 0, action);
+  }
+});
+
+test("after a layout shift, reacquire once and only click the newly verified center", async () => {
+  const { desk, live, element, clicks } = liveTarget();
+  let moves = 0;
+  desk.onRequest = action => { if (action.op === "move" && ++moves === 1) element.frame.x += 80 };
+  const run = live.run({ task: "Click Settings", listening: true });
+  await wait(270);
+  live.hear("Click Settings", { final: true });
+  await run;
+  assert.deepEqual(desk.requests.filter(a => a.op === "move").map(a => a.x), [40, 120, 7], "re-aim and restore the pointer");
+  assert.deepEqual(clicks().map(a => a.expectedX), [120]);
+});
+
+test("a missed click is retryable while a lost close acknowledgement pauses", async () => {
+  for (const [command, op, code, attempts] of [["click 80,70","click","target_moved",2],["key cmd+w","key","timeout",1]]) {
+    let count = 0;
+    const desk = new FakeDesk(), brain = model([command, command + "\ndone ok"]);
+    desk.onRequest = a => a.op === op && ++count === 1 ? { ok: false, code, error: code } : undefined;
+    const result = await session(desk, brain).run({task: op === "key" ? "Close one tab" : "Click once"});
+    assert.equal(count, attempts);
+    assert.equal(result.status, attempts === 1 ? "paused" : "done");
+  }
+});
+
+test("a complete direct navigation click needs no model, partial speech or extra frame wait", async () => {
+  const { desk, brain, live, clicks } = liveTarget();
+  desk.waitForFrame = async () => { throw Error("unnecessary capture") };
+  const result = await live.run({task:"Click Settings"});
+  assert.equal(result.status,"done");
+  assert.equal(brain.calls.length,0);
+  assert.equal(clicks().length,1);
+});
+
+test("a verified click followed by a longer spoken instruction runs the remaining steps once", async () => {
+  const { desk, live, clicks, brain } = liveTarget();
+  brain.stream = model(["text travel\ndone typed"]).stream;
+  const run = live.run({task:"Click Settings",listening:true});
+  await wait(140);
+  live.hear("Click Settings and type travel", {final:true,spoken:true});
+  assert.equal((await run).status,"done");
+  assert.equal(clicks().length,1);
+  assert.deepEqual(desk.requests.filter(a => a.op === "text").map(a=>a.text),["travel"]);
+});

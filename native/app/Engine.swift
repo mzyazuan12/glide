@@ -62,7 +62,9 @@ final class Engine {
     input = toEngine.fileHandleForWriting
     pending = Data()
     let model = Settings.model, provider = Settings.provider(model)
-    write(["type": "setup", "model": model, "key": Settings.needsKey(model) ? Settings.key(for: provider) : "", "effort": Settings.effort, "helper": folder + "/bin/livedesk", "pid": Int(getpid())])
+    let custom = provider == "custom" && Settings.valid(Settings.endpoint)
+    write(["type": "setup", "model": model, "baseUrl": custom ? Settings.endpoint : "",
+           "key": Settings.needsKey(model) || custom ? Settings.key(for: Settings.account(provider)) : "", "effort": Settings.effort, "helper": folder + "/bin/livedesk", "pid": Int(getpid())])
     return true
   }
 

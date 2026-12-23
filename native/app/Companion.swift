@@ -37,9 +37,19 @@ final class Companion: NSObject, NSTextFieldDelegate {
   private let dart = Dart(), sheet = Sheet(frame: NSRect(x: 0, y: 0, width: 200, height: 40)), sign = Sign(), ear = Sign()
   private let field = Field(), line = NSTextField(wrappingLabelWithString: ""), question = NSTextField(wrappingLabelWithString: ""), learned = NSTextField(labelWithString: "")
   private let box = NSView(), stop = Pill("Stop", symbol: "stop.fill"), fix = Pill("Fix this", strong: true), undo = Pill("Undo", small: true)
+  private var answerPanel: AnswerPanel?
+  private let askGlide = Pill("Ask Glide", strong: true, small: true)
+  private let preferences = Pill("Settings", small: true)
+  private let collapse = Pill("Collapse", symbol: "chevron.up")
+  private let brand = NSTextField(labelWithString: "Glide")
+  private var docked = Settings.docked
   private var choices: [Pill] = []
   private let engine = Engine(), ears = Ears(), watcher = Watcher()
   let settings: SettingsWindow, setup: SetupWindow
+  var onClose: () -> Void = {}
+  var installing: Bool { update.busy }
+  private var screenObserver: NSObjectProtocol?
+  private var closed = false
 
   // ── What is going on ──
   private var state = State.resting { didSet { engine.busy = working; watchSilence() } }
@@ -71,9 +81,13 @@ final class Companion: NSObject, NSTextFieldDelegate {
     pointer.mayType = false // dragging it leaves the keyboard where it is
     pointer.acceptsMouseMovedEvents = true // so the mouse is followed over it too
     bubble.becomesKeyOnlyIfNeeded = true // its buttons leave the keyboard where it is
-    bubble.contentView = glass(around: sheet, radius: 17)
-    bubble.contentView?.autoresizingMask = [.width, .height]
-    sheet.autoresizingMask = [.width, .height]
+    configureSurface()
+    brand.font = .systemFont(ofSize: 13, weight: .bold)
+    brand.textColor = yellow
+    brand.sizeToFit()
+    askGlide.press = { [weak self] in self?.show(typing: true) }
+    preferences.press = { [weak self] in self?.openSettings() }
+    collapse.press = { [weak self] in self?.putAway() }
 
     field.isBordered = false
     field.drawsBackground = false
@@ -93,31 +107,35 @@ final class Companion: NSObject, NSTextFieldDelegate {
     learned.textColor = .labelColor.withAlphaComponent(0.75)
     box.wantsLayer = true
     box.layer?.cornerRadius = 10
-    for view in [box, sign, ear, line, question, field, stop, fix, learned, undo] as [NSView] { view.wantsLayer = true; view.isHidden = true; sheet.addSubview(view) }
+    for view in [askGlide, brand, preferences, collapse, box, sign, ear, line, question, field, stop, fix, learned, undo] as [NSView] { view.wantsLayer = true; view.isHidden = true; sheet.addSubview(view) }
 
     dart.toolTip = "Click to tell Glide what to do. Drag to move it, right-click for the menu."
     dart.press = { [weak self] event in if let self, !self.drag(event) { if self.update.waits && !self.working { self.renew(); return }; self.open || self.state != .resting ? self.menu(event, in: self.dart) : self.show(typing: true) } }
     dart.menuFor = { [weak self] event in if let self { self.menu(event, in: self.dart) } }
-    sheet.press = { [weak self] event in if let self, !self.drag(event) { self.write() } }
+    sheet.press = { [weak self] event in
+      guard let self else { return }
+      if self.docked && !self.working { self.show(typing: true) }
+      else if self.docked || !self.drag(event) { self.write() }
+    }
     sheet.menuFor = { [weak self] event in if let self { self.menu(event, in: self.sheet) } }
     sign.press = { [weak self] in self?.toggleTalk() }
     ear.press = sign.press
     stop.press = { [weak self] in self?.halt() }
     fix.press = { [weak self] in self?.setup.show(.permissions) }
     undo.press = { [weak self] in if let self { Words.shared.undo(self.learnedNow); self.learnedNow = []; self.arrange() } }
-    settings.onSave = { [weak self] in self?.engine.renew(); self?.place(gently: true) }
+    settings.onSave = { [weak self] in self?.engine.renew(); self?.refreshSurface() }
     settings.onFind = { [weak self] in self?.engine.send(["type": "find"]) }
     settings.onSetup = { [weak self] in self?.setup.show(.welcome) }
     settings.onCheck = { [weak self] in self?.engine.send(["type": "check"]) }
     setup.onFind = settings.onFind
     setup.onCheck = settings.onCheck
-    setup.onChange = { [weak self] in self?.engine.renew() }
+    setup.onChange = { [weak self] in self?.engine.renew(); if Settings.welcomed { self?.refreshSurface() } }
     setup.onDone = { [weak self] task in self?.begin(with: task) }
     update.onFound = { [weak self] in
       guard let self else { return }
       self.dart.update = self.update.waits ? self.update.found?.version ?? "" : ""
       // Not into a task, a sentence or something half written: then the badge says it.
-      if !self.working && !self.written && !self.ears.on && self.state != .update { self.offer(); self.foldLater(15) }
+      if !self.closed && !self.open && !self.working && !self.written && !self.ears.on && self.state != .update { self.offer(); self.foldLater(15) }
     }
     engine.onMessage = { [weak self] message in self?.receive(message) }
     ears.onOpen = { [weak self] in self?.watchSilence(); self?.arrange(); self?.engine.prime() }
@@ -128,7 +146,40 @@ final class Companion: NSObject, NSTextFieldDelegate {
     Voice.shared.trouble = { [weak self] why in self?.note(why) }
     Voice.shared.onTalk = { [weak self] on in self?.ears.mute(on) }
     watcher.onLearn = { [weak self] words in self?.tell(learned: words) }
-    NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.place() }
+    screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.place() }
+  }
+
+  // Reuse the same editor, mic, task and Stop button in both placements.
+  private func configureSurface() {
+    sheet.removeFromSuperview()
+    sheet.frame = NSRect(origin: .zero, size: bubble.frame.size)
+    bubble.appearance = docked ? NSAppearance(named: .darkAqua) : nil
+    if docked {
+      bubble.contentView = sheet
+      sheet.wantsLayer = true
+      sheet.layer?.backgroundColor = NSColor.black.cgColor
+      sheet.layer?.cornerRadius = 16
+      sheet.layer?.cornerCurve = .continuous
+      sheet.layer?.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+      sheet.layer?.masksToBounds = true
+    } else {
+      sheet.layer?.backgroundColor = nil
+      sheet.layer?.cornerRadius = 0
+      bubble.contentView = glass(around: sheet, radius: 17)
+    }
+    bubble.contentView?.autoresizingMask = [.width, .height]
+    sheet.autoresizingMask = [.width, .height]
+  }
+
+  private func refreshSurface() {
+    guard !closed else { return }
+    if docked != Settings.docked {
+      docked = Settings.docked
+      configureSurface()
+      arrange()
+      present(Settings.stays || open || state != .resting)
+    }
+    place(gently: !docked)
   }
 
   // ── Moving ──
@@ -158,12 +209,20 @@ final class Companion: NSObject, NSTextFieldDelegate {
   private func settle() {
     let test = testing != nil // tests stay off the screen, but for a hair: macOS takes no picture of a window that is all outside
     pointer.setFrameOrigin(NSPoint(x: test ? 2 - Dart.size.width : tipX.value - Dart.tip.x, y: tipY.value - Dart.tip.y))
+    if docked, let display = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.screens.first {
+      guard bubble.isVisible else { return }
+      var frame = Notch.frame(display: display.frame, visible: display.visibleFrame, inset: display.safeAreaInsets.top,
+                              size: NSSize(width: max(30, wide.value), height: max(28, tall.value)))
+      if test { frame.origin.x = 2 - frame.width }
+      if bubble.frame != frame { bubble.setFrame(frame, display: true) }
+      return
+    }
     if bubble.isVisible { bubble.setFrame(NSRect(x: test ? 2 - max(30, wide.value) : left.value, y: top.value - tall.value, width: max(30, wide.value), height: max(28, tall.value)), display: true) }
   }
 
   // The bubble hangs right under the pointer, on the screen the pointer is on.
   private func follow() {
-    guard let screen = Companion.screen(at: goal) else { return } // no display at all for a moment
+    guard !docked, let screen = Companion.screen(at: goal) else { return } // no display at all for a moment
     let area = screen.visibleFrame.insetBy(dx: 8, dy: 8), at = tip
     left.goal = max(area.minX, min(at.x + 16, area.maxX - wide.goal))
     let under = at.y - 23
@@ -198,6 +257,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
   }
 
   private func place(gently: Bool = false) {
+    if docked { settle() }
     guard !out else { return }
     if gently { fly(to: home) } else { flight = nil; tipX.jump(home.x); tipY.jump(home.y); follow(); left.jump(left.goal); top.jump(top.goal); settle() }
     present(Settings.stays || open || state != .resting)
@@ -235,7 +295,9 @@ final class Companion: NSObject, NSTextFieldDelegate {
   // ── Coming and going ──
 
   private var here = false // the pointer is up
-  private func present(_ on: Bool) {
+  private func present(_ requested: Bool) {
+    guard !closed else { return }
+    let on = requested && (!docked || out)
     guard on != here else { return }
     here = on
     if on && !pointer.isVisible {
@@ -280,13 +342,15 @@ final class Companion: NSObject, NSTextFieldDelegate {
 
   // Opens the line to write in: beside your mouse, or where Glide rests.
   func show(typing: Bool, beside: Bool = false) {
+    guard !closed, !update.busy else { return }
     guard Settings.welcomed || testing != nil else { setup.show(); return }
-    if update.waits && !working { offer(); return }
+    answerPanel?.dismiss()
+    if state == .update { ask("", []); line.stringValue = ""; state = .resting }
     guard !Settings.model.isEmpty else { setup.show(.tool); return }
     fold?.invalidate()
     if state == .finished { state = .resting; line.stringValue = ""; learnedNow = []; problem = false }
     if !here && !out { place() }
-    if beside && Settings.comes && !working {
+    if !docked && beside && Settings.comes && !working {
       let mouse = NSEvent.mouseLocation, area = (Companion.screen(at: mouse)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)).insetBy(dx: 24, dy: 40)
       let to = CGPoint(x: min(max(mouse.x + 22, area.minX), area.maxX), y: min(max(mouse.y - 16, area.minY), area.maxY))
       if !here { flight = nil; tipX.jump(to.x); tipY.jump(to.y) } else { fly(to: to) }
@@ -296,8 +360,11 @@ final class Companion: NSObject, NSTextFieldDelegate {
     present(true)
     watchMouse()
     arrange()
-    if typing { write() }
-    if Settings.talk { talk(true) }
+    if typing {
+      write()
+      if testing == nil { engine.prime() }
+    }
+    if Settings.talk && Ears.canResume { talk(true) }
   }
 
   // ── A new Glide ──
@@ -312,7 +379,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     open = false
     problem = false
     state = .update
-    line.stringValue = "macOS will ask for its permissions again."
+    line.stringValue = "Glide keeps your settings and won’t reset permissions."
     ask("Glide \(new.version) is here. You have \(Update.version).", ["Update", "Not now"])
     choices[0].press = { [weak self] in self?.renew() }
     choices[1].press = { [weak self] in self?.clear() }
@@ -350,6 +417,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
   // switches the microphone, so asking for a change never stops the work.
   private var called = Date.distantPast
   func shortcut() {
+    guard !closed, !update.busy else { return }
     if setup.pressed() { return }
     called = Date()
     if Voice.shared.talks { Voice.shared.hush() } // a press also means: I have heard enough
@@ -389,14 +457,27 @@ final class Companion: NSObject, NSTextFieldDelegate {
     guard out else { present(Settings.stays); return }
     let to = home
     out = false
-    if Settings.stays { fly(to: to) } else { present(false) }
+    if Settings.stays && !docked { fly(to: to) } else { present(false) }
     watchMouse()
   }
 
   private func begin(with task: String) {
-    place()
-    show(typing: true, beside: false)
-    if !task.isEmpty { field.stringValue = task; written = true; arrange(); toEnd() }
+    guard !closed, !installing else { return }
+    refreshSurface()
+    guard !task.isEmpty else { show(typing: true); return }
+    // A suggestion is already a complete task. It must never be learned as
+    // a correction to a previous sentence or require a simulated Return.
+    fold?.invalidate()
+    if working { engine.send(["type": "submit", "text": task, "later": true]); return }
+    ask("", [])
+    spokenTask = ""
+    pointing = false
+    open = ears.on
+    state = .running
+    present(true)
+    say(task)
+    arrange()
+    sendTask(task, later: false)
   }
 
   // ── What is in the bubble ──
@@ -418,16 +499,17 @@ final class Companion: NSObject, NSTextFieldDelegate {
   // Puts everything in its place, counted from the upper left, and opens the
   // bubble as large as that needs.
   func arrange() {
+    guard !closed else { return }
     let listening = ears.on || pretend
     dart.mood = state == .running ? .thinking : listening ? .listening : .still
-    let all = [box, sign, ear, line, question, field, stop, fix, learned, undo] + choices as [NSView]
+    let all = [askGlide, brand, preferences, collapse, box, sign, ear, line, question, field, stop, fix, learned, undo] + choices as [NSView]
     var shown: [NSView] = [], size = NSSize(width: 0, height: 0)
     func put(_ view: NSView, _ x: CGFloat, _ y: CGFloat, _ wide: CGFloat? = nil, _ tall: CGFloat? = nil) {
       view.frame = NSRect(x: x, y: y, width: wide ?? view.frame.width, height: tall ?? view.frame.height)
       size = NSSize(width: max(size.width, view.frame.maxX), height: max(size.height, view.frame.maxY))
       shown.append(view)
     }
-    var hint = listening ? "Just say it, I start when you stop" : "What should I do?"
+    var hint = listening ? "Listening…" : "What should I do?"
     if state == .question { hint = listening ? "Say or type your answer" : "Type your answer" } else if state == .running || state == .asking { hint = "Change or add something" }
     field.placeholderAttributedString = NSAttributedString(string: hint, attributes: Companion.hint)
     switch state {
@@ -435,7 +517,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     case .resting, .listening:
       sign.kind = listening ? .wave : .microphone
       put(sign, 9, 8)
-      let words = fieldSize(Companion.widest - 38 - 14, least: 158)
+      let words = fieldSize(Companion.widest - 38 - 14, least: docked ? 244 : 158)
       put(field, 35, 10, words.width, words.height)
       size = NSSize(width: size.width + 12, height: size.height + 11)
     case .running where pointing && !listening && !written: break
@@ -505,6 +587,21 @@ final class Companion: NSObject, NSTextFieldDelegate {
         y += 22 + 10
       }
       size = NSSize(width: size.width + 14, height: y)
+    }
+    if docked && (state == .resting || !shown.isEmpty) {
+      if shown.isEmpty {
+        put(askGlide, 8, 5)
+        put(preferences, askGlide.frame.maxX + 8, 5)
+        size = NSSize(width: preferences.frame.maxX + 8, height: 33)
+      } else {
+        let width = max(300, size.width), height = size.height + 31
+        for view in shown { view.frame.origin.y += 31 }
+        put(brand, 15, 8)
+        let canCollapse = state == .resting && !written
+        if canCollapse { put(collapse, width - 31, 5) }
+        put(preferences, width - preferences.frame.width - (canCollapse ? 37 : 10), 5)
+        size = NSSize(width: width, height: height)
+      }
     }
     for view in all where view.isHidden != !shown.contains(view) {
       view.isHidden = !shown.contains(view)
@@ -598,7 +695,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     case #selector(NSResponder.insertNewline(_:)): submit(later: false)
     case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)): submit(later: true)
     case #selector(NSResponder.cancelOperation(_:)):
-      if !field.stringValue.isEmpty { field.stringValue = ""; controlTextDidChange(Notification(name: NSControl.textDidChangeNotification)); if Settings.talk { talk(true) } } else if state == .resting || state == .finished { putAway() } else { halt() }
+      if !field.stringValue.isEmpty { field.stringValue = ""; controlTextDidChange(Notification(name: NSControl.textDidChangeNotification)); if Settings.talk && Ears.canResume { talk(true) } } else if state == .resting || state == .finished { putAway() } else { halt() }
     default: return false
     }
     return true
@@ -608,13 +705,17 @@ final class Companion: NSObject, NSTextFieldDelegate {
     let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { return }
     if !spoken.isEmpty { learn(Words.shared.learn(heard: spoken, corrected: text)) } else if !spokenTask.isEmpty { learn(Words.shared.learn(from: text, after: spokenTask)) }
+    sendTask(text, later: later)
+  }
+
+  private func sendTask(_ text: String, later: Bool) {
     spoken = ""
     field.stringValue = ""
     written = false
     composing = false
     giveKeysBack()
     engine.send(["type": "submit", "text": text, "later": later])
-    if Settings.talk { talk(true) }
+    if Settings.talk && Ears.canResume { talk(true) }
   }
 
   private func learn(_ words: [String]) { if Settings.learns { learnedNow += words } else { Words.shared.undo(words) } }
@@ -665,7 +766,9 @@ final class Companion: NSObject, NSTextFieldDelegate {
     }
     guard !ears.on, !ears.starting else { return }
     Task { @MainActor in
+      guard !closed else { return }
       do { try await ears.start() } catch {
+        guard !closed else { return }
         // A task that runs goes on: only the bubble says it.
         if working { say(error.localizedDescription); arrange(); return }
         problem = true; state = .finished; open = false; say(error.localizedDescription); arrange(); foldLater(12)
@@ -686,7 +789,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     guard ears.on else { return }
     let sentence = Words.shared.fix(text, names: Names.known), words = kept + sentence
     if written { guard field.stringValue.isEmpty else { return }; written = false } // somebody typed: that stays
-    if !words.isEmpty { fold?.invalidate() }
+    if !words.isEmpty { fold?.invalidate(); answerPanel?.dismiss() }
     if state == .finished && !words.isEmpty { line.stringValue = ""; learnedNow = []; problem = false; open = true; state = .resting }
     field.stringValue = words
     spoken = words
@@ -697,10 +800,12 @@ final class Companion: NSObject, NSTextFieldDelegate {
 
   // Quiet for long enough: the sentence gets its final words.
   private func closeSentence() {
+    let session = ears.wanted, before = spoken
     Task { @MainActor in
+      guard !closed, session == ears.wanted else { return }
       let text = await ears.settle(), words = Words.shared.fix(text, names: Names.known)
-      guard ears.on, !written else { return }
-      if !words.isEmpty { field.stringValue = kept + words; spoken = kept + words; toEnd(); arrange() }
+      guard !closed, session == ears.wanted, ears.on, !written else { return }
+      if !words.isEmpty && spoken == before { field.stringValue = kept + words; spoken = kept + words; toEnd(); arrange() }
       if !spokenTask.isEmpty { learn(Words.shared.learn(from: words, after: spokenTask)) }
       kept = ""
       engine.send(["type": "settled", "text": words])
@@ -734,7 +839,14 @@ final class Companion: NSObject, NSTextFieldDelegate {
       if message["press"] as? Bool == true { dart.click() }
     case "marks": // they are gone: the user clicked, scrolled, or the time is over
       if pointing { pointing = false; if state == .finished { clear() } }
-    case "kept": kept = text + " " // you went on talking: the next sentence belongs to this one
+    case "kept":
+      kept = text.isEmpty ? "" : text + " "
+      if !written && !spoken.isEmpty && !spoken.hasPrefix(text) {
+        spoken = kept + spoken
+        field.stringValue = spoken
+        toEnd()
+        arrange()
+      } // you went on talking: the next sentence belongs to this one
     case "checked": settings.checked(message["ok"] as? Bool == true, text); setup.checked(message["ok"] as? Bool == true, text)
     case "clear": if !written { field.stringValue = ""; spoken = ""; arrange() }
     case "settle": closeSentence()
@@ -760,11 +872,13 @@ final class Companion: NSObject, NSTextFieldDelegate {
     problem = false
     switch message["state"] as? String ?? "" {
     case "listening":
+      answerPanel?.dismiss()
       task = ""
       line.stringValue = ""
       open = true
       state = .listening // the keyboard stays here: maybe it was a video that talked, and somebody wants to type
     case "running":
+      answerPanel?.dismiss()
       if let new = message["task"] as? String { task = new; spokenTask = message["spoken"] as? Bool == true ? new : ""; line.stringValue = new }
       if let new = message["change"] as? String { say("Changed: \(new)") }
       if let new = message["answer"] as? String { say(new) }
@@ -794,7 +908,13 @@ final class Companion: NSObject, NSTextFieldDelegate {
       showsFix = page
       problem = !done && !stopped
       if !stopped { answer(text.isEmpty ? "Done." : text) }
-      say((text.isEmpty ? done ? "Done" : "Stopped" : text) + (trouble.isEmpty ? "" : "\n\n" + trouble))
+      let marks = message["marks"] as? Double ?? 0
+      var separate = done && marks <= 0 && Notch.isAnswer(task: task, text: text, actions: message["actions"] as? Int)
+      if separate {
+        if answerPanel == nil { answerPanel = AnswerPanel() }
+        separate = answerPanel?.show(text) == true
+      }
+      say((separate ? "Answered" : text.isEmpty ? done ? "Done" : "Stopped" : text) + (trouble.isEmpty ? "" : "\n\n" + trouble))
       let extra = trouble.isEmpty ? 0.0 : 6
       trouble = ""
       composing = false
@@ -803,7 +923,6 @@ final class Companion: NSObject, NSTextFieldDelegate {
       open = false
       state = .finished
       present(true)
-      let marks = message["marks"] as? Double ?? 0
       if marks <= 0 { pointing = false }
       if done, let typed = message["typed"] as? [String], !spokenTask.isEmpty, Settings.learns { watcher.watch(typed: typed, heard: spokenTask) }
       // After something you said it listens a little longer, for the next thing.
@@ -819,7 +938,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
       if Voice.shared.talks { self.foldLater(3); return }
       // Somebody is reading it.
       if self.talks && self.bubble.frame.insetBy(dx: -6, dy: -6).contains(NSEvent.mouseLocation) { self.foldLater(2); return }
-      Settings.talk ? self.backToListening() : self.clear()
+      Settings.talk && self.ears.on ? self.backToListening() : self.clear()
     }
   }
 
@@ -875,40 +994,48 @@ final class Companion: NSObject, NSTextFieldDelegate {
     add(menu, "Settings…", #selector(openSettings), false, 0)
     add(menu, "Your words…", #selector(openWords), false, 0)
     add(menu, "Keep the microphone on", #selector(menuTalk), ears.on && Settings.talk, 0)
-    let where_ = NSMenu(), item = menu.addItem(withTitle: "Where Glide rests", action: nil, keyEquivalent: "")
-    for (index, spot) in Settings.spots.enumerated() { add(where_, spot.name, #selector(menuSpot), hypot(spot.at.x - Settings.spot.x, spot.at.y - Settings.spot.y) < 0.002, index) }
-    where_.addItem(.separator())
-    where_.addItem(withTitle: "Or drag the pointer anywhere", action: nil, keyEquivalent: "")
-    item.submenu = where_
-    add(menu, "Show the pointer while it rests", #selector(menuStays), Settings.stays, 0)
+    add(menu, "Dock Glide in the notch", #selector(menuDock), docked, 0)
+    if !docked {
+      let where_ = NSMenu(), item = menu.addItem(withTitle: "Where Glide rests", action: nil, keyEquivalent: "")
+      for (index, spot) in Settings.spots.enumerated() { add(where_, spot.name, #selector(menuSpot), hypot(spot.at.x - Settings.spot.x, spot.at.y - Settings.spot.y) < 0.002, index) }
+      where_.addItem(.separator())
+      where_.addItem(withTitle: "Or drag the pointer anywhere", action: nil, keyEquivalent: "")
+      item.submenu = where_
+      add(menu, "Show the pointer while it rests", #selector(menuStays), Settings.stays, 0)
+    }
     menu.addItem(.separator())
     add(menu, "Set up Glide again…", #selector(openSetup), false, 0)
-    add(menu, "Quit Glide", #selector(menuQuit), false, 0)
+    add(menu, Shortcut.quitTitle, #selector(menuQuit), false, 0)
+    if Shortcut.works { add(menu, "Quit Glide Completely", #selector(menuExit), false, 0) }
   }
   private func menu(_ event: NSEvent, in view: NSView) {
     let menu = NSMenu()
     fill(menu)
     NSMenu.popUpContextMenu(menu, with: event, for: view)
   }
+  @objc private func menuDock() {
+    Settings.defaults.set(!docked, forKey: "docked")
+    refreshSurface()
+  }
   @objc private func menuOpen() { show(typing: true) }
   @objc private func menuSpot(_ item: NSMenuItem) { Settings.spot = Settings.spots[item.tag].at; out = false; present(true); fly(to: home) }
-  @objc private func openSettings() { settings.show() }
+  @objc func openSettings() { settings.show() }
   @objc private func openWords() { settings.show(.words) }
   @objc private func openSetup() { setup.show(.welcome) }
-  @objc private func menuTalk() { Settings.talk = !(ears.on && Settings.talk); if Settings.talk { show(typing: false) } else { talk(false) }; watchSilence() }
+  @objc private func menuTalk() { Settings.talk = !(ears.on && Settings.talk); if Settings.talk { show(typing: false); if !Ears.canResume { talk(true) } } else { talk(false) }; watchSilence() }
   @objc private func menuStays() { Settings.stays.toggle(); if state == .resting && !open { present(Settings.stays) } }
-  @objc private func menuQuit() { halt(); NSApp.terminate(nil) }
+  @objc private func menuQuit() { onClose() }
+  @objc private func menuExit() { NSApp.terminate(nil) }
 
   // Glide was opened.
-  func start() {
+  func start(_ reason: GlideSession.Open) {
     update.start()
-    let changed = Update.changed()
     guard Settings.welcomed || testing != nil else { setup.show(); return }
-    place()
-    if changed && !AXIsProcessTrusted() { Access.clear { [weak self] in self?.setup.show(.permissions) }; return }
     if Settings.model.isEmpty { setup.show(.tool); return }
-    show(typing: false)
-    foldLater(4)
+    if reason == .shortcut { shortcut(); return }
+    place()
+    show(typing: reason == .reopen)
+    if reason == .launch { foldLater(4) }
   }
 
   // Tests: a scene, without a model or a microphone.
@@ -928,5 +1055,26 @@ final class Companion: NSObject, NSTextFieldDelegate {
   }
 
   func tell(_ text: String) { say(text); problem = true; showsFix = false; state = .finished; open = false; present(true); arrange(); foldLater(12) }
-  func quit() { ears.stop(); engine.stop() }
+  func quit() {
+    guard !closed else { return }
+    closed = true
+    engine.onMessage = { _ in }
+    ears.stop()
+    engine.stop()
+    Voice.shared.hush()
+    watcher.stop()
+    update.stop()
+    fold?.invalidate()
+    silence?.invalidate()
+    ticker.stop()
+    if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+    if let watch { NSEvent.removeMonitor(watch) }
+    if let watchHere { NSEvent.removeMonitor(watchHere) }
+    answerPanel?.dismiss()
+    answerPanel = nil
+    settings.close()
+    setup.close()
+    bubble.orderOut(nil)
+    pointer.orderOut(nil)
+  }
 }

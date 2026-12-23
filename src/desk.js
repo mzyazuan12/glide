@@ -298,7 +298,9 @@ class LiveDesk extends EventEmitter {
 
   // Text and controls of the front window: {ok, app, window, elements:
   // [{role, label, value?, disabled?, frame}], cut}. Desktop points.
-  tree({ max = 260, ms = 700 } = {}) { return this.request({ op: "tree", max, ms }, ms + 4000); }
+  tree({ max = 260, ms = 700, quick = false } = {}) {
+    return this.request({ op: "tree", max, ms, ...(quick ? { quick } : {}) }, ms + (quick ? 60 : 4000));
+  }
 
   // The front app, its focused element and the window's default button.
   focus(timeoutMs = 1200) { return this.request({ op: "focus" }, timeoutMs); }

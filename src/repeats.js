@@ -105,6 +105,12 @@ class RepeatGuard {
       return { ok: false, code: "repeat_blocked", error: used ? "Stopped before " + description + ". Ask again if you want another." : "Stopped a multiple click on a sensitive control." };
     }
     const result = await execute();
+    // A timeout can arrive after the effect. Treat a lost acknowledgement
+    // as uncertain instead of allowing an automatic second close or submit.
+    if (result?.ok === false && ["timeout", "helper_exited"].includes(result.code) &&
+        ["close", "new tab", "delete", "return", "button", "click", "text"].includes(kind)) {
+      return { ok: false, code: "repeat_blocked", error: "The app did not confirm that action. Check the result before trying again." };
+    }
     if (result?.ok !== false) {
       if (previous) previous.count += n;
       else this.seen.push({ ...effect, count: n });

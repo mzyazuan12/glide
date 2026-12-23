@@ -1,0 +1,20 @@
+[
+  {"id": "anthropic", "name": "Anthropic", "url": "https://api.anthropic.com/v1/messages", "keyEnv": "ANTHROPIC_API_KEY", "example": "claude-haiku-5-5"},
+  {"id": "openai", "name": "OpenAI", "url": "https://api.openai.com/v1/chat/completions", "keyEnv": "OPENAI_API_KEY", "example": ""},
+  {"id": "openrouter", "name": "OpenRouter", "url": "https://openrouter.ai/api/v1/chat/completions", "keyEnv": "OPENROUTER_API_KEY", "example": "anthropic/claude-haiku-5.5"},
+  {"id": "deepseek", "name": "DeepSeek", "url": "https://api.deepseek.com/chat/completions", "keyEnv": "DEEPSEEK_API_KEY", "example": "deepseek-flash"},
+  {"id": "gemini", "name": "Google Gemini", "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "keyEnv": "GEMINI_API_KEY", "example": ""},
+  {"id": "xai", "name": "Grok · xAI API", "url": "https://api.grok.com/v1/responses", "keyEnv": "XAI_API_KEY", "example": "grok-4.7"},
+  {"id": "groq", "name": "Groq", "url": "https://api.groq.com/openai/v1/chat/completions", "keyEnv": "GROQ_API_KEY", "example": ""},
+  {"id": "mistral", "name": "Mistral", "url": "https://api.mistral.ai/v1/chat/completions", "keyEnv": "MISTRAL_API_KEY", "example": ""},
+  {"id": "together", "name": "Together AI", "url": "https://api.together.ai/v1/chat/completions", "keyEnv": "TOGETHER_API_KEY", "example": ""},
+  {"id": "fireworks", "name": "Fireworks AI", "url": "https://api.fireworks.ai/inference/v1/chat/completions", "keyEnv": "FIREWORKS_API_KEY", "example": ""},
+  {"id": "nvidia", "name": "NVIDIA NIM", "url": "https://integrate.api.nvidia.com/v1/chat/completions", "keyEnv": "NVIDIA_API_KEY", "example": ""},
+  {"id": "vercel", "name": "Vercel AI Gateway", "url": "https://ai-gateway.vercel.sh/v1/chat/completions", "keyEnv": "AI_GATEWAY_API_KEY", "example": ""},
+  {"id": "huggingface", "name": "Hugging Face", "url": "https://router.huggingface.co/v1/chat/completions", "keyEnv": "HF_TOKEN", "example": ""},
+  {"id": "zai", "name": "Z.ai", "url": "https://api.z.ai/api/paas/v4/chat/completions", "keyEnv": "ZAI_API_KEY", "example": ""},
+  {"id": "qwen", "name": "Alibaba Cloud · International", "url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions", "keyEnv": "DASHSCOPE_API_KEY", "example": ""},
+  {"id": "siliconflow", "name": "SiliconFlow", "url": "https://api.siliconflow.com/v1/chat/completions", "keyEnv": "SILICONFLOW_API_KEY", "example": ""},
+  {"id": "ollama", "name": "Ollama · local", "url": "http://127.0.0.1:11434/v1/chat/completions", "keyEnv": "", "example": ""},
+  {"id": "lmstudio", "name": "LM Studio · local", "url": "http://127.0.0.1:1234/v1/chat/completions", "keyEnv": "", "example": ""}
+]

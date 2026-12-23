@@ -18,6 +18,7 @@ final class Update {
   private var failed = false // then this version may be used on
   private var asked = Date.distantPast
   private var timer: Timer?
+  private var checking: URLSessionDataTask?
   var onFound: () -> Void = {}
 
   var waits: Bool { found != nil && !failed }
@@ -35,13 +36,20 @@ final class Update {
     timer = Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { [weak self] _ in if let self, Date().timeIntervalSince(self.asked) > 6 * 3600 { self.check() } }
   }
 
+  func stop() {
+    timer?.invalidate()
+    checking?.cancel()
+    onFound = {}
+  }
+
   // The answer: true for a newer Glide, false for none, nil when GitHub did not answer.
   func check(_ answer: @escaping (Bool?) -> Void = { _ in }) {
     guard !busy else { return }
     asked = Date()
     var request = URLRequest(url: Update.feed, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
     request.setValue("Glide", forHTTPHeaderField: "User-Agent")
-    URLSession.shared.dataTask(with: request) { data, response, _ in
+    checking?.cancel()
+    checking = URLSession.shared.dataTask(with: request) { data, response, _ in
       let fine = testing != nil || (response as? HTTPURLResponse)?.statusCode == 200, newest = fine ? data.flatMap(Update.read) : nil
       DispatchQueue.main.async {
         guard let newest else { answer(nil); return }
@@ -52,7 +60,8 @@ final class Update {
         answer(true)
         if news { self.onFound() }
       }
-    }.resume()
+    }
+    checking?.resume()
   }
 
   static func newer(_ one: String, than other: String) -> Bool { one.compare(other, options: .numeric) == .orderedDescending }
@@ -117,13 +126,5 @@ final class Update {
     wait.arguments = ["-c", "while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.1; done; exec /usr/bin/open \"$2\"", "glide", String(getpid()), app.path]
     do { try wait.run() } catch { return }
     NSApp.terminate(nil)
-  }
-
-  // True in the first run of another version. macOS takes it for a different app: the
-  // switches in System Settings look on but do nothing, so they are cleared to ask again.
-  static func changed() -> Bool {
-    let last = Settings.defaults.string(forKey: "version")
-    Settings.defaults.set(version, forKey: "version")
-    return last != version && Settings.welcomed
   }
 }

@@ -8,11 +8,17 @@ final class SettingsWindow: NSObject {
   var onSave: () -> Void = {}, onFind: () -> Void = {}, onSetup: () -> Void = {}, onCheck: () -> Void = {}
   private let choice = Choice(), access = Access(), state = PageState()
   private var window: Window?
+  private var closing: NSObjectProtocol?
 
+  func close() {
+    window?.close()
+    access.watch(false)
+    if let closing { NotificationCenter.default.removeObserver(closing) }
+  }
   func show(_ page: Page = .general) {
     if window == nil {
       let window = Window("Glide Settings", NSSize(width: 520, height: 600), SettingsView(state: state, choice: choice, access: access, save: { [weak self] in self?.onSave() }, setup: { [weak self] in self?.window?.close(); self?.onSetup() }))
-      NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in self?.access.watch(false) }
+      closing = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in self?.access.watch(false) }
       choice.onChange = { [weak self] in self?.onSave() }
       choice.onCheck = { [weak self] in self?.onCheck() }
       self.window = window
@@ -75,6 +81,7 @@ private struct General: View {
   @ObservedObject var choice: Choice
   let save: () -> Void, setup: () -> Void
   @State private var shortcut = Settings.shortcut
+  @AppStorage("docked") private var docked = Settings.defaultDock
   @State private var comes = Settings.comes
   @State private var stays = Settings.stays
   @State private var login = SMAppService.mainApp.status == .enabled
@@ -87,8 +94,11 @@ private struct General: View {
           VStack(alignment: .leading, spacing: 11) {
             row("Shortcut") { Picker("", selection: $shortcut) { ForEach(Shortcut.choices, id: \.name) { Text($0.name).tag($0.name) } }.labelsHidden().fixedSize() }
             if let clash { Text(clash).font(.system(size: 12)).foregroundStyle(.red) }
-            row("Opens next to my pointer") { Toggle("", isOn: $comes).toggleStyle(.switch).labelsHidden().tint(.glide) }
-            row("Stays on screen while it rests") { Toggle("", isOn: $stays).toggleStyle(.switch).labelsHidden().tint(.glide) }
+            row("Dock Glide in the notch") { Toggle("Dock Glide in the notch", isOn: $docked).toggleStyle(.switch).labelsHidden().tint(.glide) }
+            if !docked {
+              row("Opens next to my pointer") { Toggle("", isOn: $comes).toggleStyle(.switch).labelsHidden().tint(.glide) }
+              row("Stays on screen while it rests") { Toggle("", isOn: $stays).toggleStyle(.switch).labelsHidden().tint(.glide) }
+            }
             row("Opens when I log in") { Toggle("", isOn: $login).toggleStyle(.switch).labelsHidden().tint(.glide) }
           }
         }
@@ -96,6 +106,7 @@ private struct General: View {
       Button("Go through the setup again") { setup() }.buttonStyle(Push(small: true))
     }
     .onChange(of: shortcut) { name in Settings.shortcut = name; if testing == nil { Shortcut.use() } }
+    .onChange(of: docked) { _ in save() }
     .onChange(of: comes) { Settings.comes = $0 }
     .onChange(of: stays) { Settings.stays = $0; save() }
     .onChange(of: login) { on in guard testing == nil else { return }; do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { login = SMAppService.mainApp.status == .enabled } }

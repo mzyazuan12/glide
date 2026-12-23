@@ -105,7 +105,17 @@ final class Choice: ObservableObject {
   @Published var tools: [Settings.Tool] = Settings.tools
   @Published var searching = false
   @Published var tool = "" { didSet { if tool != oldValue && !filling { offer(); keep() } } } // a tool's id, or `own`
-  @Published var model = "" { didSet { if model != oldValue && !filling { keep() } } }
+  @Published var model = "" { didSet {
+    if Settings.provider(oldValue) != Settings.provider(model) { key = ""; check = nil }
+    if model != oldValue && !filling { keep() }
+  } }
+  @Published var endpoint = Settings.endpoint { didSet {
+    if endpoint != oldValue && !filling {
+      key = ""; check = nil
+      Settings.endpoint = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+      keep()
+    }
+  } }
   @Published var effort = Settings.effort { didSet { if effort != oldValue && !filling { Settings.effort = effort; onChange() } } }
   @Published var key = ""
   @Published var check: (ok: Bool, text: String)?
@@ -117,29 +127,33 @@ final class Choice: ObservableObject {
   var models: [String] { chosen?.models ?? Settings.models }
   private var spec: String { let written = model.trimmingCharacters(in: .whitespaces); return chosen.map { "\($0.id):\(written.isEmpty ? $0.models[0] : written)" } ?? (tool == Choice.own ? written : "") }
   var provider: String { Settings.provider(spec) }
-  var hasKey: Bool { !Settings.needsKey(spec) || !Settings.key(for: provider).isEmpty }
-  var ready: Bool { !Settings.model.isEmpty && !tool.isEmpty && hasKey }
+  var saved: Bool { !Settings.key(for: Settings.account(provider)).isEmpty }
+  var hasKey: Bool { !Settings.needsKey(spec) || saved }
+  var complete: Bool { !tool.isEmpty && spec.contains(":") && !spec.hasSuffix(":") && (provider != "custom" || Settings.valid(Settings.endpoint)) }
+  var ready: Bool { complete && Settings.model == spec && hasKey }
 
   func fill() {
     filling = true
     tools = Settings.tools
+    endpoint = Settings.endpoint
     let now = Settings.model, provider = Settings.provider(now)
     if now.isEmpty { tool = "" } else if tools.contains(where: { $0.id == provider }) { tool = provider; model = String(now.dropFirst(provider.count + 1)) } else if !Settings.ownSignIn.contains(provider) { tool = Choice.own; model = now }
     effort = Settings.effort
     filling = false
   }
 
-  private func offer() { filling = true; model = models[0]; filling = false }
+  private func offer() { key = ""; filling = true; model = models[0]; filling = false }
   private func keep() {
     check = nil
-    guard spec.contains(":"), !spec.hasSuffix(":") else { return }
+    guard complete else { return }
     Settings.model = spec
     onChange()
   }
   func save() {
     let pasted = key.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !pasted.isEmpty, !provider.isEmpty else { return }
-    Settings.save(key: pasted, for: provider)
+    guard complete else { return }
+    Settings.save(key: pasted, for: Settings.account(provider))
     key = ""
     keep()
     objectWillChange.send()
@@ -154,9 +168,9 @@ struct ChoiceView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       ForEach(choice.tools, id: \.id) { tool in
-        row(tool.id, tool.name, says(tool.id) + ", and counts toward your plan.")
+        row(tool.id, tool.name, tool.id == "grok" ? "Uses the Grok CLI account. Usage and charges depend on your plan and model." : says(tool.id) + ". Your plan’s limits apply.")
       }
-      row(Choice.own, "A key of my own", "Anthropic, OpenRouter, DeepSeek or a model on this Mac.")
+      row(Choice.own, "A key of my own", "Choose an API provider, local model or custom server.")
       if choice.searching { Text("Looking for AI tools on this Mac…").font(.system(size: 12)).foregroundStyle(.secondary).padding(.leading, 4) }
     }
   }
@@ -175,14 +189,26 @@ struct ChoiceView: View {
         }
         if chosen {
           if id == Choice.own {
-            HStack(spacing: 8) {
-              TextField("provider:model", text: $choice.model).line()
-              Menu("") { ForEach(Settings.models, id: \.self) { name in Button(name) { choice.model = name } } }.menuStyle(.borderlessButton).frame(width: 16)
+            Picker("Provider", selection: Binding(get: { choice.provider }, set: { id in
+              guard id != choice.provider else { return }
+              choice.model = id + ":" + (Settings.providers.first { $0.id == id }?.example ?? "")
+            })) {
+              ForEach(Settings.providers) { item in Text(item.name).tag(item.id) }
             }
-            if Settings.needsKey(choice.model) {
+            if choice.provider == "custom" {
+              TextField("Full HTTPS chat completions URL or local server URL", text: $choice.endpoint).line()
+            }
+            TextField("Model ID from your provider", text: Binding(
+              get: { String(choice.model.dropFirst(choice.provider.count + 1)) },
+              set: { choice.model = choice.provider + ":" + $0 }
+            )).line()
+            Text("Choose a model that accepts screenshots. Try it sends a small test image.")
+              .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if choice.provider == "xai" { Text("Uses xAI API billing. For Grok Build, select the signed-in CLI above if installed.").font(.caption).fixedSize(horizontal: false, vertical: true) }
+            if Settings.needsKey(choice.model) || choice.provider == "custom" {
               HStack(spacing: 8) {
-                SecureField(choice.hasKey ? "Saved. Paste a new one to replace it" : "Paste your key", text: $choice.key).line().onSubmit { choice.save() }
-                Button("Save") { choice.save() }.buttonStyle(Push(small: true)).disabled(choice.key.isEmpty)
+                SecureField(choice.saved ? "Saved. Paste a new one to replace it" : choice.provider == "custom" ? "Optional key for this URL" : "Paste your key", text: $choice.key).line().onSubmit { choice.save() }
+                Button("Save") { choice.save() }.buttonStyle(Push(small: true)).disabled(!choice.complete || choice.key.isEmpty)
               }
               Text("It is kept in this Mac's keychain.").font(.system(size: 11.5)).foregroundStyle(.secondary)
             }
@@ -193,7 +219,7 @@ struct ChoiceView: View {
             }
           }
           HStack(spacing: 10) {
-            Button(choice.checking ? "Asking…" : "Try it") { choice.test() }.buttonStyle(Push(small: true)).disabled(choice.checking || !choice.hasKey && choice.key.isEmpty)
+            Button(choice.checking ? "Asking…" : "Try it") { choice.test() }.buttonStyle(Push(small: true)).disabled(!choice.complete || choice.checking || !choice.hasKey && choice.key.isEmpty)
             if let check = choice.check { Text(check.text).font(.system(size: 12)).foregroundStyle(check.ok ? Color.primary : Color.red).fixedSize(horizontal: false, vertical: true) }
           }
         }
@@ -220,6 +246,8 @@ final class Access: ObservableObject {
   @Published var asked: Set<Kind> = []
   private var timer: Timer?
 
+  static var microphoneAllowed: Bool { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
+
   // macOS tells a running app about the screen only after a restart, a new
   // program at once. The helper is started again for every task anyway.
   private static func screen() -> Bool {
@@ -240,7 +268,7 @@ final class Access: ObservableObject {
       var now: Set<Kind> = []
       if Access.screen() { now.insert(.screen) }
       if AXIsProcessTrusted() { now.insert(.control) }
-      if AVCaptureDevice.authorizationStatus(for: .audio) == .authorized { now.insert(.microphone) }
+      if Access.microphoneAllowed { now.insert(.microphone) }
       DispatchQueue.main.async { if now != self.allowed { withAnimation(calm ? nil : .spring(response: 0.32, dampingFraction: 0.7)) { self.allowed = now } } }
     }
   }
@@ -253,6 +281,7 @@ final class Access: ObservableObject {
   }
 
   func ask(_ kind: Kind) {
+    guard !allowed.contains(kind) else { return }
     asked.insert(kind)
     guard testing == nil else { return }
     switch kind {
@@ -267,33 +296,6 @@ final class Access: ObservableObject {
     let page = [Kind.screen: "Privacy_ScreenCapture", .control: "Privacy_Accessibility", .microphone: "Privacy_Microphone"][kind]!
     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(page)")!)
   }
-
-  // After an update macOS can show the switch as on and still say no: it belongs
-  // to the old copy. Forgetting it for Glide alone lets macOS ask again.
-  // Another version of Glide is another app to macOS: its old switches are removed.
-  static func clear(_ then: @escaping () -> Void) {
-    guard testing == nil, let id = Bundle.main.bundleIdentifier else { return }
-    DispatchQueue.global(qos: .userInitiated).async {
-      for name in ["ScreenCapture", "Accessibility", "Microphone"] {
-        let tool = Process()
-        tool.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
-        tool.arguments = ["reset", name, id]
-        tool.standardOutput = FileHandle.nullDevice
-        tool.standardError = FileHandle.nullDevice
-        if (try? tool.run()) != nil { tool.waitUntilExit() }
-      }
-      DispatchQueue.main.async(execute: then)
-    }
-  }
-
-  func again(_ kind: Kind) {
-    guard testing == nil, let id = Bundle.main.bundleIdentifier else { return }
-    let tool = Process()
-    tool.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
-    tool.arguments = ["reset", [Kind.screen: "ScreenCapture", .control: "Accessibility", .microphone: "Microphone"][kind]!, id]
-    tool.terminationHandler = { _ in DispatchQueue.main.async { self.ask(kind) } }
-    try? tool.run()
-  }
 }
 
 struct AccessView: View {
@@ -301,7 +303,7 @@ struct AccessView: View {
   private let rows: [(Access.Kind, String, String, String)] = [
     (.screen, "rectangle.dashed.badge.record", "Screen Recording", "So it can see what is on your screen. Only while it works."),
     (.control, "cursorarrow", "Accessibility", "So it can move the pointer, click and type for you."),
-    (.microphone, "mic.fill", "Microphone", "So you can talk to it. Your voice stays on this Mac."),
+    (.microphone, "mic.fill", "Microphone", "Speech stays on this Mac unless you choose a cloud service."),
   ]
   static func next(_ access: Access) -> Access.Kind? { [.screen, .control, .microphone].first { !access.allowed.contains($0) } }
   var body: some View {
@@ -321,8 +323,8 @@ struct AccessView: View {
             }
             if !on && access.asked.contains(kind) {
               HStack(spacing: 8) {
-                Text("Turn on Glide in the list that opened.").font(.system(size: 12)).foregroundStyle(.secondary)
-                Button("It is on already") { access.again(kind) }.buttonStyle(.plain).font(.system(size: 12)).underline().help("Makes macOS forget its old answer and ask again")
+                Text("If Glide is already on, check again.").font(.system(size: 12)).foregroundStyle(.secondary)
+                Button("Check again") { access.look() }.buttonStyle(.plain).font(.system(size: 12)).underline()
               }.padding(.leading, 36)
             }
           }

@@ -11,9 +11,11 @@ final class SetupWindow: NSObject, NSWindowDelegate {
   var onFind: () -> Void = {}, onChange: () -> Void = {}, onDone: (String) -> Void = { _ in }, onCheck: () -> Void = {}
   fileprivate let choice = Choice(), access = Access(), voice = VoiceTry()
   private var window: Window?
+  private var firstTask = FirstTask()
   private lazy var state = SetupState(self)
 
   func show(_ step: Step? = nil) {
+    firstTask = FirstTask()
     if window == nil {
       let window = Window("Set up Glide", NSSize(width: 620, height: 520), SetupView(state: state, choice: choice, access: access, voice: voice))
       window.delegate = self
@@ -48,12 +50,16 @@ final class SetupWindow: NSObject, NSWindowDelegate {
   }
 
   fileprivate func finish(_ task: String) {
-    Settings.welcomed = true
-    Settings.defaults.set(0, forKey: "setup")
-    window?.close()
-    onDone(task)
+    guard state.step == .ready, window?.isVisible == true else { return }
+    firstTask.choose(task) { selection in
+      Settings.welcomed = true
+      Settings.defaults.set(0, forKey: "setup")
+      window?.close()
+      onDone(selection)
+    }
   }
 
+  func close() { window?.close() }
   func windowWillClose(_ note: Notification) { access.watch(false); voice.stop() }
 }
 
@@ -89,7 +95,7 @@ struct SetupView: View {
     case .welcome: return "Set it up"
     case .voice: return voice.words.isEmpty ? "Skip" : "Continue"
     case .shortcut: return state.pressed ? "Continue" : "Skip"
-    case .ready: return "Start"
+    case .ready: return "Write my own"
     default: return "Continue"
     }
   }
@@ -100,10 +106,10 @@ struct SetupView: View {
         switch state.step {
         case .welcome: Welcome().transition(slide)
         case .tool: page("Which AI should steer it?", "Glide has none of its own. It asks one you already use, right on this Mac.") { ScrollView(showsIndicators: false) { ChoiceView(choice: choice).padding(.bottom, 4) } }.transition(slide)
-        case .permissions: page("Let it see and click", "macOS asks you to allow this once. You can take it back any time in System Settings.") { AccessView(access: access) }.transition(slide)
+        case .permissions: page("Let it see and click", "Glide checks what macOS already allows. You can change access in System Settings.") { AccessView(access: access) }.transition(slide)
         case .voice: page("Say something", "Try it: “Open Notes and write down three ideas for dinner.” If a word comes out wrong, click it and put it right. Glide remembers.") { VoiceView(voice: voice) }.transition(slide)
-        case .shortcut: page("Call it from anywhere", "Press the shortcut, say or type what you want, and Glide comes to your pointer. Press Escape twice to stop it.") { ShortcutView(state: state) }.transition(slide)
-        case .ready: page("Try it", "Pick one to begin with, or start with something of your own.") { Suggestions { state.window.finish($0) } }.transition(slide)
+        case .shortcut: page("Call it from anywhere", "Press the shortcut to speak or type. With the notch on, click Ask Glide or Settings at the top of your screen.") { ShortcutView(state: state) }.transition(slide)
+        case .ready: page("Try it", "Click a task to start it right away. Answers open near the center of your screen.") { Suggestions { state.window.finish($0) } }.transition(slide)
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -290,10 +296,11 @@ private struct VoiceView: View {
 
 private struct ShortcutView: View {
   @ObservedObject var state: SetupState
+  @AppStorage("docked") private var docked = Settings.defaultDock
   @State private var chosen = Settings.shortcut
   private var keys: [String] { chosen.split(separator: "+").map(String.init) }
   var body: some View {
-    VStack(spacing: 30) {
+    VStack(spacing: 20) {
       HStack(spacing: 10) {
         ForEach(keys, id: \.self) { key in
           VStack(spacing: 3) {
@@ -305,12 +312,14 @@ private struct ShortcutView: View {
           .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(state.pressed ? Color.glide : Color(nsColor: .controlBackgroundColor)).shadow(color: .black.opacity(state.pressed ? 0.08 : 0.22), radius: state.pressed ? 1 : 2.5, y: state.pressed ? 0.5 : 2.5))
           .offset(y: state.pressed ? 2 : 0)
         }
-      }.padding(.top, 40)
+      }.padding(.top, 14)
       Text(state.pressed ? "That's it." : Shortcut.works || testing != nil ? "Press these keys together now." : "Another app uses this one. Pick a different one below.").font(.system(size: 14, weight: .medium)).contentTransition(.opacity)
       HStack(spacing: 8) {
         Text("Use a different one").font(.system(size: 12.5)).foregroundStyle(.secondary)
         Picker("", selection: $chosen) { ForEach(Shortcut.choices, id: \.name) { Text($0.name).tag($0.name) } }.labelsHidden().fixedSize()
       }
+      Toggle("Dock Glide in the notch", isOn: $docked).toggleStyle(.switch).tint(.glide)
+        .onChange(of: docked) { _ in state.window.onChange() }
     }
     .frame(maxWidth: .infinity)
     .onChange(of: chosen) { name in Settings.shortcut = name; state.pressed = false; if testing == nil { Shortcut.use() }; state.objectWillChange.send() }
@@ -325,10 +334,10 @@ private struct Suggestions: View {
     VStack(spacing: 8) {
       ForEach(Array(tasks.enumerated()), id: \.offset) { index, task in
         Button { pick(task.1) } label: {
-          Card { HStack(spacing: 13) { Image(systemName: task.0).font(.system(size: 17, weight: .medium)).frame(width: 26); VStack(alignment: .leading, spacing: 2) { Text(task.1).font(.system(size: 13.5, weight: .semibold)); Text(task.2).font(.system(size: 12)).foregroundStyle(.secondary) }; Spacer(minLength: 0) }.padding(.vertical, 4) }
-        }.buttonStyle(.plain).guided(index == 0)
+          Card { HStack(spacing: 13) { Image(systemName: task.0).font(.system(size: 17, weight: .medium)).frame(width: 26); VStack(alignment: .leading, spacing: 2) { Text(task.1).font(.system(size: 13.5, weight: .semibold)); Text(task.2).font(.system(size: 12)).foregroundStyle(.secondary) }; Spacer(minLength: 0) }.padding(.vertical, 4) }.contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityHint("Starts this task immediately").guided(index == 0)
       }
-      Text("Nothing starts before you press Return. Glide asks before it sends, buys or deletes something.").font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 10).frame(maxWidth: .infinity, alignment: .leading)
+      Text("Press Escape twice to stop a task.").font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 10).frame(maxWidth: .infinity, alignment: .leading)
     }
   }
 }

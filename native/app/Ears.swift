@@ -30,11 +30,11 @@ final class NewRecogniser: Recogniser {
   private var reader: Task<Void, Never>?
   private let lock = NSLock()
   private var sure = "", guess = ""
-  private var text: String { lock.lock(); defer { lock.unlock() }; return (sure + guess).trimmingCharacters(in: .whitespacesAndNewlines) }
+  private var text: String { lock.lock(); defer { lock.unlock() }; return SpeechGate.join(sure, guess).trimmingCharacters(in: .whitespacesAndNewlines) }
 
   private func take(_ words: String, _ final: Bool) {
     lock.lock()
-    if final { sure += words; guess = "" } else { guess = words }
+    if final { sure = SpeechGate.join(sure, words); guess = "" } else { guess = words }
     lock.unlock()
     onText(text)
   }
@@ -93,7 +93,10 @@ final class OldRecogniser: Recogniser {
   private var newest = "", over = false, done: CheckedContinuation<Void, Never>?
 
   func start(names: [String]) async throws -> AVAudioFormat {
-    let status = await withCheckedContinuation { done in SFSpeechRecognizer.requestAuthorization { done.resume(returning: $0) } }
+    var status = SFSpeechRecognizer.authorizationStatus()
+    if status == .notDetermined {
+      status = await withCheckedContinuation { done in SFSpeechRecognizer.requestAuthorization { done.resume(returning: $0) } }
+    }
     guard status == .authorized else { throw Problem("Turn on Speech Recognition for Glide in System Settings, Privacy & Security.") }
     guard let recogniser, recogniser.isAvailable, recogniser.supportsOnDeviceRecognition else { throw Problem("Talking does not work in this language yet. Pick another one in Settings, or type.") }
     let request = SFSpeechAudioBufferRecognitionRequest()
@@ -147,9 +150,7 @@ final class Ears {
   private var waiting: [AVAudioPCMBuffer] = [] // sound from before a recogniser was ready
   private var before: [AVAudioPCMBuffer] = []  // the last bit of quiet, so the first sound of a word is not missed
   private var sentence = false                 // between its first sound and the end that settle() marks
-  private var floorLevel: Float = -58
-  private var loud = 0, quietFor = 1e9, talking = false
-  private var lately: [(level: Float, seconds: Double)] = [] // the last seconds, for the sound that never stops
+  private var gate = SpeechGate()
   private var kept: [Int16] = [], keptRate = 16000 // this sentence, for a speech service
   private var muted = false
   private var round = 0                        // changes when the microphone is switched off
@@ -160,8 +161,10 @@ final class Ears {
   func mute(_ on: Bool) {
     queue.async {
       self.muted = on
-      self.loud = 0
-      if on && self.talking { self.talking = false; DispatchQueue.main.async { self.onVoice(false) } }
+      if on {
+        if self.gate.talking { DispatchQueue.main.async { self.onVoice(false) } }
+        self.gate = SpeechGate()
+      }
     }
   }
 
@@ -179,6 +182,15 @@ final class Ears {
     return all.map(\.identifier).sorted { (Locale.current.localizedString(forIdentifier: $0) ?? $0) < (Locale.current.localizedString(forIdentifier: $1) ?? $1) }
   }
 
+  // Automatic listening must never prompt for access after an update.
+  static var canResume: Bool {
+    guard Access.microphoneAllowed else { return false }
+    #if SPEECH26
+    if #available(macOS 26.0, *) { return true }
+    #endif
+    return SFSpeechRecognizer.authorizationStatus() == .authorized
+  }
+
   private func makeRecogniser() -> Recogniser {
     #if SPEECH26
     if #available(macOS 26.0, *) { return NewRecogniser() }
@@ -189,7 +201,7 @@ final class Ears {
   // Starting and stopping happen on the main thread. `wanted` changes with every
   // start and stop, so a stop while macOS still asks for the microphone wins.
   private(set) var starting = false
-  private var wanted = 0
+  private(set) var wanted = 0
 
   @MainActor func start() async throws {
     if on || starting { return }
@@ -199,7 +211,11 @@ final class Ears {
     let mine = wanted
     let file = ProcessInfo.processInfo.environment["GLIDE_SOUND_FILE"] // tests: a recording instead of the microphone
     if file == nil && testing != nil { throw Problem("Tests never open the microphone.") }
-    if file == nil { guard await AVCaptureDevice.requestAccess(for: .audio) else { throw Problem("Turn on the Microphone for Glide in System Settings, Privacy & Security.") } }
+    if file == nil {
+      let status = AVCaptureDevice.authorizationStatus(for: .audio)
+      let allowed = status == .notDetermined ? await AVCaptureDevice.requestAccess(for: .audio) : status == .authorized
+      guard allowed else { throw Problem("Turn on the Microphone for Glide in System Settings, Privacy & Security.") }
+    }
     guard mine == wanted else { return } // switched off meanwhile
     // The microphone opens first: what is said while the recogniser wakes up is kept.
     on = true
@@ -232,6 +248,10 @@ final class Ears {
 
   private func take(_ one: Recogniser) {
     now = one
+    defer {
+      held.forEach { one.feed($0) }
+      held.removeAll()
+    }
     one.onText = { [weak self, weak one] text in
       DispatchQueue.main.async { if let self, let one, self.queue.sync(execute: { self.now === one }) { self.onText(text) } }
     }
@@ -310,25 +330,10 @@ final class Ears {
 
   private func hear(_ buffer: AVAudioPCMBuffer, level: Float, seconds: Double) {
     if muted { return }
-    // The room: falls quickly, rises slowly, so a fan is not a voice.
-    floorLevel += (level - floorLevel) * (level < floorLevel ? 0.25 : talking ? 0.002 : 0.02)
-    // Somebody who talks breathes; music, a game or a fan goes on. What does not
-    // stop for some seconds is the room, however loud it is.
-    lately.append((level, seconds))
-    var span = lately.reduce(0) { $0 + $1.seconds }
-    while let first = lately.first, span - first.seconds > 2.4 { span -= first.seconds; lately.removeFirst() }
-    if span > 2.2, let least = lately.map(\.level).min() { floorLevel = max(floorLevel, least) }
-    floorLevel = min(max(floorLevel, -75), -20)
-    let voice = level > max(floorLevel + 8, -56)
-    loud = voice ? loud + 1 : 0
-    quietFor = voice ? 0 : quietFor + seconds
-    if !talking && loud >= 2 {
-      talking = true
-      DispatchQueue.main.async { self.onVoice(true) }
-    } else if talking && quietFor > 0.25 {
-      talking = false
-      DispatchQueue.main.async { self.onVoice(false) }
-    }
+    let wasTalking = gate.talking
+    gate.hear(level, seconds: seconds)
+    let talking = gate.talking
+    if talking != wasTalking { DispatchQueue.main.async { self.onVoice(talking) } }
     if talking && !sentence {
       sentence = true
       before.forEach { pass($0) }
@@ -339,7 +344,7 @@ final class Ears {
       before.append(buffer)
       if before.count > 14 { before.removeFirst() }
     }
-    let shown = pow(max(0, min(1, (level - max(floorLevel + 5, -50)) / 34)), 1.5)
+    let shown = pow(max(0, min(1, (level - max(gate.floorLevel + 5, -50)) / 34)), 1.5)
     DispatchQueue.main.async { self.onLevel(shown) }
   }
 
@@ -352,13 +357,20 @@ final class Ears {
     }
     if now == nil, let one = next { next = nil; take(one) }
     guard let now else { held.append(buffer); if held.count > 400 { held.removeFirst() }; return }
-    held.forEach { now.feed($0) }
-    held = []
     now.feed(buffer)
   }
 
   // The sentence is over. Its best text, and the ears are free for the next one.
-  func settle() async -> String {
+  @MainActor func settle() async -> String {
+    let mine = wanted
+    // A short second sentence can end before its recogniser is ready.
+    // Give it its queued buffers before detaching the sentence.
+    for _ in 0..<50 {
+      guard mine == wanted, on else { return "" }
+      guard queue.sync(execute: { sentence && now == nil && making }) else { break }
+      try? await Task.sleep(nanoseconds: 20_000_000)
+    }
+    guard mine == wanted, on else { return "" }
     let service = Settings.hearing
     let (done, sound) = queue.sync { () -> (Recogniser?, Data?) in
       guard sentence else { return (nil, nil) }
@@ -366,14 +378,16 @@ final class Ears {
       let sound = service.isEmpty || kept.isEmpty ? nil : Hearing.wav(kept, rate: keptRate)
       kept = []
       let done = now
+      if done == nil { held.removeAll() }
       now = nil
       if let one = next { next = nil; take(one) }
       return (done, sound)
     }
     guard let done else { return "" }
-    let names = await MainActor.run { Words.shared.hints([]) }
+    let names = sound == nil ? [] : Words.shared.hints([])
     async let better: Result<String, Error>? = Ears.ask(service, sound, names)
     let text = await done.finish()
+    guard mine == wanted, on else { return "" }
     Task { try? await prepare() }
     guard !text.isEmpty else { return "" } // a noise, whatever the service makes of it
     switch await better {
@@ -398,9 +412,9 @@ final class Ears {
       self.kept = []
       self.held = []
       self.sentence = false
-      self.talking = false
-      self.loud = 0
-      self.quietFor = 1e9
+      self.gate = SpeechGate()
+      self.converter = nil
+      self.muted = false
     }
   }
 }

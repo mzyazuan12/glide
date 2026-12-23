@@ -636,6 +636,14 @@ static void runInput(NSDictionary *request, unsigned long long generation) {
     return;
   }
   if ([op isEqualToString:@"click"]) {
+    // Do not post a click if the cursor moved during the accessibility check.
+    if (request[@"expectedX"] && request[@"expectedY"]) {
+      CGPoint at = liveCursor();
+      if (hypot(at.x - [request[@"expectedX"] doubleValue], at.y - [request[@"expectedY"] doubleValue]) > 2) {
+        liveReply(requestId, NO, @"target_moved", @"The pointer moved. No click was sent. Locate the control again.", nil);
+        return;
+      }
+    }
     int index = buttonIndex(request[@"button"]);
     int count = (int)fmax(1, fmin(3, numberField(request, @"count", 1)));
     if (gHeldButtons & (1u << index)) { liveReply(requestId, NO, @"held", @"Release the held button before clicking it.", nil); return; }
@@ -3478,7 +3486,8 @@ static NSMutableDictionary *axDescribe(AXUIElementRef element, BOOL *timedOut) {
   NSArray *names = @[ (__bridge NSString *)kAXRoleAttribute, (__bridge NSString *)kAXSubroleAttribute,
                       (__bridge NSString *)kAXTitleAttribute, (__bridge NSString *)kAXDescriptionAttribute,
                       (__bridge NSString *)kAXValueAttribute, (__bridge NSString *)kAXHelpAttribute,
-                      (__bridge NSString *)kAXPositionAttribute, (__bridge NSString *)kAXSizeAttribute ];
+                      (__bridge NSString *)kAXPositionAttribute, (__bridge NSString *)kAXSizeAttribute,
+                      (__bridge NSString *)kAXEnabledAttribute ];
   NSArray *keys = @[ @"role", @"subrole", @"title", @"description", @"value", @"help" ];
   CFArrayRef values = NULL;
   AXError error = AXUIElementCopyMultipleAttributeValues(element, (__bridge CFArrayRef)names, 0, &values);
@@ -3501,6 +3510,7 @@ static NSMutableDictionary *axDescribe(AXUIElementRef element, BOOL *timedOut) {
       else if (AXValueGetType(axValue) == kAXValueTypeCGSize) hasSize = AXValueGetValue(axValue, kAXValueTypeCGSize, &size);
       continue;
     }
+    if (index == 8 && CFGetTypeID(value) == CFBooleanGetTypeID() && !CFBooleanGetValue(value)) info[@"disabled"] = @YES;
     if (index >= (CFIndex)keys.count) continue;
     NSString *text = axText(value);
     if (text.length) info[keys[index]] = axClip(text, 200);
@@ -3607,7 +3617,7 @@ static AXUIElementRef axFrontWindow(AXUIElementRef app) {
   return NULL;
 }
 
-typedef struct { NSUInteger max, visited; double until; CGRect clip; BOOL cut; } GlideTreeWalk;
+typedef struct { NSUInteger max, visited; double until; CGRect clip; BOOL cut, incomplete; } GlideTreeWalk;
 
 static NSString *axPick(NSDictionary *info, NSArray<NSString *> *keys) {
   for (NSString *key in keys) {
@@ -3638,11 +3648,11 @@ static void axGather(AXUIElementRef element, int depth, NSMutableArray<NSString 
 }
 
 static void axWalk(AXUIElementRef element, int depth, NSString *above, NSMutableArray *out, GlideTreeWalk *walk) {
-  if (depth > 40) return;
+  if (depth > 40) { walk->incomplete = YES; return; }
   if (out.count >= walk->max || walk->visited > 4000 || liveNow() > walk->until) { walk->cut = YES; return; }
   walk->visited += 1;
   NSDictionary *info = axDescribe(element, NULL);
-  if (!info) return;
+  if (!info) { walk->incomplete = YES; return; }
   NSString *role = [info[@"role"] hasPrefix:@"AX"] ? [info[@"role"] substringFromIndex:2] : info[@"role"] ?: @"";
   NSDictionary *box = info[@"frame"];
   CGRect frame = box ? CGRectMake([box[@"x"] doubleValue], [box[@"y"] doubleValue], [box[@"w"] doubleValue], [box[@"h"] doubleValue]) : CGRectNull;
@@ -3651,7 +3661,7 @@ static void axWalk(AXUIElementRef element, int depth, NSString *above, NSMutable
   static NSSet<NSString *> *controls, *texts, *silent;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
-    controls = [NSSet setWithArray:@[ @"Button", @"Link", @"TextField", @"TextArea", @"CheckBox", @"RadioButton", @"PopUpButton", @"ComboBox", @"MenuItem", @"MenuButton",
+    controls = [NSSet setWithArray:@[ @"Button", @"Link", @"TextField", @"SearchField", @"TextArea", @"CheckBox", @"RadioButton", @"PopUpButton", @"ComboBox", @"MenuItem", @"MenuButton",
                                       @"Slider", @"Incrementor", @"DisclosureTriangle", @"ColorWell", @"DateField", @"Switch", @"Tab", @"Row", @"Cell" ]];
     texts = [NSSet setWithArray:@[ @"StaticText", @"Heading" ]];
     silent = [NSSet setWithArray:@[ @"ScrollBar", @"ValueIndicator", @"Splitter", @"GrowArea" ]];
@@ -3673,9 +3683,7 @@ static void axWalk(AXUIElementRef element, int depth, NSString *above, NSMutable
   if (visible && !repeats && (label.length || value.length || [role hasPrefix:@"Text"]) && (text || image || (control && !container))) {
     NSMutableDictionary *entry = [@{ @"role": role, @"label": axClip(label, 160), @"frame": box } mutableCopy];
     if (value.length) entry[@"value"] = axClip(value, [role isEqualToString:@"TextArea"] ? 1200 : 200);
-    CFTypeRef enabled = control ? axCopy(element, kAXEnabledAttribute) : NULL;
-    if (enabled && CFGetTypeID(enabled) == CFBooleanGetTypeID() && !CFBooleanGetValue(enabled)) entry[@"disabled"] = @YES;
-    if (enabled) CFRelease(enabled);
+    if (info[@"disabled"]) entry[@"disabled"] = @YES;
     [out addObject:entry];
   }
   if (!descend) return;
@@ -3684,12 +3692,13 @@ static void axWalk(AXUIElementRef element, int depth, NSString *above, NSMutable
   if (!children) return;
   if (CFGetTypeID(children) == CFArrayGetTypeID()) {
     CFIndex count = MIN(CFArrayGetCount(children), 400);
-    for (CFIndex index = 0; index < count; index += 1) axWalk((AXUIElementRef)CFArrayGetValueAtIndex(children, index), depth + 1, label, out, walk);
+    for (CFIndex index = 0; index < count && !walk->cut; index += 1) axWalk((AXUIElementRef)CFArrayGetValueAtIndex(children, index), depth + 1, label, out, walk);
+    if (CFArrayGetCount(children) > count) walk->incomplete = YES;
   }
   CFRelease(children);
 }
 
-static void axTree(id requestId, NSUInteger max, double ms, pid_t wanted) {
+static void axTree(id requestId, NSUInteger max, double ms, pid_t wanted, BOOL quick) {
   if (!AXIsProcessTrusted()) { liveReply(requestId, NO, @"ax_unavailable", @"Accessibility is not allowed for the input helper.", nil); return; }
   pid_t pid = wanted > 0 ? wanted : axFrontPid();
   if (pid <= 0) { liveReply(requestId, NO, @"ax_none", @"No app is in front.", nil); return; }
@@ -3708,10 +3717,10 @@ static void axTree(id requestId, NSUInteger max, double ms, pid_t wanted) {
   NSDictionary *info = axDescribe(window, NULL);
   NSDictionary *box = info[@"frame"];
   NSMutableArray *out = [NSMutableArray array];
-  GlideTreeWalk walk = { max, 0, liveNow() + ms / 1000, CGRectInfinite, NO };
+  GlideTreeWalk walk = { max, 0, liveNow() + ms / 1000, CGRectInfinite, NO, NO };
   if (box) walk.clip = CGRectMake([box[@"x"] doubleValue], [box[@"y"] doubleValue], [box[@"w"] doubleValue], [box[@"h"] doubleValue]);
   axWalk(window, 0, @"", out, &walk);
-  if (first && out.count < 12 && !walk.cut) {
+  if (!quick && first && out.count < 12 && !walk.cut) {
     usleep(350000); // the page's description is being built now
     [out removeAllObjects];
     walk.visited = 0;
@@ -3720,7 +3729,7 @@ static void axTree(id requestId, NSUInteger max, double ms, pid_t wanted) {
   }
   CFRelease(window);
   CFRelease(app);
-  liveReply(requestId, YES, nil, nil, @{ @"app": running.localizedName ?: @"", @"window": info[@"title"] ?: @"", @"elements": out, @"cut": @(walk.cut) });
+  liveReply(requestId, YES, nil, nil, @{ @"app": running.localizedName ?: @"", @"window": info[@"title"] ?: @"", @"elements": out, @"cut": @(walk.cut || (quick && walk.incomplete)), @"pid": @(pid) });
 }
 
 static void axFocus(id requestId) {
@@ -3951,11 +3960,11 @@ static void handleLine(NSData *line) {
   }
   if ([op isEqualToString:@"tree"] || [op isEqualToString:@"focus"]) {
     id requestId = request[@"id"];
-    BOOL tree = [op isEqualToString:@"tree"];
+    BOOL tree = [op isEqualToString:@"tree"], quick = [request[@"quick"] boolValue];
     NSUInteger max = (NSUInteger)fmax(10, fmin(600, numberField(request, @"max", 220)));
     double ms = fmax(100, fmin(3000, numberField(request, @"ms", 700)));
     pid_t pid = (pid_t)numberField(request, @"pid", 0); // QA: an app that is not in front
-    dispatch_async(gAXQueue, ^{ @autoreleasepool { if (tree) axTree(requestId, max, ms, pid); else axFocus(requestId); } });
+    dispatch_async(gAXQueue, ^{ @autoreleasepool { if (tree) axTree(requestId, max, ms, pid, quick); else axFocus(requestId); } });
     return;
   }
   if ([op isEqualToString:@"window"]) { dispatch_async(gAXQueue, ^{ @autoreleasepool { windowPlace(request); } }); return; }

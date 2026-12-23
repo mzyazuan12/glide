@@ -6,6 +6,8 @@
 #
 #   ./build.sh release   also makes dist/Glide.zip, with Node inside, to give to others
 set -euo pipefail
+# Set this explicitly to reuse the same signing identity across updates.
+identity="${GLIDE_SIGN_IDENTITY:--}"
 root="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$root/bin"
 work="$(mktemp -d)"
@@ -18,7 +20,7 @@ xcrun clang -mmacosx-version-min="$minimum" -fobjc-arc -fmodules -O2 -Wall \
   -framework AppKit -framework AVFoundation -framework Carbon -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework QuartzCore \
   -framework Foundation -framework ImageIO -framework Vision -framework ApplicationServices -weak_framework ScreenCaptureKit \
   -o "$work/livedesk"
-codesign --force --sign - --identifier dev.glide.livedesk "$work/livedesk" 2>/dev/null
+codesign --force --sign "$identity" --identifier dev.glide.livedesk "$work/livedesk"
 mv -f "$work/livedesk" "$root/bin/livedesk"
 echo "built bin/livedesk"
 
@@ -28,7 +30,7 @@ xcrun clang -mmacosx-version-min="$minimum" -fobjc-arc -fmodules -O2 -Wall \
   -framework Accelerate -framework AppKit -framework CoreML -framework CoreMedia -framework CoreVideo -framework QuartzCore \
   -framework CoreGraphics -framework Foundation -weak_framework ScreenCaptureKit \
   -o "$work/player"
-codesign --force --sign - --identifier dev.glide.player "$work/player" 2>/dev/null
+codesign --force --sign "$identity" --identifier dev.glide.player "$work/player"
 mv -f "$work/player" "$root/bin/player"
 rm -rf "$root/bin/runner-sight.mlmodelc"
 cp -R "$root/native/runner-sight.mlmodelc" "$root/bin/runner-sight.mlmodelc"
@@ -68,9 +70,7 @@ cp "$root/bin/livedesk" "$root/bin/player" "$engine/bin/"
 cp -R "$root/bin/runner-sight.mlmodelc" "$engine/bin/runner-sight.mlmodelc"
 [ -f "$root/native/Glide.icns" ] && cp "$root/native/Glide.icns" "$app/Resources/Glide.icns"
 sign() {
-  codesign --force --sign - --identifier dev.glide.livedesk "$1/Contents/Resources/engine/bin/livedesk" 2>/dev/null
-  codesign --force --sign - --identifier dev.glide.player "$1/Contents/Resources/engine/bin/player" 2>/dev/null
-  codesign --force --sign - --identifier dev.glide.app "$1" 2>/dev/null
+  codesign --force --sign "$identity" --identifier dev.glide.app "$1"
 }
 
 if [ "${1:-}" = release ]; then

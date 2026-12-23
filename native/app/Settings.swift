@@ -9,7 +9,25 @@ let testing = ProcessInfo.processInfo.environment["GLIDE_QA"]
 
 enum Settings {
   static let defaults = UserDefaults.standard
-  static let models = ["anthropic:claude-haiku-5-5", "openrouter:anthropic/claude-haiku-5.5", "deepseek:deepseek-flash"]
+  struct Provider: Decodable, Identifiable {
+    let id: String, name: String, example: String
+  }
+  static let providers: [Provider] = {
+    let url = URL(fileURLWithPath: Engine.folder).appendingPathComponent("src/providers.json")
+    let catalog = (try? JSONDecoder().decode([Provider].self, from: Data(contentsOf: url))) ?? []
+    return catalog + [Provider(id: "custom", name: "Custom · OpenAI compatible", example: "")]
+  }()
+  static var models: [String] { providers.map { $0.id + ":" + $0.example } }
+  static var endpoint: String {
+    get { defaults.string(forKey: "endpoint") ?? "" }
+    set { defaults.set(newValue, forKey: "endpoint") }
+  }
+  static func valid(_ address: String) -> Bool {
+    guard let url = URLComponents(string: address), let host = url.host, !host.isEmpty,
+          url.user == nil, url.password == nil, url.query == nil, url.fragment == nil, url.url != nil else { return false }
+    return url.scheme == "https" || (url.scheme == "http" && ["localhost","127.0.0.1","[::1]"].contains(host))
+  }
+  static func account(_ provider: String) -> String { provider == "custom" ? "custom " + endpoint : provider }
   // AI tools that bring their own sign-in (src/agents.js), and the ones found on this Mac.
   struct Tool { let id: String, name: String, models: [String] }
   static let ownSignIn = ["claude-code", "codex", "grok", "cursor", "opencode"]
@@ -26,6 +44,9 @@ enum Settings {
   static var language: String { get { defaults.string(forKey: "language") ?? "" } set { defaults.set(newValue, forKey: "language") } } // spoken; "": the Mac's own
   static var talk: Bool { get { defaults.bool(forKey: "talk") } set { defaults.set(newValue, forKey: "talk") } }
   static var shortcut: String { get { defaults.string(forKey: "shortcut") ?? "" } set { defaults.set(newValue, forKey: "shortcut") } }
+  // Keep a deliberately hidden or manually positioned pointer on upgrade.
+  static var defaultDock: Bool { stays && defaults.object(forKey: "spot") == nil }
+  static var docked: Bool { defaults.object(forKey: "docked") as? Bool ?? defaultDock }
   // Where the pointer rests, as a share of the screen: 0, 0 is bottom left, 1, 1 top right.
   static let spots: [(name: String, at: CGPoint)] = [
     ("Top left", CGPoint(x: 0, y: 1)), ("Top", CGPoint(x: 0.5, y: 1)), ("Top right", CGPoint(x: 1, y: 1)),
@@ -47,7 +68,7 @@ enum Settings {
   static var learns: Bool { get { defaults.object(forKey: "learns") as? Bool ?? true } set { defaults.set(newValue, forKey: "learns") } }
   static var welcomed: Bool { get { defaults.bool(forKey: "welcomed") } set { defaults.set(newValue, forKey: "welcomed") } } // the first-time setup is done
   static func provider(_ model: String) -> String { String(model.split(separator: ":", maxSplits: 1).first ?? "") }
-  static func needsKey(_ model: String) -> Bool { !(["ollama", ""] + ownSignIn).contains(provider(model)) }
+  static func needsKey(_ model: String) -> Bool { !(["ollama", "lmstudio", "custom", ""] + ownSignIn).contains(provider(model)) }
 
   // Keys live in the Mac's keychain, one per provider.
   private static func item(_ provider: String) -> [CFString: Any] { [kSecClass: kSecClassGenericPassword, kSecAttrService: "Glide", kSecAttrAccount: provider] }
@@ -58,8 +79,11 @@ enum Settings {
     return String(decoding: data, as: UTF8.self)
   }
   static func save(key: String, for provider: String) {
-    SecItemDelete(item(provider) as CFDictionary)
-    var query = item(provider); query[kSecValueData] = Data(key.utf8); query[kSecAttrLabel] = "Glide (\(provider))"
-    SecItemAdd(query as CFDictionary, nil)
+    let data = Data(key.utf8)
+    let status = SecItemUpdate(item(provider) as CFDictionary, [kSecValueData: data] as CFDictionary)
+    if status == errSecItemNotFound {
+      var query = item(provider); query[kSecValueData] = data; query[kSecAttrLabel] = "Glide (\(provider))"
+      SecItemAdd(query as CFDictionary, nil)
+    }
   }
 }

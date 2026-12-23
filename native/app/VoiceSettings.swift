@@ -15,13 +15,13 @@ struct VoiceSettings: View {
         row("Written down by") { Picker("", selection: $hearing) { Text("This Mac").tag(""); Divider(); ForEach(Service.ears) { Text($0.name).tag($0.id) } }.labelsHidden().fixedSize() }
         if hearing.isEmpty { hint("Free and offline. The sound never leaves this Mac.") } else {
           ServiceKey(id: hearing, ears: true).id("ears " + hearing)
-          hint("Each sentence you say goes to \(hearing == Service.own ? "that address" : Service.name(hearing)), with the words from Your words. If no answer comes in time, this Mac's own words are used.")
+          hint("Each sentence you say goes to \(hearing == Service.own ? "that address" : Service.name(hearing)), with vocabulary hints when supported. If no answer comes in time, this Mac's own words are used.")
         }
       }
       part("What Glide says") {
         row("Answers aloud with") { Picker("", selection: $voice) { Text("Nothing").tag(""); Text("This Mac's voice").tag("mac"); Divider(); ForEach(Service.voices) { Text($0.name).tag($0.id) } }.labelsHidden().fixedSize() }
         if voice == "mac" { ServiceKey(id: voice, ears: false).id("voice mac") } else if !voice.isEmpty { ServiceKey(id: voice, ears: false).id("voice " + voice) }
-        hint(voice.isEmpty ? "Pick a voice, and Glide answers aloud when you talk to it." : "It answers aloud when you talk to it, not when you type. Press the shortcut to make it quiet.")
+        hint(voice.isEmpty ? "Pick a voice, and Glide answers aloud when you talk to it." : "Spoken requests get spoken replies. Cloud voices receive the reply text. Press the shortcut to silence Glide.")
       }
     }
     .onChange(of: language) { Settings.language = $0 }
@@ -44,31 +44,46 @@ private struct ServiceKey: View {
   @State private var address = ""
   @State private var model = ""
   @State private var chosen = ""
+  @State private var region = Settings.own("azure region")
+  @State private var format = Settings.own("router format") == "pcm" ? "pcm" : "mp3"
   @State private var busy = false
   @State private var result: (ok: Bool, text: String)?
   private var kind: String { ears ? "ears" : "voice" }
+  private var modelKey: String { id == Service.own ? kind + " model" : kind + " " + id + " model" }
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       if id == Service.own {
         TextField("Address, like http://localhost:8000/v1", text: $address).line()
         TextField(ears ? "Model, like whisper-1" : "Model, like kokoro", text: $model).line()
       }
+      if id == "openrouter" || (!ears && id == "groq") {
+        TextField(ears ? "Model · openai/whisper-1" : id == "groq" ? "Model · canopylabs/orpheus-v1-english" : "Model · elevenlabs/eleven-v3", text: $model).line()
+        if !ears && id == "openrouter" {
+          Picker("Output", selection: $format) {
+            Text("MP3").tag("mp3")
+            Text("PCM · 24 kHz").tag("pcm")
+          }.pickerStyle(.segmented)
+        }
+      }
+      if id == "azure" { TextField("Azure region, for example eastus", text: $region).line() }
       if id != "mac" {
         HStack(spacing: 8) {
           SecureField(saved ? "Saved. Paste a new one to replace it" : id == Service.own ? "Key, if it needs one" : "Paste your key", text: $key).line().onSubmit(keep)
           if !key.isEmpty { Button("Save", action: keep).buttonStyle(Push(small: true)) } else if !saved, let page = (Service.ears + Service.voices).first(where: { $0.id == id })?.page, let url = URL(string: page), !page.isEmpty { Button("Get a key") { NSWorkspace.shared.open(url) }.buttonStyle(Push(small: true)) }
         }
-        if !ears { TextField(id == Service.own ? "Voice" : "Voice ID, or leave it empty for a good one", text: $chosen).line() }
+        if !ears { TextField(id == Service.own ? "Voice" : id == "openrouter" ? "Voice for this model · george" : id == "groq" ? "Voice · hannah" : "Voice ID, or leave it empty for the default", text: $chosen).line() }
       }
       HStack(spacing: 10) {
         Button(busy ? "Trying…" : "Try it", action: attempt).buttonStyle(Push(small: true)).disabled(busy || (id == Service.own ? address.isEmpty : id != "mac" && !saved && key.isEmpty))
         if let result { Text(result.text).font(.system(size: 12)).foregroundStyle(result.ok ? Color.primary : Color.red).fixedSize(horizontal: false, vertical: true) }
       }
     }
-    .onAppear { saved = id != "mac" && !Service.key(id).isEmpty; address = Settings.own(kind + " address"); model = Settings.own(kind + " model"); chosen = Settings.own("voice \(id)") }
+    .onAppear { saved = id != "mac" && !Service.key(id).isEmpty; address = Settings.own(kind + " address"); model = Settings.own(modelKey); chosen = Settings.own("voice \(id)") }
     .onChange(of: address) { Settings.own(kind + " address", $0) }
-    .onChange(of: model) { Settings.own(kind + " model", $0) }
-    .onChange(of: chosen) { if !ears { Settings.own("voice \(id)", $0) } }
+    .onChange(of: model) { Settings.own(modelKey, $0); result = nil }
+    .onChange(of: format) { Settings.own("router format", $0); result = nil }
+    .onChange(of: region) { Settings.own("azure region", $0); result = nil }
+    .onChange(of: chosen) { result = nil; if !ears { Settings.own("voice \(id)", $0) } }
   }
 
   private func keep() {

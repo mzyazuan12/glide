@@ -16,10 +16,12 @@ const { createModel } = require("./model");
 const { findAgents } = require("./agents");
 const { LiveTasks } = require("./tasks");
 const { launchRequest } = require("./launch");
+const { clickRequest, startsWithClick } = require("./live-click");
 
 const EARLY_WORDS = 3;      // words of a spoken task before the screen is made ready for it
 const PAUSE_MS = 230;       // the microphone has already measured 250 ms of quiet
 const UNFINISHED_MS = 1500; // more patience when it clearly goes on
+const DICTATION_MS = 520; // room to breathe during longer messages
 const STILL_MS = 1300;      // no new word for this long: the sentence is over, whatever else can be heard
 const RUN_SECONDS = 300;
 
@@ -31,6 +33,12 @@ const plain = (text) => String(text || "").replace(/[.!?。！？]+$/u, "").trim
 const isStop = (text) => STOP.test(plain(text));
 const isFiller = (text) => plain(text).split(/[,.]\s*|\s+/).filter(Boolean).every((word) => FILLER.test(word));
 const isUnfinished = (text) => { const words = String(text || "").trim(); return !/[.!?。！？]$/u.test(words) && UNFINISHED.test(words) || /[,:;…]$/.test(words); };
+const pauseFor = words => {
+  if (!words) return 550; // short utterances may have no interim transcript
+  if (isUnfinished(words)) return UNFINISHED_MS;
+  if (!/[.!?。！？]$/u.test(words) && (wordCount(words) >= 8 || /\b(?:write|type|dictate|say|message|tell)\b/i.test(words))) return DICTATION_MS;
+  return PAUSE_MS;
+};
 const wordCount = (text) => (String(text || "").match(/[\p{L}\p{N}]+/gu) || []).length;
 const joined = (a, b) => (a && b && !/\s$/.test(a) && !/^\s/.test(b) && /[\p{Script=Latin}\d.,!?]$/u.test(a) ? `${a} ${b}` : `${a}${b}`);
 
@@ -75,6 +83,7 @@ class Bar {
     this.guess = "";        // the sentence that is being said
     this.talking = false;
     this.asking = false;    // the model has put a question to the user
+    this.nextGuess = null;  // words from a new recogniser while the previous one finishes
     this.closing = false;   // the app was asked for the final words
     this.timer = null;
     this.still = null;      // runs while the words stay the same
@@ -115,8 +124,8 @@ class Bar {
     const begin = this.now();
     try {
       if (!this.host) throw new Error(this.setupError || "Pick a model first.");
-      const answer = await this.host.ask("Answer with the one word: ready");
-      if (!answer.trim()) throw new Error("It gave no answer. Try again.");
+      const answer = await this.host.ask("What color is the square? Answer with one English word.");
+      if (!/\bblue\b/i.test(answer)) throw new Error("Could not confirm image support. Choose a vision model and try again.");
       this.send({ type: "checked", ok: true, text: `It works. It answered in ${((this.now() - begin) / 1000).toFixed(1)} seconds.` });
     } catch (error) { this.send({ type: "checked", ok: false, text: String(error?.message || error).slice(0, 220) }); }
   }
@@ -128,24 +137,27 @@ class Bar {
     this.over = false;
     this.kept = "";
     this.guess = "";
+    this.nextGuess = null;
     this.closing = false;
   }
 
   #voice(on) {
+    const wasTalking = this.talking;
     this.talking = on;
+    if (on && this.closing && this.nextGuess === null) this.nextGuess = "";
     this.clearTimer(this.timer);
     this.timer = null;
     this.#stillness();
     if (on) { if (!this.running) this.host?.prewarm(); return; }
-    this.#wait();
+    this.#wait(wasTalking);
   }
 
   // The sentence is closed when it has been quiet for long enough.
-  #wait() {
+  #wait(heardVoice = false) {
     this.clearTimer(this.timer);
     this.timer = null;
-    if (!this.words || this.closing) return;
-    this.timer = this.setTimer(() => { this.timer = null; if (!this.talking) this.#close(); }, isUnfinished(this.words) ? UNFINISHED_MS : PAUSE_MS);
+    if ((!this.words && !heardVoice) || this.closing) return;
+    this.timer = this.setTimer(() => { this.timer = null; if (!this.talking) this.#close(); }, pauseFor(this.words));
   }
 
   #close() {
@@ -167,6 +179,7 @@ class Bar {
 
   // The sentence so far. Every guess replaces the one before it.
   #heard({ text = "" }) {
+    if (this.closing && this.nextGuess !== null) { this.nextGuess = String(text || ""); return; }
     const before = this.words;
     this.guess = String(text || "");
     const words = this.words;
@@ -175,17 +188,29 @@ class Bar {
     this.host?.expect?.(words);
     if (this.listening) this.host.hear(words);
     else if (!this.running && !isStop(words) && !isFiller(words) &&
-      (wordCount(words) >= EARLY_WORDS || launchRequest(words))) this.#run(words, { listening: true });
+      (startsWithClick(words) ? clickRequest(words) : wordCount(words) >= EARLY_WORDS || launchRequest(words))) this.#run(words, { listening: true });
     // Recognition can catch up after the microphone has fallen quiet.
     // A late "and" needs the long pause, and a completed phrase the short one.
-    if (!this.talking && (!this.timer || isUnfinished(before) !== isUnfinished(words))) this.#wait();
+    if (!this.talking && (!this.timer || pauseFor(before) !== pauseFor(words))) this.#wait();
   }
 
   // The final words of the sentence.
   #settled(text) {
+    if (!this.closing) return; // late response after Stop or switching to typing
     this.closing = false;
     this.kept = joined(this.kept, String(text || ""));
     this.guess = "";
+    // A new sentence can start and even finish before a service returns
+    // the previous one. Preserve its own interim words and end timer.
+    if (this.nextGuess !== null) {
+      const next = this.nextGuess;
+      this.nextGuess = null;
+      this.over = false;
+      this.send({ type: "kept", text: this.kept });
+      if (next) this.#heard({ text: next });
+      if (this.talking) this.#stillness(); else this.#wait(true);
+      return;
+    }
     const words = this.words;
     if (!words) { if (this.listening) { this.listening = false; this.host.stop(); } return; } // it was no speech after all
     // Somebody went on talking while the sentence was being closed.
@@ -267,7 +292,7 @@ class Bar {
 }
 
 function realHost(message, onEvent) {
-  const model = createModel({ spec: message.model, apiKey: message.key || "", baseUrl: message.baseUrl || "", reasoning: message.effort || "" });
+  const model = createModel({ useEnv: false, spec: message.model, apiKey: message.key || "", baseUrl: message.baseUrl || "", reasoning: message.effort || "" });
   const home = process.env.GLIDE_HOME || path.join(os.homedir(), ".glide");
   const host = createLiveHost({
     helperPath: () => message.helper || path.join(__dirname, "..", "bin", "livedesk"),
@@ -278,9 +303,11 @@ function realHost(message, onEvent) {
     getSettings: () => ({ liveInstructions: message.instructions || "", quickLaunch: true, livePointerSpeed: "fast" }),
   });
   host.onEvent(onEvent);
+  // A synthetic blue square tests vision without sharing the desktop.
+  const swatch = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAIAAABMXPacAAABWklEQVR4nO3OQQ0AMBAEofVv+iqDxzRBANvuo/wgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwg7QGY6MOyYa3yZwAAAABJRU5ErkJggg==";
   const ask = async (text) => {
     let answer = "";
-    for await (const event of model.stream({ messages: [{ role: "system", content: "You are being connected to Glide." }, { role: "user", content: [{ type: "text", text }] }], maxTokens: 40, signal: AbortSignal.timeout(40000) })) if (event.text) answer += event.text;
+    for await (const event of model.stream({ messages: [{ role: "system", content: "You are being connected to Glide." }, { role: "user", content: [{ type: "text", text }, { type: "image_url", image_url: { url: swatch } }] }], maxTokens: 300, signal: AbortSignal.timeout(40000) })) if (event.text) answer += event.text;
     return answer;
   };
   return { ...host, ask, run: (args) => host.run(args, { model }), dispose() { host.dispose(); model.dispose?.(); } };

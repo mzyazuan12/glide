@@ -32,7 +32,7 @@ const AGENTS = {
     // The first Codex, written for Node, cannot be driven like this.
     fits: (file) => /^codex-cli /.test(execFileSync(file, ["--version"], { timeout: 4000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })),
   },
-  grok: { name: "Grok Build", bins: ["grok"], models: ["default"], args: ["agent", "stdio"], more: [path.join(process.env.GROK_HOME || path.join(os.homedir(), ".grok"), "bin")], signIn: "Open Terminal, type grok login and sign in there.", connect: acp },
+  grok: { name: "Grok Build", env: { XAI_API_KEY: undefined, GROK_API_KEY: undefined }, bins: ["grok"], models: ["default"], args: ["agent", "stdio"], more: [path.join(process.env.GROK_HOME || path.join(os.homedir(), ".grok"), "bin")], signIn: "Open Terminal, type grok login and sign in there.", connect: acp },
   // Cursor became Grok Build in November 2026. Its own command line tool still works.
   cursor: { name: "Cursor", bins: ["cursor-agent"], models: ["default"], args: ["acp"], signIn: "Open Terminal, type cursor-agent login and sign in there.", connect: acp },
   opencode: {
@@ -79,6 +79,7 @@ const misbehaved = (agent, what) => problem(`${agent.name} tried to use a tool o
 function program(file, args, { env = {}, onMessage, onClose }) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "glide-agent-"));
   const surroundings = { ...process.env, ...env, PATH: folders().join(":") };
+  for (const [key, value] of Object.entries(env)) if (value === undefined) delete surroundings[key];
   for (const name of ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "ELECTRON_RUN_AS_NODE"]) delete surroundings[name];
   const child = spawn(file, args, { cwd: folder, env: surroundings, stdio: ["pipe", "pipe", "ignore"] });
   let closed = false;

@@ -99,7 +99,12 @@ test("a noise that was no speech starts nothing", () => {
   const { bar, timers, sent, named } = rig();
   bar.receive({ type: "voice", on: true });
   bar.receive({ type: "voice", on: false });
-  assert.equal(timers.length, 0, "nothing was heard");
+  assert.equal(timers.length, 1, "short speech gets a chance to return final words");
+  timers.shift().run();
+  bar.receive({ type: "settled", text: "" });
+  assert.equal(named("run").length, 0);
+  bar.receive({ type: "voice", on: true });
+  bar.receive({ type: "voice", on: false });
   bar.receive({ type: "words", text: "And so on then" });
   timers.shift().run();
   assert.equal(sent.at(-1).type, "settle");
@@ -292,4 +297,46 @@ test("typing stop during a voice launch cancels the pending task", () => {
   assert.equal(named("stop").length, 1);
   assert.equal(named("hear").length, 0);
   assert.equal(timers.length, 0);
+});
+
+test("a short utterance with no interim transcript still gets its final words", () => {
+  const { bar, timers, named } = rig();
+  bar.receive({ type: "voice", on: true });
+  bar.receive({ type: "voice", on: false });
+  timers.shift().run();
+  bar.receive({ type: "settled", text: "Search" });
+  assert.equal(named("run")[0][1].task, "Search");
+});
+
+test("a new phrase can end before the previous recogniser returns", () => {
+  const { bar, say, named, timers } = rig();
+  say(["Open Notes and write"]);
+  timers.shift().run();
+  say(["my", "my packing list"]);
+  bar.receive({ type: "settled", text: "Open Notes and write" });
+  assert.equal(bar.words, "Open Notes and write my packing list");
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].ms, 520);
+  timers.shift().run();
+  bar.receive({ type: "settled", text: "my packing list." });
+  assert.deepEqual(named("hear").filter(x => x[2]?.final).map(x => x[1]), ["Open Notes and write my packing list."]);
+  assert.equal(named("run").length, 1);
+});
+
+test("a stale final transcript cannot restart a stopped task", () => {
+  const { bar, say, named, timers } = rig();
+  say(["Read"]);
+  timers.shift().run();
+  bar.receive({ type: "stop" });
+  bar.receive({ type: "settled", text: "Read my calendar" });
+  assert.equal(named("run").length, 0);
+});
+
+test("only direct navigation clicks are prepared on a partial command", () => {
+  for (const [words, n] of [["Click Settings",1], ["tap on the search box",1], ["click on the",0],
+    ["click the Send button",0], ["click the Close tab button",0], ["click Settings or Help",0]]) {
+    const { say, named } = rig();
+    say([words]);
+    assert.equal(named("run").length, n, words);
+  }
 });

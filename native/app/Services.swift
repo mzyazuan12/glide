@@ -15,7 +15,11 @@ import AVFoundation
 struct Service: Identifiable {
   let id: String, name: String, page: String // where people get their key
   static let own = "own"                     // an address that works like OpenAI's
+  static let router = Service(id: "openrouter", name: "OpenRouter", page: "https://openrouter.ai/keys")
+  static let grok = Service(id: "xai", name: "Grok · xAI API", page: "https://console.x.ai")
   static let ears = [
+    router, grok,
+    Service(id: "mistral", name: "Mistral", page: "https://console.mistral.ai/api-keys"),
     Service(id: "deepgram", name: "Deepgram", page: "https://console.deepgram.com"),
     Service(id: "openai", name: "OpenAI", page: "https://platform.openai.com/api-keys"),
     Service(id: "elevenlabs", name: "ElevenLabs", page: "https://elevenlabs.io/app/settings/api-keys"),
@@ -24,6 +28,9 @@ struct Service: Identifiable {
     Service(id: own, name: "Another service", page: ""),
   ]
   static let voices = [
+    router, grok,
+    Service(id: "groq", name: "Groq", page: "https://console.groq.com/keys"),
+    Service(id: "azure", name: "Azure Speech", page: "https://portal.azure.com"),
     Service(id: "elevenlabs", name: "ElevenLabs", page: "https://elevenlabs.io/app/settings/api-keys"),
     Service(id: "cartesia", name: "Cartesia", page: "https://play.cartesia.ai/keys"),
     Service(id: "deepgram", name: "Deepgram", page: "https://console.deepgram.com"),
@@ -72,6 +79,20 @@ enum Hearing {
     let key = Service.key(id), names = Array(names.filter { $0.count < 50 && !$0.contains { "<>{}[]\\\r\n".contains($0) } }.prefix(50))
     var form: [(String, String)] = []
     switch id {
+    case "openrouter":
+      let model = Settings.own("ears openrouter model")
+      var request = post(try Service.url("https://openrouter.ai/api/v1/audio/transcriptions"),
+                         ["Authorization": "Bearer \(key)", "Content-Type": "application/json"])
+      let body: [String: Any] = ["model": model.isEmpty ? "openai/whisper-1" : model, "language": language,
+                                  "input_audio": ["format": "wav", "data": sound.base64EncodedString()]]
+      request.httpBody = try JSONSerialization.data(withJSONObject: body)
+      return request
+    case "xai":
+      return multipart(try Service.url("https://api.grok.com/v1/stt"), ["Authorization": "Bearer \(key)"],
+                       [("model","grok-voice-transcribe-2.0")], "file", sound)
+    case "mistral":
+      return multipart(try Service.url("https://api.mistral.ai/v1/audio/transcriptions"), ["Authorization": "Bearer \(key)"],
+                       [("model","voxtral-mini-latest"), ("language",language)], "file", sound)
     case "deepgram":
       var url = URLComponents(url: try Service.url("https://api.deepgram.com/v1/listen"), resolvingAgainstBaseURL: false)!
       url.queryItems = [URLQueryItem(name: "model", value: "nova-3"), URLQueryItem(name: "smart_format", value: "true"), URLQueryItem(name: "language", value: language)] + names.map { URLQueryItem(name: "keyterm", value: $0) }
@@ -143,6 +164,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
   var onTalk: (Bool) -> Void = { _ in }   // while it talks, Glide does not listen to itself
   var trouble: (String) -> Void = { _ in }
   private(set) var talks = false { didSet { if talks != oldValue { onTalk(talks) } } }
+  private var filePlayer: AVAudioPlayer?
   private var mac: AVSpeechSynthesizer?
   private var engine: AVAudioEngine?, player: AVAudioPlayerNode?
   private var job: Task<Void, Never>?
@@ -195,11 +217,38 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
   }
   func speechSynthesizer(_ mac: AVSpeechSynthesizer, didFinish words: AVSpeechUtterance) { DispatchQueue.main.async { if self.mac === mac { self.mac = nil; self.talks = false } } }
 
-  // 24 kHz, 16 bit, one channel, from every service.
+  // Raw speech is 24 kHz, signed 16-bit mono. Compressed audio uses AVAudioPlayer.
   static func request(_ id: String, _ text: String, free: Bool = false) throws -> URLRequest {
     let key = Service.key(id), chosen = Settings.own("voice \(id)")
     let url: String, headers: [String: String], body: [String: Any]
     switch id {
+    case "openrouter", "groq":
+      let router = id == "openrouter"
+      url = router ? "https://openrouter.ai/api/v1/audio/speech" : "https://api.groq.com/openai/v1/audio/speech"
+      headers = ["Authorization": "Bearer \(key)"]
+      let model = Settings.own("voice \(id) model")
+      body = ["model": model.isEmpty ? (router ? "elevenlabs/eleven-v3" : "canopylabs/orpheus-v1-english") : model,
+              "input": text, "voice": chosen.isEmpty ? (router ? "george" : "hannah") : chosen,
+              "response_format": router && Settings.own("router format") == "pcm" ? "pcm" : "mp3"]
+    case "xai":
+      url = "https://api.grok.com/v1/tts"
+      headers = ["Authorization": "Bearer \(key)"]
+      body = ["text": text, "voice_id": chosen.isEmpty ? "eve" : chosen, "output_format": ["codec": "pcm", "sample_rate": 24000]]
+    case "azure":
+      let region = Settings.own("azure region").lowercased()
+      let voice = chosen.isEmpty ? "en-US-JennyNeural" : chosen
+      guard region.range(of: #"^[a-z0-9]{2,40}$"#, options: .regularExpression) != nil,
+            voice.range(of: #"^[a-zA-Z0-9-]{2,100}$"#, options: .regularExpression) != nil else {
+        throw Problem("Enter the Azure speech region and a valid voice name.")
+      }
+      let escaped = text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+      var request = Hearing.post(try Service.url("https://\(region).tts.speech.microsoft.com/cognitiveservices/v1"),
+        ["Ocp-Apim-Subscription-Key": key, "Content-Type": "application/ssml+xml", "User-Agent": "Glide",
+         "X-Microsoft-OutputFormat": "raw-24khz-16bit-mono-pcm"])
+      request.timeoutInterval = 6
+      let language = voice.split(separator: "-").prefix(2).joined(separator: "-")
+      request.httpBody = Data("<speak version='1.0' xml:lang='\(language)'><voice name='\(voice)'>\(escaped)</voice></speak>".utf8)
+      return request
     case "elevenlabs":
       url = "https://api.elevenlabs.io/v1/text-to-speech/\(chosen.isEmpty ? "JBFqnCBsd6RMkjVDRZzb" : chosen.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")/stream?output_format=pcm_24000"
       headers = ["xi-api-key": key]
@@ -231,14 +280,35 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
   }
 
   @MainActor private func stream(_ text: String, _ id: String, _ first: () -> Void) async throws {
-    var (bytes, response) = try await URLSession.shared.bytes(for: Voice.request(id, text))
+    let request = try Voice.request(id, text)
+    if id == "groq" || (id == "openrouter" && Settings.own("router format") != "pcm") {
+      let (data, response) = try await URLSession.shared.data(for: request)
+      try Task.checkCancellation()
+      try Service.check(response, id)
+      guard let audio = try? AVAudioPlayer(data: data), audio.duration > 0 else { throw Problem("The service did not return playable audio.") }
+      if testing != nil { audio.volume = 0 }
+      filePlayer = audio
+      guard audio.play() else { throw Problem("Could not start the voice.") }
+      first()
+      while audio.isPlaying { try await Task.sleep(nanoseconds: 40_000_000) }
+      try Task.checkCancellation()
+      close()
+      talks = false
+      return
+    }
+    var (bytes, response) = try await URLSession.shared.bytes(for: request)
     if id == "fish", (response as? HTTPURLResponse)?.statusCode == 402 { (bytes, response) = try await URLSession.shared.bytes(for: Voice.request(id, text, free: true)) }
+    try Task.checkCancellation()
     try Service.check(response, id)
+    guard !["audio/mpeg", "application/json", "text/html", "audio/ogg", "audio/flac"].contains(response.mimeType ?? "") else {
+      throw Problem("The voice did not return PCM audio. Check the model and format.")
+    }
     var part = [UInt8](), began = false, heard = 0
     part.reserveCapacity(9600)
     for try await byte in bytes {
       part.append(byte)
-      guard part.count >= (began ? 4800 : 7200) else { continue }
+      guard part.count >= (began ? 4800 : 3840) else { continue }
+      try Task.checkCancellation()
       if !began { if part.starts(with: Array("RIFF".utf8)) { part.removeFirst(44) }; try open(); began = true; first() }
       heard += play(part)
       part.removeAll(keepingCapacity: true)
@@ -273,5 +343,5 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     return count
   }
 
-  private func close() { player?.stop(); engine?.stop(); player = nil; engine = nil }
+  private func close() { filePlayer?.stop(); filePlayer = nil; player?.stop(); engine?.stop(); player = nil; engine = nil }
 }
