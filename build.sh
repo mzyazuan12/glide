@@ -11,7 +11,9 @@ mkdir -p "$root/bin"
 work="$(mktemp -d)"
 trap 'rm -rf "${work:?}"' EXIT
 
-xcrun clang -fobjc-arc -fmodules -O2 -Wall \
+# Keep the helpers and app on the same deployment target even with a newer SDK.
+minimum=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$root/native/Glide-Info.plist")
+xcrun clang -mmacosx-version-min="$minimum" -fobjc-arc -fmodules -O2 -Wall \
   "$root/native/livedesk.m" \
   -framework AppKit -framework AVFoundation -framework Carbon -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework QuartzCore \
   -framework Foundation -framework ImageIO -framework Vision -framework ApplicationServices -weak_framework ScreenCaptureKit \
@@ -21,7 +23,7 @@ mv -f "$work/livedesk" "$root/bin/livedesk"
 echo "built bin/livedesk"
 
 # The game player: a program of its own, started only while a game is played.
-xcrun clang -fobjc-arc -fmodules -O2 -Wall \
+xcrun clang -mmacosx-version-min="$minimum" -fobjc-arc -fmodules -O2 -Wall \
   "$root/native/player.m" \
   -framework Accelerate -framework AppKit -framework CoreML -framework CoreMedia -framework CoreVideo -framework QuartzCore \
   -framework CoreGraphics -framework Foundation -weak_framework ScreenCaptureKit \
@@ -38,7 +40,7 @@ sdk="$(xcrun --sdk macosx --show-sdk-path)"
 sdk_version="$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1)"
 system="$(sw_vers -productVersion | cut -d. -f1)"
 arch="$(uname -m)"
-swift=(xcrun swiftc -O -swift-version 5 -target "$arch-apple-macos13.0" "$root"/native/app/*.swift)
+swift=(xcrun swiftc -O -swift-version 5 -target "$arch-apple-macos$minimum" "$root"/native/app/*.swift)
 built=""
 if [ "$sdk_version" -ge 26 ]; then
   "${swift[@]}" -D SPEECH26 -o "$work/Glide" && built=1
@@ -82,6 +84,7 @@ if [ "${1:-}" = release ]; then
   [ -f "$license" ] || { echo "Node's licence was not found next to $node."; exit 1; }
   cp "$license" "$inside/bin/NODE-LICENSE"
   sign "$work/release/Glide.app"
+  codesign --verify --deep --strict "$work/release/Glide.app"
   rm -f "$root/dist/Glide.zip"
   ditto -c -k --norsrc --keepParent "$work/release/Glide.app" "$root/dist/Glide.zip"
   echo "built dist/Glide.zip ($(du -h "$root/dist/Glide.zip" | cut -f1 | tr -d ' '), $arch, Node $(node -v))"

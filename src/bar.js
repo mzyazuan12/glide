@@ -15,9 +15,10 @@ const { createLiveHost } = require("./host");
 const { createModel } = require("./model");
 const { findAgents } = require("./agents");
 const { LiveTasks } = require("./tasks");
+const { launchRequest } = require("./launch");
 
 const EARLY_WORDS = 3;      // words of a spoken task before the screen is made ready for it
-const PAUSE_MS = 420;       // quiet this long after a word: the sentence is over
+const PAUSE_MS = 230;       // the microphone has already measured 250 ms of quiet
 const UNFINISHED_MS = 1500; // more patience when it clearly goes on
 const STILL_MS = 1300;      // no new word for this long: the sentence is over, whatever else can be heard
 const RUN_SECONDS = 300;
@@ -167,15 +168,17 @@ class Bar {
   // The sentence so far. Every guess replaces the one before it.
   #heard({ text = "" }) {
     const before = this.words;
-    const first = !before;
     this.guess = String(text || "");
     const words = this.words;
-    if (!words) return;
-    if (words !== before) this.#stillness();
+    if (!words || words === before) return;
+    this.#stillness();
     this.host?.expect?.(words);
     if (this.listening) this.host.hear(words);
-    else if (!this.running && wordCount(words) >= EARLY_WORDS && !isStop(words)) this.#run(words, { listening: true });
-    if (!this.talking && (first || !this.timer)) this.#wait();
+    else if (!this.running && !isStop(words) && !isFiller(words) &&
+      (wordCount(words) >= EARLY_WORDS || launchRequest(words))) this.#run(words, { listening: true });
+    // Recognition can catch up after the microphone has fallen quiet.
+    // A late "and" needs the long pause, and a completed phrase the short one.
+    if (!this.talking && (!this.timer || isUnfinished(before) !== isUnfinished(words))) this.#wait();
   }
 
   // The final words of the sentence.
@@ -210,6 +213,7 @@ class Bar {
     const text = String(value || "").trim();
     if (!text) { if (this.running) this.host.compose(false); return; }
     if (this.asking) { this.#answer(text); return; }
+    if (this.listening && isStop(text)) { this.#reset(); this.host.stop(); return; }
     if (this.running && !this.listening) {
       if (isStop(text)) this.host.stop();
       else if (later) this.host.queue(text);
@@ -271,7 +275,7 @@ function realHost(message, onEvent) {
     excludePids: () => (message.pid ? [message.pid] : []), // Glide itself is never in the picture
     capture: { agentCursor: false, tellCursor: true, maxEdge: 1280 }, // the app draws the pointer
     tasks: new LiveTasks({ file: path.join(home, "tasks.json") }),
-    getSettings: () => ({ liveInstructions: message.instructions || "" }),
+    getSettings: () => ({ liveInstructions: message.instructions || "", quickLaunch: true, livePointerSpeed: "fast" }),
   });
   host.onEvent(onEvent);
   const ask = async (text) => {

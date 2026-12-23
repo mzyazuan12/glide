@@ -16,6 +16,13 @@ final class Engine {
   // The settings changed: a new engine for the next task. One that works goes on.
   func renew() { if busy { stale = true } else { stop() } }
 
+  // Load Node as soon as the microphone opens. Screen capture and the
+  // provider connection still wait for speech or typing.
+  func prime() {
+    guard process == nil, !Settings.model.isEmpty else { return }
+    if start() { rest() }
+  }
+
   static var folder: String { ProcessInfo.processInfo.environment["GLIDE_ENGINE"] ?? Bundle.main.resourcePath! + "/engine" }
 
   // Where Node is: inside the app if it was downloaded, else written down when

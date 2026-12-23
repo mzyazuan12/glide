@@ -389,19 +389,29 @@ class LiveDesk extends EventEmitter {
 
   // First frame captured after monotonic time `after` (helper clock), or the
   // newest frame when none arrives in time: the screen did not change.
-  waitForFrame({ after = 0, timeoutMs = 800 } = {}) {
-    if (this.frame && this.frame.t > after) return Promise.resolve(this.frame);
-    if (this.closed) return Promise.resolve(this.frame);
+  waitForFrame({ after = 0, timeoutMs = 800, stableAfter } = {}) {
+    if (this.closed || this.frame?.t > after) return Promise.resolve(this.frame);
     return new Promise((resolve) => {
-      const done = (frame) => {
-        if (frame && frame.t <= after && !this.closed) return;
+      let settling;
+      const finish = () => {
         clearTimeout(timer);
+        clearTimeout(settling);
         this.frameWaiters.delete(done);
-        resolve(frame || this.frame);
+        resolve(this.frame);
       };
-      const timer = setTimeout(() => { this.frameWaiters.delete(done); resolve(this.frame); }, timeoutMs);
+      const done = (frame) => {
+        if (this.closed || frame?.t > after) { finish(); return; }
+        if (!frame || !Number.isFinite(stableAfter) || frame.t <= stableAfter || settling) return;
+        // Only post-action frames qualify. Allow the normal settling
+        // interval for updates and always return the most recent picture.
+        const left = (after - frame.t) * 1000 - Math.max(0, Date.now() - frame.receivedAt);
+        if (left <= 0) { finish(); return; }
+        settling = setTimeout(finish, Math.ceil(left));
+      };
+      const timer = setTimeout(finish, timeoutMs);
       timer.unref?.();
       this.frameWaiters.add(done);
+      done(this.frame);
     });
   }
 

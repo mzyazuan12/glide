@@ -44,7 +44,7 @@ function rig() {
 test("a task is made ready while it is said, and starts when the words are in", async () => {
   const { bar, named, sent, say, pause } = rig();
   say(["Open", "Open Mail", "Open Mail and write", "Open Mail and write to Sam."]);
-  assert.deepEqual(named("run")[0][1], { task: "Open Mail and write", listening: true, spoken: false, maxSeconds: 300 });
+  assert.deepEqual(named("run")[0][1], { task: "Open Mail", listening: true, spoken: false, maxSeconds: 300 });
   assert.equal(named("hear").at(-1)[2], undefined, "still only getting ready");
   pause();
   assert.deepEqual(named("hear").at(-1), ["hear", "Open Mail and write to Sam.", { final: true, spoken: true }]);
@@ -259,4 +259,37 @@ test("a sentence that clearly goes on gets more time, also over music", () => {
   bar.receive({ type: "voice", on: true });
   bar.receive({ type: "words", text: "Open Mail and" });
   assert.ok(timers[0].ms > 2000);
+});
+
+test("two words start a known launch but ambiguous requests and fillers wait", () => {
+  for (const [text, ready] of [["Open Notes", true], ["Open Chrome", true], ["Open", false], ["Open a", false], ["Close it", false], ["okay yeah thanks", false]]) {
+    const { say, named, timers } = rig();
+    say([text]);
+    assert.equal(named("run").length, Number(ready), text);
+    if (ready) assert.equal(timers[0].ms, 230);
+  }
+});
+
+test("late words after voice detection change the pause only when the sentence boundary changes", () => {
+  const { bar, named, say, timers } = rig();
+  say(["Open Mail"]);
+  const first = timers[0];
+  bar.receive({ type: "words", text: "Open Mail" });
+  assert.equal(timers[0], first);
+  assert.equal(named("hear").length, 0);
+  bar.receive({ type: "words", text: "Open Mail and" });
+  assert.equal(timers.length, 1);
+  assert.ok(timers[0].ms > 1000);
+  bar.receive({ type: "words", text: "Open Mail and check the inbox." });
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].ms, first.ms);
+});
+
+test("typing stop during a voice launch cancels the pending task", () => {
+  const { bar, named, say, timers } = rig();
+  say(["Open Notes"]);
+  bar.receive({ type: "submit", text: "Stop." });
+  assert.equal(named("stop").length, 1);
+  assert.equal(named("hear").length, 0);
+  assert.equal(timers.length, 0);
 });

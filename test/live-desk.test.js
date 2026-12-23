@@ -281,3 +281,23 @@ test("linger keeps the helper for the marks until a click, a changed screen or t
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.equal(ended(timed.desk), true);
 });
+
+test("a settled post-action frame avoids the timeout, never returning a pre-action frame early", async () => {
+  const { desk, helper } = await startedDesk();
+  helper.send({ ev: "frame", seq: 1, t: 3.9 });
+  const pending = desk.waitForFrame({ stableAfter: 4, after: 4.12, timeoutMs: 1200 });
+  assert.equal(desk.frameWaiters.size, 1);
+  helper.send({ ev: "frame", seq: 2, t: 4.02 });
+  helper.send({ ev: "frame", seq: 3, t: 4.05 });
+  const began = Date.now();
+  const result = await pending;
+  assert.equal(result.seq, 3);
+  assert.ok(Date.now() - began < 700, "did not hit the fallback timeout");
+  assert.equal(desk.frameWaiters.size, 0);
+  const next = desk.waitForFrame({ stableAfter: 5, after: 5.12 });
+  helper.send({ ev: "frame", seq: 4, t: 5.01 });
+  helper.send({ ev: "frame", seq: 5, t: 5.14 });
+  assert.equal((await next).seq, 5);
+  assert.equal(desk.frameWaiters.size, 0);
+  desk.stop();
+});

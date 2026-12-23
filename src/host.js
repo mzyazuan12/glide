@@ -28,6 +28,7 @@ function createLiveHost({
   const listeners = new Set();
   let session = null;
   let sessionDesk = null;
+  let starting = null;
   let warm = null;       // { desk, timer }
   let marksDesk = null;  // holds the marks the last run left on screen
   let capturing = false;
@@ -61,7 +62,7 @@ function createLiveHost({
     if (!warm) {
       clearMarks();
       warm = { desk: makeDesk(12), timer: null };
-      try { void createModel?.()?.warm?.(); } catch { /* the run says what is missing */ }
+      try { Promise.resolve(createModel?.()?.warm?.()).catch(() => {}); } catch { /* the run says what is missing */ }
     }
     clearTimeout(warm.timer);
     warm.timer = setTimeout(cool, WARM_MS);
@@ -111,6 +112,7 @@ function createLiveHost({
         ...(model.replyTimeoutMs ? { replyTimeoutMs: model.replyTimeoutMs } : {}),
         ...(args.askMs != null ? { askMs: args.askMs } : {}),
         pointerPreset: args.pointerSpeed || settings.livePointerSpeed || "balanced",
+        quickLaunch: settings.quickLaunch === true,
         onUserInput: args.onUserInput || "pause",
         instructions: String(settings.liveInstructions || "").trim(),
         saveFolder: expandHome(settings.liveSaveFolder),
@@ -123,6 +125,9 @@ function createLiveHost({
     });
     session = current;
     sessionDesk = desk;
+    // Speech can finish while the helper is starting. Keep the latest
+    // transcript here until the session has entered its listening state.
+    starting = { ...args };
     let marksStayMs = 0;
     try {
       await desk.start(captureOptions(fps)).catch(() => {});
@@ -146,8 +151,10 @@ function createLiveHost({
         desk.on("audio", (event) => hearing.push(event.pcm));
         void desk.listen(true);
       }
-      emit({ type: "started", task: String(args.task || ""), taskId: args.taskId ?? null, listening: args.listening === true });
-      const result = await current.run({ task: args.task, taskId: args.taskId ?? null, listening: args.listening === true, spoken: args.spoken === true, signal });
+      emit({ type: "started", task: String(starting.task || ""), taskId: args.taskId ?? null, listening: starting.listening === true });
+      const initial = starting;
+      starting = null;
+      const result = await current.run({ task: initial.task, taskId: args.taskId ?? null, listening: initial.listening === true, spoken: initial.spoken === true, signal });
       if (result.status === "done") marksStayMs = result.marksStayMs || 0;
       recording?.write({ type: "end", status: result.status, summary: result.summary });
       const movie = recording ? await recording.stop().catch(() => null) : null;
@@ -158,6 +165,7 @@ function createLiveHost({
     } finally {
       hearing?.close();
       if (capturing) void captureKeys(false);
+      starting = null;
       session = null;
       sessionDesk = null;
       if (marksStayMs > 0) {
@@ -185,7 +193,18 @@ function createLiveHost({
     steer(text, options) { if (!session) return false; session.steer(String(text || "").slice(0, 2000), options); return true; },
     queue(text) { return session?.queue(String(text || "").slice(0, 2000)) || null; },
     compose(on) { session?.compose(on === true); return Boolean(session); },
-    hear(text, options) { session?.hear(text, options); return Boolean(session); },
+    hear(text, options = {}) {
+      if (starting?.listening) {
+        const words = String(text || "").trim();
+        if (words) starting.task = words;
+        if (options.final) {
+          if (!words) session.stop("stopped");
+          starting.listening = false;
+          starting.spoken = options.spoken === true;
+        }
+      } else session?.hear(text, options);
+      return Boolean(session);
+    },
     stop(reason = "stopped") {
       clearMarks();
       cool();

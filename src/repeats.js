@@ -3,6 +3,7 @@
 // Screen changes are not permission to do something twice. Track successful
 // actions in memory for a task, before the next line can touch the desktop.
 const { riskyWord } = require("./safety");
+const { appName } = require("./launch");
 
 const numbers = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split(" ");
 function count(word) {
@@ -54,7 +55,7 @@ function describe(a, { held, point, label, input }) {
     case "window": return a.place === "close" ? { kind: "close", whole: true } : { kind: "window", id: a.place || JSON.stringify([a.from, a.to]) };
     case "text":
     case "paste": return { kind: "text", id: a.text.normalize().trim() };
-    case "open": return { kind: "open", id: a.name.trim().toLowerCase() };
+    case "open": return { kind: "open", id: (appName(a.name) || a.name.trim()).toLowerCase() };
     case "system": return { kind: "system", id: a.name };
     case "drag": return { kind: "drag", id: JSON.stringify([a.from, a.to]) };
     case "scroll": return { kind: "scroll", id: [Math.sign(a.dx), Math.sign(a.dy)].join(",") };

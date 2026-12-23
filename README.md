@@ -8,7 +8,9 @@ Glide is the pointer. It rests in a corner of your screen. Press Control+Space a
 
 > File the invoices in Taxes 2026, then tell Sam.
 
-Your words appear in the bubble as you say them, and Glide starts getting ready while you are still speaking. Then the pointer goes to work, and the bubble follows it with the step it is on. Say something more halfway ("oh, and tell him they're early") and it adds that. When it can't know what you mean, it asks in the bubble, and you answer by talking, typing or clicking one of the choices. Ask it to show you where something is, and it points there and explains.
+Your words appear in the bubble as you say them. Say "Open Notes and write a shopping list" and Glide can open Notes while you finish the sentence. It waits for your final words before clicking or typing. The bubble follows the pointer and shows the current step.
+
+Say something more halfway ("oh, and tell him they're early") and it adds that. When it can't know what you mean, it asks in the bubble, and you answer by talking, typing or clicking one of the choices. Ask it to show you where something is, and it points there and explains.
 
 ![The pointer with its bubble: waiting for a task, working, asking which folder is meant, done, and a word it learned](docs/look.png)
 
@@ -73,13 +75,13 @@ You can go through it again from the pointer's menu: right-click the yellow poin
 
 The microphone switches itself off after a minute in which nobody says anything. In Settings you can keep it on, have the pointer open where it rests instead of at your mouse, or hide it while there is nothing to do.
 
-Waiting for you, Glide takes about 23 MB of memory, 35 MB while a settings window is open. The engine starts when you talk or type and leaves again a minute after the work is done. An AI tool needs memory of its own while it works, about 250 MB for Claude Code.
+The engine starts when the microphone opens or you start typing. It shuts down after a minute of inactivity. Your AI tool uses additional memory while it works.
 
 ## Listening
 
 Glide turns your voice into words on your Mac, with the speech recognition that comes with macOS. On macOS 26 and later it uses Apple's dictation model and tells it which names to expect: yours, the apps on your Mac, and names in the window in front of you.
 
-Each sentence gets its own recogniser, which hears all of it, pauses included, and the next one is ready before you start the next sentence. A sentence is over after about two thirds of a second of quiet, or nearly two when it clearly goes on ("open Safari and…"). Music, a game or a fan may go on: then it counts when no new word comes. You don't press Return for what you say.
+Each sentence gets its own recogniser. Glide usually waits about half a second after you stop talking, or nearly two seconds if the sentence sounds unfinished ("open Safari and…"). If music or a fan keeps playing in the background, Glide listens for a pause in the words. You don't press Return for what you say.
 
 **It learns the words you use.** Put a word right once, and Glide writes it correctly from then on:
 
@@ -213,9 +215,11 @@ The countdown relies on the labels apps give their buttons. Some apps, mostly ga
 
 ## Speed
 
+The Mac app sends a clear request like "Open Notes" or "Launch Chrome" straight to macOS when it recognises the [app name](src/launch.js). A simple launch needs no model reply. Because speech recognition can revise an early guess, an app may already have opened by the time you correct its name.
+
 Most tools like this take a screenshot, wait for the model, do one action, then take another screenshot. Glide sends the newest picture of the screen, and the model answers with short lines such as `click 412,233`. Each line runs as soon as it is written, while the model is still writing the next one.
 
-So the speed depends mostly on how quickly your model starts answering. Same screen, six tries each, 17 December 2026:
+For tasks that need a model, speed depends mostly on how quickly it starts answering. These measurements used the same screen for six tries per model on 17 December 2026.
 
 | Model | First command after | Clicks on target |
 |---|---|---|

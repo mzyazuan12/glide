@@ -607,3 +607,105 @@ test("host: with Accessibility off nothing starts, and the run says which switch
   assert.equal(brain.calls?.length || 0, 0, "the model is never asked");
 });
 
+
+test("local launches accept known app names, not paths, conditions or ambiguous prefixes", () => {
+  const { launchRequest } = require("../src/launch");
+  for (const phrase of ["Open", "Open a tab", "Open Notes or Safari", "Open Notes if it is installed", "Open Notes.txt", "Open Notes/recipes", "Open -a Terminal", "Don't open Mail", "Open Notes and actually wait", "Open Safari; close it", "Open https://example.org"]) {
+    assert.equal(launchRequest(phrase), null, phrase);
+  }
+  assert.deepEqual(launchRequest("Could you please open Chrome?"), { name: "Google Chrome", only: true });
+  assert.deepEqual(launchRequest("Open Visual Studio Code and find settings"), { name: "Visual Studio Code", only: false });
+});
+
+test("a direct launch needs neither a picture nor a model answer, and reports OS failures", async () => {
+  for (const ok of [true, false]) {
+    const desk = new FakeDesk(), brain = model(["fail unexpected"]);
+    let opened = 0;
+    desk.waitForFrame = () => { throw Error("unexpected capture"); };
+    desk.latestFrame = () => null;
+    desk.openApp = async name => { opened++; assert.equal(name, "Google Chrome"); return ok ? { ok } : { ok, code: "app_missing", error: "Missing app" }; };
+    const result = await session(desk, brain, { options: { quickLaunch: true } }).run({ task: "Open Chrome" });
+    assert.equal(result.status, ok ? "done" : "error");
+    assert.equal(result.summary, ok ? "Opened Google Chrome." : "Missing app");
+    assert.equal(opened, 1);
+    assert.equal(brain.calls.length, 0);
+  }
+});
+
+test("open the app during speech, wait for the final words, then keep working without relaunching", async () => {
+  const desk = new FakeDesk(), tasks = new LiveTasks();
+  const brain = model(["open Notes\ntext milk and eggs\ndone written"]);
+  const live = session(desk, brain, { tasks, options: { quickLaunch: true } });
+  const run = live.run({ task: "Open Notes", listening: true });
+  await wait(155);
+  assert.deepEqual(desk.ops(), ["open"]);
+  live.hear("Open Notes and write milk");
+  await wait(25);
+  assert.equal(brain.calls.length, 0);
+  live.hear("Open Notes and write milk and eggs", { final: true, spoken: true });
+  const result = await run;
+  assert.equal(result.status, "done");
+  assert.equal(result.timing.actions, 2);
+  assert.deepEqual(desk.ops().filter(op => op !== "release"), ["open", "text"]);
+  assert.match(brain.told(0), /already opened Notes/);
+  assert.equal(tasks.get(result.taskId).request, "Open Notes and write milk and eggs");
+});
+
+test("a changed transcript, stop or silence during preparation never sends the stale request", async () => {
+  for (const action of ["correct", "stop", "silence"]) {
+    const desk = new FakeDesk(), brain = model(["fail unexpected"]);
+    const live = session(desk, brain, { options: { quickLaunch: true, silenceMs: 200 } });
+    const run = live.run({ task: "Open Notes", listening: true });
+    await wait(10);
+    if (action === "correct") live.hear("Open Calendar", { final: true });
+    if (action === "stop") live.stop();
+    const result = await run;
+    assert.equal(brain.calls.length, 0);
+    assert.equal(result.status, action === "correct" ? "done" : "stopped");
+    assert.deepEqual(desk.requests.filter(q => q.op === "open").map(q => q.name), action === "stop" ? [] : [action === "correct" ? "Calendar" : "Notes"]);
+  }
+});
+
+test("final speech received during helper startup wins over an old guess", async () => {
+  let start;
+  const ready = new Promise(resolve => { start = resolve; });
+  const { host: live, desks, brain } = host({ desk: { start() { return ready; } }, host: { getSettings: () => ({ quickLaunch: true }) } });
+  const run = live.run({ task: "Open Notes", listening: true }, { model: brain });
+  live.hear("Open Calendar");
+  live.hear("Open Mail", { final: true, spoken: true });
+  start({ picture: desks[0].picture });
+  const result = await run;
+  assert.equal(result.summary, "Opened Mail.");
+  assert.equal(brain.calls.length, 0);
+  assert.deepEqual(desks[0].requests.filter(q => q.op === "open").map(q => q.name), ["Mail"]);
+});
+
+test("a late recognizer correction during launch uses the final task and never repeats the open", async () => {
+  const desk = new FakeDesk(), brain = model(["text actual answer\ndone written"]);
+  const live = session(desk, brain, { options: { quickLaunch: true } });
+  desk.openApp = async name => {
+    desk.requests.push({ op: "open", name });
+    live.hear("Open Notes and write the actual answer", { final: true });
+    return { ok: true };
+  };
+  const result = await live.run({ task: "Open Notes and", listening: true });
+  assert.equal(result.status, "done");
+  assert.match(brain.calls[0][0].content, /write the actual answer/);
+  assert.deepEqual(desk.ops().filter(op => op !== "release"), ["open", "text"]);
+});
+
+test("Chrome aliases cannot bypass the repeat guard after a local launch", async () => {
+  const desk = new FakeDesk();
+  const brain = model(["open Chrome\nopen Chrome\nkey cmd+w\ndone finished"]);
+  const result = await session(desk, brain, { options: { quickLaunch: true } }).run({ task: "Open Chrome and read the title" });
+  assert.equal(result.code, "repeat_blocked");
+  assert.deepEqual(desk.ops().filter(op => op !== "release"), ["open"]);
+});
+
+test("a compound launch still limits repeated closes on changing screens", async () => {
+  const desk = new FakeDesk();
+  const brain = model(["open Chrome\nkey cmd+w\nlook", "key cmd+w\nkey cmd+w\ndone closed"]);
+  const result = await session(desk, brain, { options: { quickLaunch: true } }).run({ task: "Open Chrome and close one tab" });
+  assert.equal(result.code, "repeat_blocked");
+  assert.deepEqual(desk.ops().filter(op => op !== "release"), ["open", "key"]);
+});

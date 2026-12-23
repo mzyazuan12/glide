@@ -18,13 +18,14 @@ const { placeCallout, targetFrame, tipOn, flightMs, lingerMs, overlap, LABEL_SIZ
 const { riskyWord, askedFor, controlLabel } = require("./safety");
 const { titleFrom } = require("./tasks");
 const { RepeatGuard } = require("./repeats");
+const { appName, launchRequest } = require("./launch");
 
 const DEFAULTS = Object.freeze({
   maxSeconds: 180,
   maxReplies: 80,
   maxIdleReplies: 3,      // replies in a row with no command end the run
   maxTokens: 700,
-  settleMs: 120,          // a picture must be this much newer than the last action
+  settleMs: 120,          // wait this long for the screen to settle after an action
   frameWaitMs: 700,       // no newer picture by then: the screen did not change
   resumeAfterMs: 350,     // quiet time after the user's own input before resuming; the next picture is always newer than that input
   typeAheadChars: 16,     // long text is typed while it is still being written
@@ -200,6 +201,7 @@ class LiveControlSession {
 
   stop(reason = "stopped") {
     if (!this.stopped) this.stopped = reason;
+    this.wakeSpeech?.();
     this.turnAbort?.abort();
     this.desk.cancel();
   }
@@ -264,10 +266,15 @@ class LiveControlSession {
     if (!this.listening) return;
     const said = String(text || "").trim();
     this.heardAt = this.now();
+    this.wakeSpeech?.();
     if (!final) { if (said) this.task = said; return; }
     this.listening = false;
     if (!said) { this.stop("stopped"); return; }
     this.task = said;
+    if (!this.picture) {
+      if (spoken) this.pendingFeedback.push(SPOKEN);
+      return; // run() will start with the final words when the desk is ready
+    }
     this.tasks?.update(this.taskId, { title: titleFrom(said), request: said });
     this.system = this.#systemPrompt();
     this.pendingFeedback.push(`The user has finished speaking; the whole task is in your instructions now. Go.${spoken ? ` ${SPOKEN}` : ""}`);
@@ -392,6 +399,9 @@ class LiveControlSession {
     this.next = null;
     this.taskStartedAt = this.now();
     this.guard = new RepeatGuard();
+    this.preparedFor = null;
+    this.preopened = null;
+    this.skipOpened = null;
     this.textStarted = false;
     this.actionCounts = new Map();
     this.taskPausedMs = this.pausedMs;
@@ -436,10 +446,15 @@ class LiveControlSession {
       this.desk.arm(true);
       this.#begin({ id: taskId, request: this.task });
       this.#emit({ type: "status", status: "running", message: "Live control started." });
-      const first = await this.desk.waitForFrame({ after: 0, timeoutMs: 3000 });
+      // An explicit app launch needs no picture. The first model turn
+      // (if any) will still wait for a frame captured after the launch.
+      const direct = options.quickLaunch && taskId == null && launchRequest(this.task);
+      const first = direct ? this.desk.latestFrame() : await this.desk.waitForFrame({ after: 0, timeoutMs: 3000 });
       this.home = first?.cursor || null;
+      let local = options.quickLaunch && taskId == null;
       while (!this.stopped) {
-        outcome = await this.#work();
+        outcome = await this.#work(local);
+        local = false; // model-generated follow-up tasks never get local dispatch
         if (!outcome) break; // stopped from outside
         this.#finish(outcome);
         if (outcome.status !== "switched") finished.push({ id: this.taskId, title: this.tasks?.get(this.taskId)?.title || titleFrom(this.task), status: outcome.status, summary: outcome.summary });
@@ -512,7 +527,7 @@ class LiveControlSession {
 
   // One task, reply after reply. Returns how it ended, or null when the run
   // was stopped from outside.
-  async #work() {
+  async #work(quickLaunch) {
     const { options } = this;
     let brokenSince = 0;
     let failures = 0;
@@ -524,6 +539,48 @@ class LiveControlSession {
       const spent = this.now() - this.taskStartedAt - (this.pausedMs - this.taskPausedMs);
       if (spent > options.maxSeconds * 1000) return { status: "timeout", summary: `Stopped after the ${options.maxSeconds} s limit.` };
       if (this.stats.replies - this.taskReplies >= options.maxReplies) return { status: "reply_limit", summary: `Stopped after ${options.maxReplies} replies.` };
+      if (quickLaunch && !this.stats.replies && !this.steering.length && !this.userInputAt) {
+        const request = launchRequest(this.task);
+        if (request && !this.preopened && typeof this.desk.openApp === "function") {
+          // A two-word guess can be revised. Let it settle briefly, unless
+          // another clause or the final transcript has already arrived.
+          const debounce = 100 - (this.now() - this.heardAt);
+          if (this.listening && request.only && debounce > 0) {
+            await this.#waitSpeech(debounce);
+            this.preparedFor = null;
+            continue;
+          }
+          const { name } = request;
+          const action = { op: "open", name };
+          const begin = this.now();
+          this.usesInput = true;
+          const result = await this.guard.run(action, { task: this.task }, () => this.desk.openApp(name))
+            .catch(() => ({ ok: false, error: name + " could not be opened." }));
+          if (this.stopped) return null;
+          this.stats.actions += 1;
+          this.stats.actionMs.push(this.now() - begin);
+          this.#emit({ type: "action", line: "open " + name, ok: !!result?.ok });
+          this.preopened = { name, result, acknowledged: false };
+          if (result?.ok) {
+            this.actionCounts.set("open", 1);
+            if (this.desk.latestFrame()) this.lastActionT = Math.max(this.lastActionT, this.#helperNow());
+            this.pendingFeedback.push("Glide has already opened " + name + ". Continue from the new screen. Do not open it again.");
+          }
+          // Let a correction or a follow-up that arrived during the OS
+          // launch win over the original partial transcript.
+          continue;
+        }
+      }
+      if (this.preopened && !this.preopened.acknowledged && !this.listening) {
+        const { name, result } = this.preopened;
+        this.preopened.acknowledged = true;
+        const final = launchRequest(this.task);
+        if (!this.steering.length && final?.name === name) {
+          if (!result?.ok) return { status: "error", code: result?.code || "open_failed", summary: result?.error || name + " could not be opened." };
+          if (final.only) return { status: "done", summary: "Opened " + name + "." };
+          this.skipOpened = name;
+        }
+      }
       try {
         const turn = await this.#turn(this.taskStartedAt);
         if (brokenSince) {
@@ -612,21 +669,31 @@ class LiveControlSession {
     this.disturbedAt = 0;
   }
 
+  // Wake immediately on a new transcript, the last word, or Stop.
+  #waitSpeech(ms) {
+    return new Promise(resolve => {
+      const done = () => { clearTimeout(timer); this.wakeSpeech = null; resolve(); };
+      const timer = setTimeout(done, Math.max(1, ms));
+      this.wakeSpeech = done;
+    });
+  }
+
   async #waitForQuiet() {
     // Before the model has touched the mouse or keyboard, only a screen the user is
     // changing (scrolling, clicking, typing) is worth a short wait.
     const quiet = () => (this.usesInput
       ? !this.userInputAt || this.now() - this.userInputAt >= this.options.resumeAfterMs
       : !this.disturbedAt || this.now() - this.disturbedAt >= Math.min(400, this.options.resumeAfterMs));
-    while (!this.stopped && (!quiet() || this.composing)) await pause(50);
     // Nothing new to prepare for until the user has said more.
-    const said = this.task;
-    while (!this.stopped && this.listening && this.preparedFor != null && this.task.length < this.preparedFor.length + 12) {
+    while (!this.stopped && this.listening && (this.preopened || (this.preparedFor != null && this.task.length < this.preparedFor.length + 12))) {
       // The microphone went away without a last word.
-      if (this.now() - this.heardAt > this.options.silenceMs) { this.stop("stopped"); return; }
-      await pause(40);
+      const remaining = this.options.silenceMs - (this.now() - this.heardAt);
+      if (remaining <= 0) { this.stop("stopped"); return; }
+      await this.#waitSpeech(remaining);
     }
-    if (this.listening) this.preparedFor = this.task || said;
+    // The user may have taken over while we waited for the final words.
+    while (!this.stopped && (!quiet() || this.composing)) await pause(50);
+    if (this.listening) this.preparedFor = this.task;
   }
 
   // Puts a question to the user and waits. steer() brings the answer.
@@ -728,7 +795,12 @@ class LiveControlSession {
 
   async #turn(startedAt) {
     const options = this.options;
-    const frame = await this.desk.waitForFrame({ after: this.lastActionT + options.settleMs / 1000, timeoutMs: options.frameWaitMs });
+    const frame = await this.desk.waitForFrame({
+      after: this.lastActionT + options.settleMs / 1000, timeoutMs: options.frameWaitMs,
+      // For a still screen the helper skips identical frames. A picture
+      // from after the input is usable once the settling time has passed.
+      stableAfter: this.lastActionT || undefined,
+    });
     if (this.stopped) return { terminal: null };
     if (this.#judgeLastReply(frame)) return { terminal: { status: "failed", summary: "Stopped: the same commands kept repeating without any effect on the screen." } };
     const { messages, current, headerText } = await this.#messages(frame, startedAt);
@@ -872,6 +944,11 @@ class LiveControlSession {
                 this.#emit({ type: "status", status: "paused", message: "Waiting for you to let go of the mouse." });
                 return;
               }
+            }
+            if (this.skipOpened && !PASSIVE.has(parsed.op)) {
+              const already = parsed.op === "open" && appName(parsed.name) === this.skipOpened;
+              this.skipOpened = null;
+              if (already) { actions -= 1; return; }
             }
             const begin = this.now();
             const result = parsed.op === "click" ? await this.#execute(parsed)

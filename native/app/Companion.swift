@@ -120,7 +120,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
       if !self.working && !self.written && !self.ears.on && self.state != .update { self.offer(); self.foldLater(15) }
     }
     engine.onMessage = { [weak self] message in self?.receive(message) }
-    ears.onOpen = { [weak self] in self?.watchSilence(); self?.arrange() }
+    ears.onOpen = { [weak self] in self?.watchSilence(); self?.arrange(); self?.engine.prime() }
     ears.onVoice = { [weak self] on in self?.voice(on) }
     ears.onLevel = { [weak self] level in self?.sign.hear(level); self?.ear.hear(level); if self?.dart.mood == .listening { self?.dart.hear(level) } }
     ears.onText = { [weak self] text in self?.heard(text) }
