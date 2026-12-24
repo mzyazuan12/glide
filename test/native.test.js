@@ -34,5 +34,9 @@ test("Mac lifecycle, onboarding, notch geometry, Keychain retries, answers, spee
 test("the app and installer never reset macOS privacy grants", () => {
   const files = fs.readdirSync(app).filter(name => name.endsWith(".swift")).map(name => path.join(app, name));
   files.push(path.join(root, "install.sh"));
-  for (const name of files) assert.doesNotMatch(fs.readFileSync(name, "utf8"), /\btccutil\b/i, name);
+  for (const name of files.filter(name => !name.endsWith("Update.swift"))) assert.doesNotMatch(fs.readFileSync(name, "utf8"), /\btccutil\b/i, name);
+  // One exception, one time: the move from builds without a certificate.
+  const update = fs.readFileSync(path.join(app, "Update.swift"), "utf8");
+  assert.equal(update.match(/tccutil/g).length, 1);
+  assert.match(update, /!Settings\.defaults\.bool\(forKey: "signed"\)[\s\S]{0,160}Settings\.defaults\.set\(true, forKey: "signed"\)[\s\S]{0,420}tccutil/);
 });

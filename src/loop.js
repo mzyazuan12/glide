@@ -38,6 +38,8 @@ const DEFAULTS = Object.freeze({
   maxTokens: 700,
   settleMs: 120,          // wait this long for the screen to settle after an action
   frameWaitMs: 700,       // no newer picture by then: the screen did not change
+  landMs: 260,            // between a click and what is typed there, at most
+  effectMs: 1200,         // and this much longer after something that must not happen twice
   resumeAfterMs: 350,     // quiet time after the user's own input before resuming; the next picture is always newer than that input
   typeAheadChars: 16,     // long text is typed while it is still being written
   imagesKept: 2,          // pictures kept in the model's context
@@ -72,6 +74,8 @@ function liveSystemPrompt({ task, picture, extraRules = "", withTasks = false, p
     `- Coordinates are pixels of the newest picture (${picture.w}x${picture.h}, origin top-left). Aim at the center of what you click.`,
     "- Use the latest screen and the command history to decide what is still needed. You can reuse shortcuts, clicks, and text as the task requires. Respect the requested number of results and stop when the goal is reached.",
     "- Drawing in an app: draw it big, 15 to 60 strokes in the right proportions, the outline first (curve for anything round), then the features that make it recognisable; look once and add what is missing.",
+    "- The Mac's own ways, which you can rely on without looking: cmd+n new note, document, message or window; cmd+t new tab; cmd+w closes the tab or window; cmd+l address bar; cmd+f find; cmd+space Spotlight; cmd+tab last app; cmd+down end of a text, cmd+up its start; cmd+a all of it; cmd+b bold; cmd+s save; cmd+, settings; cmd+z undo; return confirms a dialog, escape leaves it. A new note, document or message can be typed into at once.",
+    "- To add to text that is there, click into it, then key cmd+down, then type. Clicking puts the caret where you click, in the middle of a word too.",
     "- Prefer keyboard shortcuts and typing over searching with the pointer. Use text for words; use key only for single keys and chords.",
     "- inspect, read and recall answer with the next picture, so end the reply there. Use inspect when print is too small to be sure of, read when you need exact words or the exact place of a control. Do not use them when the picture already shows enough.",
     "- You are too slow for a game in which something rushes at the player; the game player is not. When the game is one of its kind, write play while the game still waits, then start it (key space, or a click); it takes over as soon as it runs, starts new runs itself, and you hear how long each lasted.",
@@ -81,7 +85,9 @@ function liveSystemPrompt({ task, picture, extraRules = "", withTasks = false, p
     "- Handle lawful requests about adult topics normally, including sexual health. Respect consent, age checks and access restrictions.",
     "- Never type passwords, payment card numbers or one-time codes. If one is needed, write fail and say what the user must enter.",
     "- If the user moves the mouse or types, you are paused; the next message says so. Continue from the new picture.",
-    "- The moment the picture shows the goal reached, write done with one sentence about what you did; do not look again to make sure. If it cannot be done, write fail with the reason.",
+    "- Every reply costs the user seconds, so finish in as few as you can. When your commands complete the task and you know how the app takes them, write done with one sentence right after them, in the same reply. Glide itself checks that they had an effect, and asks you again if they had none. Look first only when you cannot know what comes next.",
+    "- The moment the picture shows the goal reached, write done; do not look again to make sure. If it cannot be done, write fail with the reason.",
+    "- What a message lists as done has happened. Do not do it again because a picture looks the same: apps can be slow. Do a thing as often as the task asks, and no more.",
     "- Write look only while something you started is still changing (loading, animating). Never send look twice in a row on a screen that did not change.",
     "- When the task leaves something open that you can neither see nor guess safely (which of two people, which file, what to write), write ask with one short question in the user's language, and choices when there are a few clear ones. It ends the reply. Do not ask what you can find out yourself, and do not ask the same thing twice.",
     "- For a question, put your full answer after done. Use facts you can support. If you lack personal information, say so.",
@@ -143,6 +149,13 @@ function errorCode(error) {
   if (status === 429 || status >= 500) return "busy";
   return status ? "request" : error?.code || "offline";
 }
+
+// What can put another note, page or window in front.
+const MOVES = new Set(["click", "double", "open", "window", "system"]);
+// Done twice by accident, these do harm: close, quit, new, send, delete, click.
+const COUNTS = new Set(["w", "q", "t", "n", "return", "enter", "delete", "forward_delete", "backspace"]);
+const countsOnce = (action) => action.op === "click" || action.op === "double" || action.op === "paste" || action.op === "window" ||
+  action.op === "key" && COUNTS.has(action.key) && (action.mods?.length > 0 || ["return", "enter", "delete", "forward_delete", "backspace"].includes(action.key));
 
 const TAKEN = Object.freeze({ ok: false, code: "cancelled", error: "the user took over, so this was not done" });
 
@@ -421,6 +434,10 @@ class LiveControlSession {
     this.clicked = null;
     this.skipOpened = null;
     this.actionCounts = new Map();
+    this.insisted = new Set();   // repeats that were left out once
+    this.counted = null;         // what the last reply did that must not happen twice
+    this.doubted = false;        // a "done" without effect was questioned once
+    this.moved = null;           // when a click may just have changed what is in front
     this.taskPausedMs = this.pausedMs;
     this.taskReplies = this.stats.replies;
     this.#emitTasks();
@@ -946,15 +963,44 @@ class LiveControlSession {
     else if (box === null) tell(`Nothing changed on screen since your last picture.${sent.reply && sent.idle ? " If the goal is reached, write done now; otherwise act." : ""}`);
   }
 
+  // Words belong where the click before them leads. A slow app needs a moment
+  // to get there; the first change on the screen says that it has.
+  async #landed(action) {
+    if (this.moved == null || !["text", "paste", "key", "click", "double"].includes(action.op)) return;
+    const since = this.moved;
+    this.moved = null;
+    const last = this.desk.latestFrame?.();
+    if (last && last.t > since + 0.02) return;
+    await this.desk.waitForFrame({ after: since + 0.02, timeoutMs: this.options.landMs });
+    if (!this.stopped) await pause(20);
+  }
+
+  // True only when the picture proves that nothing moved. Some work never shows.
+  async #hadNoEffect(frame) {
+    if (!frame || !["click", "double", "key", "text", "paste", "drag", "window"].includes(this.effective)) return false;
+    const later = await this.desk.waitForFrame({ after: this.lastActionT + this.options.settleMs / 1000, timeoutMs: 450, stableAfter: this.lastActionT || undefined });
+    if (!later) return false;
+    return later.seq === frame.seq || this.desk.changedBetween?.(frame.seq, later.seq) === null;
+  }
+
   async #turn(startedAt) {
     const options = this.options;
-    const frame = await this.desk.waitForFrame({
+    let frame = await this.desk.waitForFrame({
       after: this.lastActionT + options.settleMs / 1000, timeoutMs: options.frameWaitMs,
       // For a still screen the helper skips identical frames. A picture
       // from after the input is usable once the settling time has passed.
       stableAfter: this.lastActionT || undefined,
     });
     if (this.stopped) return { terminal: null };
+    // An app can take a moment to show what a click did. Asked too early, a
+    // model sees the old screen and does it again.
+    if (this.counted?.size && this.sent && frame && frame.seq === this.sent.seq && !this.listening) {
+      frame = await this.desk.waitForFrame({ after: (frame.t ?? 0) + 0.001, timeoutMs: options.effectMs }) || frame;
+      if (this.stopped) return { terminal: null };
+    }
+    const unchanged = Boolean(this.sent && frame && frame.seq === this.sent.seq);
+    const before = this.counted || new Set(); // what the last reply did that must not happen twice
+    this.counted = new Set();
     this.#describeChanges(frame);
     const { messages, current, headerText } = await this.#messages(frame, startedAt);
     // Coordinates in this reply refer to this picture's layout, even if the
@@ -1006,6 +1052,7 @@ class LiveControlSession {
         await this.#whileComposing();
         if (gone() || this.listening) return;
         if (this.taken.has("keyboard")) { giveWay(`text ${piece}`); return; }
+        await this.#landed({ op: "text" });
         const result = await this.#execute({ op: "text", text: piece });
         if (result?.t) this.lastActionT = Math.max(this.lastActionT, result.t);
         this.actedAt = this.now();
@@ -1101,8 +1148,22 @@ class LiveControlSession {
               this.skipOpened = null;
               if (already) { actions -= 1; return; }
             }
+            // The same again on a screen that has not moved since: the first one is
+            // probably still under way. Left out once; asked for again, it runs.
+            if (countsOnce(parsed)) {
+              if (unchanged && before.has(label) && !this.insisted.has(label)) {
+                this.insisted.add(label);
+                this.pendingFeedback.push(`"${label.slice(0, 80)}" was left out: you did it a moment ago and the app has not reacted yet. If the picture now shows that it did not work, write it again.`);
+                this.turnInterrupted = true;
+                abort.abort();
+                return;
+              }
+              this.counted.add(label);
+            }
+            await this.#landed(parsed);
             const begin = this.now();
             const result = await this.#execute(partial || parsed);
+            if (result?.ok !== false) this.moved = MOVES.has(parsed.op) || parsed.op === "key" && parsed.mods?.length ? result?.t || this.lastActionT || 0 : null;
             if (result?.code === "target_mismatch" || uncertainInput(parsed, result)) {
               blocked = result.code === "target_mismatch"
                 ? { status: "paused", code: result.code, summary: result.error }
@@ -1119,6 +1180,7 @@ class LiveControlSession {
             if (result?.ok === false) { fail(label, result); return; }
             if (!PASSIVE.has(parsed.op)) this.actionCounts.set(parsed.op, (this.actionCounts.get(parsed.op) || 0) + 1);
             ran += 1;
+            if (!PASSIVE.has(parsed.op)) this.effective = parsed.op;
             ranAt.push(`${label.slice(0, 60)} at ${this.#helperNow().toFixed(2)}`);
             this.#trackHeld(parsed);
           });
@@ -1178,6 +1240,12 @@ class LiveControlSession {
     // "done" written before the user stepped in, or before a command failed,
     // covers commands that never ran.
     if (this.turnInterrupted || failure) terminal = null;
+    // Done in the same breath as the commands: did they do anything?
+    if (terminal?.status === "done" && ran && !this.stopped && !this.doubted && await this.#hadNoEffect(frame)) {
+      this.doubted = true; // asked once; the second time the model has seen the picture
+      terminal = null;
+      this.pendingFeedback.push("You wrote done, but nothing on the screen changed after your commands. Look at the new picture: if the goal is reached, write done; otherwise do what is missing.");
+    }
     this.stats.replies += 1;
     if (firstTokenAt != null) this.stats.firstTokenMs.push(firstTokenAt - turnStart);
     this.lastFirstTokenMs = firstTokenAt != null ? firstTokenAt - turnStart : null;

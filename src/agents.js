@@ -27,6 +27,7 @@ const END_MS = 4000; // a cut-off answer has this long to end
 const AGENTS = {
   "claude-code": { name: "Claude Code", bins: ["claude"], models: ["haiku", "sonnet", "opus"], signIn: "Open Terminal, type claude and sign in there.", connect: claudeCode },
   codex: {
+    hello: true, // its first answer in a conversation takes four seconds, the next ones one
     name: "Codex", bins: ["codex"], models: ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"], signIn: "Open Codex or ChatGPT and sign in there.", connect: codex,
     more: ["/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin", "/Applications/Codex.app/Contents/Resources"],
     // The first Codex, written for Node, cannot be driven like this.
@@ -173,7 +174,7 @@ function claudeCode(agent, file, { model, effort, onClose }) {
 
 function codex(agent, file, { model, effort, onClose }) {
   let turn = null;
-  let threadId = "";
+  let threadId = "", begin = null;
   const over = (error) => { const ended = turn; turn = null; if (error) ended?.reject(error); else ended?.resolve(); };
   const link = calls({
     env: agent.env,
@@ -196,14 +197,15 @@ function codex(agent, file, { model, effort, onClose }) {
     link.tell("initialized");
     // The user's own connected services stay out of this.
     const servers = Object.keys((await link.ask("config/read", {}).catch(() => ({}))).config?.mcp_servers || {});
-    const { thread } = await link.ask("thread/start", {
+    begin = () => link.ask("thread/start", {
       model, ephemeral: true, sandbox: "read-only", approvalPolicy: "never", cwd: link.folder, baseInstructions: ROLE,
       config: { web_search: "disabled", "features.shell_tool": false, "features.apps": false, "features.plugins": false, ...Object.fromEntries(servers.map((name) => [`mcp_servers.${name}.enabled`, false])) },
-    });
-    threadId = thread.id;
+    }).then(({ thread }) => { threadId = thread.id; });
+    await begin();
   })();
   return {
     ready,
+    renew: () => ready.then(() => begin()), // a conversation that knows nothing of the last one, in the same program
     ask(parts, onText) {
       const input = parts.map((part) => (part.text != null ? { type: "text", text: part.text } : { type: "image", url: `data:${part.mime};base64,${part.data}` }));
       return new Promise((resolve, reject) => {
@@ -285,8 +287,24 @@ function createAgentModel({ id, model = "", effort = "low", file = findAgent(id)
   function open() {
     const mine = { used: false, system: "", ending: null, link: null, gone: null };
     mine.link = agent.connect(agent, file, { model: chosen, effort: effort || "low", onClose: (error) => { mine.gone = error; if (line === mine) line = null; } });
-    mine.link.ready.catch(() => {}); // told by the first question
+    greet(mine, mine.link.ready);
     return mine;
+  }
+
+  // The slow first answer is had before there is a task.
+  function greet(mine, ready) {
+    mine.ready = agent.hello ? ready.then(() => mine.link.ask([{ text: "The first task comes next. Write only: look" }], () => {})) : ready;
+    mine.ready.catch(() => {}); // told by the first question
+  }
+
+  // A task is over: the next one finds a fresh conversation that is warm already.
+  function rest() {
+    const mine = line;
+    if (!agent.hello || !mine?.used || !mine.link.renew) return;
+    mine.used = false;
+    mine.system = "";
+    greet(mine, Promise.resolve(mine.ending).then(() => mine.link.renew()));
+    mine.ending = null;
   }
 
   function dispose() { const mine = line; line = null; mine?.link.close(); }
@@ -301,7 +319,7 @@ function createAgentModel({ id, model = "", effort = "low", file = findAgent(id)
     let timer;
     try {
       await Promise.race([
-        Promise.all([mine.link.ready, mine.ending]),
+        Promise.all([mine.ready, mine.ending]),
         new Promise((_, reject) => { timer = setTimeout(() => reject(problem(`${agent.name} did not start.`)), START_MS); }),
       ]);
     } catch (error) {
@@ -343,7 +361,7 @@ function createAgentModel({ id, model = "", effort = "low", file = findAgent(id)
   }
 
   return {
-    stream, dispose, provider: id, model: chosen,
+    stream, dispose, rest, provider: id, model: chosen, early: Boolean(agent.hello),
     checksWords: true,     // see safety.js: no second model call for risky clicks
     replyTimeoutMs: 30000, // the first answer includes starting the tool
     async warm() { if (line?.used) dispose(); if (!line) line = open(); },

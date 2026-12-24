@@ -6,8 +6,19 @@
 #
 #   ./build.sh release   also makes dist/Glide.zip, with Node inside, to give to others
 set -euo pipefail
-# Set this explicitly to reuse the same signing identity across updates.
-identity="${GLIDE_SIGN_IDENTITY:--}"
+# macOS remembers permissions for a signature. With a certificate of its own every
+# version of Glide is the same app; without one ("-") each build is a new app to it.
+# ~/.glide-signing (keychain, password, sha1) is made once and is not in this repository.
+keys="${GLIDE_SIGNING:-$HOME/.glide-signing}"
+identity=- chain=()
+if [ -f "$keys/sha1" ]; then
+  identity="$(cat "$keys/sha1")" chain=(--keychain "$keys/glide.keychain-db" --timestamp=none)
+  security unlock-keychain -p "$(cat "$keys/password")" "$keys/glide.keychain-db"
+elif [ "${1:-}" = release ]; then
+  echo "A release needs Glide's certificate in $keys: everybody would lose their permissions without it." >&2
+  exit 1
+fi
+seal() { codesign --force ${chain[@]+"${chain[@]}"} --sign "$identity" --identifier "$2" "$1"; }
 root="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$root/bin"
 work="$(mktemp -d)"
@@ -17,10 +28,10 @@ trap 'rm -rf "${work:?}"' EXIT
 minimum=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$root/native/Glide-Info.plist")
 xcrun clang -mmacosx-version-min="$minimum" -fobjc-arc -fmodules -O2 -Wall \
   "$root/native/livedesk.m" \
-  -framework AppKit -framework AVFoundation -framework Carbon -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework QuartzCore \
+  -framework AppKit -framework AudioToolbox -framework AVFoundation -framework Carbon -framework CoreAudio -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework QuartzCore \
   -framework Foundation -framework ImageIO -framework Vision -framework ApplicationServices -weak_framework ScreenCaptureKit \
   -o "$work/livedesk"
-codesign --force --sign "$identity" --identifier dev.glide.livedesk "$work/livedesk"
+seal "$work/livedesk" dev.glide.livedesk
 mv -f "$work/livedesk" "$root/bin/livedesk"
 echo "built bin/livedesk"
 
@@ -30,7 +41,7 @@ xcrun clang -mmacosx-version-min="$minimum" -fobjc-arc -fmodules -O2 -Wall \
   -framework Accelerate -framework AppKit -framework CoreML -framework CoreMedia -framework CoreVideo -framework QuartzCore \
   -framework CoreGraphics -framework Foundation -weak_framework ScreenCaptureKit \
   -o "$work/player"
-codesign --force --sign "$identity" --identifier dev.glide.player "$work/player"
+seal "$work/player" dev.glide.player
 mv -f "$work/player" "$root/bin/player"
 rm -rf "$root/bin/runner-sight.mlmodelc"
 cp -R "$root/native/runner-sight.mlmodelc" "$root/bin/runner-sight.mlmodelc"
@@ -70,7 +81,7 @@ cp "$root/bin/livedesk" "$root/bin/player" "$engine/bin/"
 cp -R "$root/bin/runner-sight.mlmodelc" "$engine/bin/runner-sight.mlmodelc"
 [ -f "$root/native/Glide.icns" ] && cp "$root/native/Glide.icns" "$app/Resources/Glide.icns"
 sign() {
-  codesign --force --sign "$identity" --identifier dev.glide.app "$1"
+  seal "$1" dev.glide.app
 }
 
 if [ "${1:-}" = release ]; then
@@ -85,6 +96,7 @@ if [ "${1:-}" = release ]; then
   cp "$license" "$inside/bin/NODE-LICENSE"
   sign "$work/release/Glide.app"
   codesign --verify --deep --strict "$work/release/Glide.app"
+  codesign -dr- "$work/release/Glide.app" 2>&1 | grep -qi "leaf = H\"$identity\"" || { echo "The release is not signed with Glide's certificate." >&2; exit 1; }
   rm -f "$root/dist/Glide.zip"
   ditto -c -k --norsrc --keepParent "$work/release/Glide.app" "$root/dist/Glide.zip"
   echo "built dist/Glide.zip ($(du -h "$root/dist/Glide.zip" | cut -f1 | tr -d ' '), $arch, Node $(node -v))"

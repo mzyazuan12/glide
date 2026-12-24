@@ -7,7 +7,9 @@
 // for it, its signature has to be whole, and it has to be a newer Glide.
 
 import AppKit
+import ApplicationServices
 import CryptoKit
+import Security
 
 final class Update {
   struct Release { let version: String, zip: URL, digest: String }
@@ -96,6 +98,7 @@ final class Update {
         try Update.run("/usr/bin/ditto", ["-x", "-k", file.path, work.path])
         let new = work.appendingPathComponent("Glide.app")
         try Update.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", new.path])
+        guard Update.sameMaker(app, new) else { stop("The download is not signed by Glide's maker, so nothing was changed."); return }
         let info = NSDictionary(contentsOf: new.appendingPathComponent("Contents/Info.plist"))
         guard info?["CFBundleIdentifier"] as? String == Bundle.main.bundleIdentifier, Update.newer(info?["CFBundleShortVersionString"] as? String ?? "0", than: Update.version) else {
           stop("The download is not a newer Glide, so nothing was changed."); return
@@ -104,6 +107,33 @@ final class Update {
         DispatchQueue.main.async { step("Opening Glide \(release.version)"); Update.reopen(app) }
       } catch { stop("The new Glide could not be put in place. You can go on with this one.") }
     }.resume()
+  }
+
+  // What macOS goes by to tell that two builds are the same app.
+  private static func mark(_ app: URL) -> (code: SecStaticCode, rule: SecRequirement, words: String)? {
+    var code: SecStaticCode?, rule: SecRequirement?, words: CFString?
+    guard SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code, SecCodeCopyDesignatedRequirement(code, [], &rule) == errSecSuccess, let rule,
+      SecRequirementCopyString(rule, [], &words) == errSecSuccess, let words else { return nil }
+    return (code, rule, words as String)
+  }
+  static func signed(_ app: URL) -> Bool { mark(app)?.words.contains("certificate leaf") == true }
+  // Once Glide has its certificate, only that certificate may replace it.
+  static func sameMaker(_ old: URL, _ new: URL) -> Bool {
+    guard signed(old) else { return true }
+    guard let rule = mark(old)?.rule, let code = mark(new)?.code else { return false }
+    return SecStaticCodeCheckValidity(code, [], rule) == errSecSuccess
+  }
+
+  // Before 0.10 every build was a new app to macOS. Its switches from then look on
+  // but do nothing, so they are cleared one single time, and granted for good.
+  static func firstSigned(_ then: @escaping (Bool) -> Void) {
+    guard testing == nil, signed(Bundle.main.bundleURL), !Settings.defaults.bool(forKey: "signed"), let id = Bundle.main.bundleIdentifier else { then(false); return }
+    Settings.defaults.set(true, forKey: "signed")
+    guard Settings.welcomed, !AXIsProcessTrusted() else { then(false); return }
+    DispatchQueue.global(qos: .userInitiated).async {
+      for name in ["ScreenCapture", "Accessibility", "Microphone"] { try? run("/usr/bin/tccutil", ["reset", name, id]) }
+      DispatchQueue.main.async { then(true) }
+    }
   }
 
   private static func fingerprint(_ file: URL) throws -> String { SHA256.hash(data: try Data(contentsOf: file, options: .mappedIfSafe)).map { String(format: "%02x", $0) }.joined() }

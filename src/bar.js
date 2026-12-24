@@ -15,6 +15,8 @@ const { createLiveHost } = require("./host");
 const { createModel } = require("./model");
 const { findAgents } = require("./agents");
 const { LiveTasks } = require("./tasks");
+const { Hands, Reflex } = require("./hands");
+const { knows, summary } = require("./reflex");
 const { questionInProgress } = require("./answers");
 const { launchRequest } = require("./launch");
 const { clickRequest, startsWithClick } = require("./live-click");
@@ -67,7 +69,7 @@ function stepText(line) {
 }
 
 class Bar {
-  constructor({ createHost, send, find = findAgents, setTimer = setTimeout, clearTimer = clearTimeout, now = () => performance.now() }) {
+  constructor({ createHost, createHands = null, send, find = findAgents, setTimer = setTimeout, clearTimer = clearTimeout, now = () => performance.now() }) {
     this.createHost = createHost;
     this.send = send;
     this.find = find;
@@ -75,6 +77,10 @@ class Bar {
     this.clearTimer = clearTimer;
     this.now = now;
     this.host = null;
+    this.hands = createHands?.() || null; // plain Mac work, without a model (hands.js)
+    this.hands?.on?.("cursor", (at) => this.send({ type: "cursor", ...at }));
+    this.reflex = null;     // what the hands make of the sentence that is being said
+    this.local = null;      // the hands are finishing a request
     this.setupError = "";
     this.running = false;
     this.listening = false; // the run started before the user had finished talking
@@ -98,7 +104,7 @@ class Bar {
       case "find": this.send({ type: "found", tools: this.find() }); break;
       case "setup": this.#setup(message); break;
       case "check": void this.#check(); break;
-      case "prepare": this.host?.prewarm(); break;
+      case "prepare": this.hands?.wake(); this.host?.prewarm(); break;
       case "voice": this.#voice(message.on === true); break;
       case "words": this.#heard(message); break;
       case "settled": this.#settled(message.text); break;
@@ -106,7 +112,7 @@ class Bar {
       case "typing": this.#reset(); this.talking = false; break; // what was heard so far is dropped
       case "submit": this.#submit(message.text, { later: message.later === true }); break;
       case "compose": if (this.running && !this.listening) this.host.compose(message.on === true); break;
-      case "stop": this.#reset(); this.host?.stop(); break;
+      case "stop": this.#reset(); this.local?.stop(); this.host?.stop(); break;
       default: break;
     }
   }
@@ -140,6 +146,8 @@ class Bar {
     this.guess = "";
     this.nextGuess = null;
     this.closing = false;
+    this.reflex?.stop();
+    this.reflex = null;
   }
 
   #voice(on) {
@@ -149,7 +157,7 @@ class Bar {
     this.clearTimer(this.timer);
     this.timer = null;
     this.#stillness();
-    if (on) { if (!this.running) this.host?.prewarm(); return; }
+    if (on) { if (!this.running) { this.host?.prewarm(); this.#listenAlong(); } return; }
     this.#wait(wasTalking);
   }
 
@@ -178,6 +186,66 @@ class Bar {
     this.still = this.setTimer(() => { this.still = null; this.over = true; this.#close(); }, STILL_MS + (isUnfinished(this.words) ? UNFINISHED_MS - PAUSE_MS : 0));
   }
 
+  // The hands follow the sentence from its first word.
+  #listenAlong() {
+    if (!this.hands || this.reflex || this.running && !this.listening) return this.reflex;
+    const reflex = this.reflex = new Reflex({ hands: this.hands, setTimer: this.setTimer, clearTimer: this.clearTimer, now: this.now, onStep: (part) => this.send({ type: "step", text: part.say, done: true }) });
+    this.hands.front().then((front) => { if (front?.ok) reflex.front = front.app; });
+    return reflex;
+  }
+
+  // What the model is told: only what is left, and what is there already.
+  static left(words, { rest, ran = [], extra = [], error = null }) {
+    if (!ran.length && !extra.length && !error) return rest;
+    const notes = [];
+    if (ran.length) notes.push(`Glide has already done this, and it worked: ${ran.map((part) => part.say).join("; ")}. Do not do it again.`);
+    if (extra.length) notes.push(`By mistake it also did this: ${extra.map((part) => part.say).join("; ")}.`);
+    if (error?.error) notes.push(`A quick try did not work: ${error.error}`);
+    return `${rest}\n\n[The whole request was: “${words}”. ${notes.join(" ")} Do only what is left.]`;
+  }
+
+  // A request is complete. The hands finish their part first, and a model is
+  // asked only when something is left that needs one.
+  async #go(words, { spoken = false } = {}) {
+    const said = knows(words);
+    if (said) { this.reflex?.stop(); this.reflex = null; this.#quietly(); this.send({ type: "state", state: "running", task: words, spoken }); this.#ended({ status: "done", summary: said, timing: { elapsedMs: 0, actions: 0 } }); return; }
+    const before = this.local;
+    const reflex = this.reflex || this.#listenAlong();
+    this.reflex = null;
+    this.local = reflex;
+    const begun = this.now();
+    if (before) await before.chain;
+    const result = await reflex.finish(words);
+    if (this.local === reflex) this.local = null;
+    if (reflex.failed?.key === "stopped") { this.#quietly(); this.#ended({ status: "stopped", summary: "Stopped." }); return; }
+    const spent = { elapsedMs: this.now() - begun, actions: result.ran.length };
+    if (result.error?.code === "accessibility") { this.#quietly(); this.#ended({ status: "error", code: "accessibility", summary: result.error.error, timing: spent }); return; }
+    if (!result.rest) {
+      this.#quietly();
+      this.typed = [];
+      this.spoken = spoken;
+      if (!result.ran.length) { this.send({ type: "clear" }); return; }
+      this.send({ type: "state", state: "running", task: words, spoken });
+      this.#ended({ status: "done", summary: summary(result.ran.map((part) => part.say)), timing: spent });
+      return;
+    }
+    const task = Bar.left(words, result);
+    if (this.running && !this.listening) { this.host.steer(task, { spoken }); return; }
+    if (this.listening) { this.listening = false; this.spoken = spoken; this.host.hear(task, { final: true, ...(spoken ? { spoken: true } : {}) }); this.send({ type: "state", state: "running", task: words, ...(spoken ? { spoken: true } : {}) }); return; }
+    void this.#run(task, { spoken, shown: words });
+  }
+
+  // A run that only got ready is not needed after all.
+  #quietly() { if (this.listening) { this.listening = false; this.unneeded = true; this.host.stop(); } }
+
+  #ended(result) {
+    this.send({
+      type: "state", state: "finished", outcome: result.status, text: result.summary || "", code: result.code || "",
+      seconds: result.timing ? Math.round(result.timing.elapsedMs / 100) / 10 : null, actions: result.timing?.actions ?? null,
+      marks: result.status === "done" ? result.marksStayMs || 0 : 0, typed: this.spoken ? this.typed : [],
+    });
+  }
+
   // The sentence so far. Every guess replaces the one before it.
   #heard({ text = "" }) {
     if (this.closing && this.nextGuess !== null) { this.nextGuess = String(text || ""); return; }
@@ -187,7 +255,12 @@ class Bar {
     if (!words || words === before) return;
     this.#stillness();
     this.host?.expect?.(words);
-    if (this.listening) this.host.hear(words);
+    const reflex = this.#listenAlong();
+    if (reflex) {
+      const { rest } = reflex.heard(words);
+      if (this.listening) { if (rest) this.host.hear(Bar.left(words, { rest, ran: reflex.done })); }
+      else if (!this.running && wordCount(rest) >= EARLY_WORDS && !isStop(words) && !isFiller(words) && !questionInProgress(words) && !knows(words)) void this.#run(Bar.left(words, { rest, ran: reflex.done }), { listening: true });
+    } else if (this.listening) this.host.hear(words);
     else if (!this.running && !isStop(words) && !isFiller(words) && !questionInProgress(words) &&
       (startsWithClick(words) ? clickRequest(words) : wordCount(words) >= EARLY_WORDS || launchRequest(words))) this.#run(words, { listening: true });
     // Recognition can catch up after the microphone has fallen quiet.
@@ -216,13 +289,17 @@ class Bar {
     if (!words) { if (this.listening) { this.listening = false; this.host.stop(); } return; } // it was no speech after all
     // Somebody went on talking while the sentence was being closed.
     if (this.talking && !this.over) { this.send({ type: "kept", text: this.kept }); return; }
+    const { reflex } = this; // it knows what is done already
+    this.reflex = null;
     this.#reset();
+    this.reflex = reflex;
     this.#spoken(words);
   }
 
   #spoken(words) {
     if (this.asking && !/^(?:stop|cancel)/i.test(words)) { this.#answer(words, { spoken: true }); return; }
-    if (isStop(words)) { this.host?.stop(); this.send({ type: "clear" }); return; }
+    if (isStop(words)) { this.local?.stop(); this.reflex?.stop(); this.reflex = null; this.host?.stop(); this.send({ type: "clear" }); return; }
+    if (this.hands && !isFiller(words) && (!this.running || this.listening)) { void this.#go(words, { spoken: true }); return; }
     if (this.listening) { this.listening = false; this.spoken = true; this.host.hear(words, { final: true, spoken: true }); this.send({ type: "state", state: "running", task: words, spoken: true }); return; }
     if (isFiller(words) && !this.asking) { this.send({ type: "clear" }); return; }
     if (this.running) { this.host.steer(words, { spoken: true }); this.send({ type: "state", state: "running", change: words }); return; }
@@ -247,28 +324,25 @@ class Bar {
       return;
     }
     this.#reset();
+    if (this.hands) { void this.#go(text); return; }
     if (this.listening) { this.listening = false; this.host.hear(text, { final: true }); this.send({ type: "state", state: "running", task: text }); return; }
     this.#run(text);
   }
 
-  async #run(task, { listening = false, spoken = false } = {}) {
+  async #run(task, { listening = false, spoken = false, shown = task } = {}) {
     if (!this.host) { this.send({ type: "state", state: "setup", text: this.setupError }); return; }
     this.host.expect?.(task);
     this.running = true;
     this.listening = listening;
     this.spoken = spoken;
     this.typed = [];
-    this.send({ type: "state", state: listening ? "listening" : "running", ...(listening ? {} : { task, spoken }) });
+    this.send({ type: "state", state: listening ? "listening" : "running", ...(listening ? {} : { task: shown, spoken }) });
     let result;
     try { result = await this.host.run({ task, listening, spoken, maxSeconds: RUN_SECONDS }); } catch (error) { result = { status: "error", summary: String(error?.message || error) }; }
     this.running = false;
     this.listening = false;
     this.asking = false;
-    this.send({
-      type: "state", state: "finished", outcome: result.status, text: result.summary || "", code: result.code || "",
-      seconds: result.timing ? Math.round(result.timing.elapsedMs / 100) / 10 : null, actions: result.timing?.actions ?? null,
-      marks: result.status === "done" ? result.marksStayMs || 0 : 0, typed: this.spoken ? this.typed : [],
-    });
+    if (this.unneeded) this.unneeded = false; else this.#ended(result);
     // Somebody was already saying the next thing.
     if (!this.talking) this.#wait();
   }
@@ -290,7 +364,7 @@ class Bar {
     else if (event.type === "status" && ["review", "queued", "next_task", "recording_failed", "player"].includes(event.status)) this.send({ type: "step", text: event.message });
   }
 
-  dispose() { this.#reset(); this.host?.dispose(); this.host = null; }
+  dispose() { this.#reset(); this.local?.stop(); this.hands?.stop(); this.host?.dispose(); this.host = null; }
 }
 
 function realHost(message, onEvent) {
@@ -312,12 +386,14 @@ function realHost(message, onEvent) {
     for await (const event of model.stream({ messages: [{ role: "system", content: "You are being connected to Glide." }, { role: "user", content: [{ type: "text", text }, { type: "image_url", image_url: { url: swatch } }] }], maxTokens: 300, signal: AbortSignal.timeout(40000) })) if (event.text) answer += event.text;
     return answer;
   };
-  return { ...host, ask, run: (args) => host.run(args, { model }), dispose() { host.dispose(); model.dispose?.(); } };
+  if (model.early) model.warm().catch(() => {}); // its first answer is slow: have it now
+  return { ...host, ask, run: (args) => host.run(args, { model }).finally(() => model.rest?.()), dispose() { host.dispose(); model.dispose?.(); } };
 }
 
 function main() {
   const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
-  const bar = new Bar({ createHost: realHost, send });
+  const helper = process.env.GLIDE_HELPER || path.join(__dirname, "..", "bin", "livedesk");
+  const bar = new Bar({ createHost: realHost, createHands: () => new Hands({ helperPath: helper }), send });
   const leave = () => { bar.dispose(); setTimeout(() => process.exit(0), 150); };
   let pending = "";
   process.stdin.setEncoding("utf8");

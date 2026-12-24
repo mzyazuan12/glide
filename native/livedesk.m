@@ -101,6 +101,8 @@
 //   {"ev":"error","code":"...","error":"..."}
 
 
+#import <AudioToolbox/AudioToolbox.h>
+#import <CoreAudio/CoreAudio.h>
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <AVFoundation/AVFoundation.h>
@@ -3923,6 +3925,116 @@ static void handleSignal(int signal) {
   dispatch_async(dispatch_get_main_queue(), ^{ shutdownLive(0); });
 }
 
+// ── Apps, addresses, media and volume ────────────────────────────────────
+// Plain Mac work that needs no picture (src/hands.js). Each answers when it is
+// really done: an opened app is in front, a closed one is gone.
+
+static NSRunningApplication *runningNamed(NSString *name) {
+  for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+    if (app.activationPolicy != NSApplicationActivationPolicyRegular) continue;
+    NSString *file = app.bundleURL.lastPathComponent.stringByDeletingPathExtension;
+    if ([app.localizedName caseInsensitiveCompare:name] == NSOrderedSame || (file && [file caseInsensitiveCompare:name] == NSOrderedSame)) return app;
+  }
+  return nil;
+}
+
+static void until(NSTimeInterval seconds, BOOL (^done)(void), void (^then)(BOOL ok)) {
+  if (done()) { then(YES); return; }
+  if (seconds <= 0) { then(NO); return; }
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.012 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ until(seconds - 0.012, done, then); });
+}
+
+static void cameToFront(id requestId, NSRunningApplication *app, NSError *error) {
+  if (!app) { liveReply(requestId, NO, @"open_failed", error.localizedDescription ?: @"It did not open.", nil); return; }
+  until(3, ^BOOL { return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == app.processIdentifier; }, ^(BOOL ok) {
+    if (!ok) [app activateWithOptions:NSApplicationActivateAllWindows];
+    liveReply(requestId, YES, nil, nil, @{ @"app": app.localizedName ?: @"", @"pid": @(app.processIdentifier), @"front": @(ok) });
+  });
+}
+
+static void appWork(NSDictionary *request) {
+  id requestId = request[@"id"];
+  NSString *what = request[@"do"], *name = [request[@"name"] isKindOfClass:NSString.class] ? request[@"name"] : @"";
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if ([what isEqual:@"front"]) {
+      NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+      CGEventRef mouse = CGEventCreate(NULL);
+      CGPoint at = CGEventGetLocation(mouse);
+      CFRelease(mouse);
+      liveReply(requestId, YES, nil, nil, @{ @"app": front.bundleURL.lastPathComponent.stringByDeletingPathExtension ?: front.localizedName ?: @"", @"pid": @(front.processIdentifier), @"mouse": @{ @"x": @(at.x), @"y": @(at.y) } });
+      return;
+    }
+    NSRunningApplication *app = runningNamed(name);
+    if ([what isEqual:@"open"]) {
+      NSString *path = [request[@"path"] isKindOfClass:NSString.class] ? request[@"path"] : nil;
+      NSURL *url = path.length ? [NSURL fileURLWithPath:path] : app.bundleURL;
+      if (!url) { liveReply(requestId, NO, @"app_missing", [NSString stringWithFormat:@"There is no app called \"%@\" on this Mac.", name], nil); return; }
+      NSWorkspaceOpenConfiguration *how = [NSWorkspaceOpenConfiguration configuration];
+      how.activates = YES;
+      // Also for an app that runs: it shows its window again when it has none.
+      [NSWorkspace.sharedWorkspace openApplicationAtURL:url configuration:how completionHandler:^(NSRunningApplication *opened, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{ cameToFront(requestId, opened, error); });
+      }];
+      return;
+    }
+    if (!app) { liveReply(requestId, YES, nil, nil, @{ @"already": @YES }); return; } // it does not run
+    if ([what isEqual:@"hide"]) { liveReply(requestId, [app hide], @"hide_failed", @"It could not be hidden.", nil); return; }
+    // The app may ask about unsaved work. Then it stays, and the user decides.
+    [app terminate];
+    until(2.5, ^BOOL { return app.terminated; }, ^(BOOL gone) { liveReply(requestId, gone, gone ? nil : @"still_open", gone ? nil : [NSString stringWithFormat:@"%@ is still open. It may be asking about unsaved work.", name], nil); });
+  });
+}
+
+static void openAddress(NSDictionary *request) {
+  id requestId = request[@"id"];
+  NSURL *url = [request[@"url"] isKindOfClass:NSString.class] ? ([request[@"url"] hasPrefix:@"/"] ? [NSURL fileURLWithPath:request[@"url"]] : [NSURL URLWithString:request[@"url"]]) : nil;
+  if (!url || !([@[ @"https", @"http", @"file", @"x-apple.systempreferences" ] containsObject:url.scheme.lowercaseString ?: @""])) { liveReply(requestId, NO, @"usage", @"That is no address Glide opens.", nil); return; }
+  dispatch_async(dispatch_get_main_queue(), ^{
+    NSWorkspaceOpenConfiguration *how = [NSWorkspaceOpenConfiguration configuration];
+    how.activates = YES;
+    void (^done)(NSRunningApplication *, NSError *) = ^(NSRunningApplication *app, NSError *error) { dispatch_async(dispatch_get_main_queue(), ^{ cameToFront(requestId, app, error); }); };
+    NSString *path = [request[@"path"] isKindOfClass:NSString.class] ? request[@"path"] : nil;
+    if (path.length) [NSWorkspace.sharedWorkspace openURLs:@[ url ] withApplicationAtURL:[NSURL fileURLWithPath:path] configuration:how completionHandler:done];
+    else [NSWorkspace.sharedWorkspace openURL:url configuration:how completionHandler:done];
+  });
+}
+
+static void mediaKey(NSDictionary *request) {
+  NSDictionary *keys = @{ @"play": @16, @"next": @17, @"previous": @18 };
+  NSNumber *key = keys[request[@"key"] ?: @""];
+  if (!key) { liveReply(request[@"id"], NO, @"usage", @"media needs play, next or previous.", nil); return; }
+  dispatch_async(dispatch_get_main_queue(), ^{
+    for (int down = 1; down >= 0; down -= 1) {
+      NSInteger flags = down ? 0xA : 0xB;
+      NSEvent *event = [NSEvent otherEventWithType:NSEventTypeSystemDefined location:NSZeroPoint modifierFlags:(NSEventModifierFlags)(flags << 8) timestamp:0 windowNumber:0 context:nil subtype:8 data1:(key.integerValue << 16) | (flags << 8) data2:-1];
+      CGEventPost(kCGHIDEventTap, event.CGEvent);
+    }
+    liveReply(request[@"id"], YES, nil, nil, nil);
+  });
+}
+
+// {"set":0-100} {"by":±n} {"mute":true|false}; answers with what it is now.
+static void volumeWork(NSDictionary *request) {
+  AudioObjectID device = kAudioObjectUnknown;
+  UInt32 size = sizeof(device);
+  AudioObjectPropertyAddress at = { kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+  AudioObjectGetPropertyData(kAudioObjectSystemObject, &at, 0, NULL, &size, &device);
+  AudioObjectPropertyAddress loud = { kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioDevicePropertyScopeOutput, kAudioObjectPropertyElementMain }, quiet = { kAudioDevicePropertyMute, kAudioDevicePropertyScopeOutput, kAudioObjectPropertyElementMain };
+  Float32 now = 0;
+  UInt32 mute = 0;
+  size = sizeof(now);
+  OSStatus status = AudioObjectGetPropertyData(device, &loud, 0, NULL, &size, &now);
+  if (status == noErr && (request[@"set"] || request[@"by"])) {
+    now = fminf(1, fmaxf(0, request[@"set"] ? [request[@"set"] floatValue] / 100 : now + [request[@"by"] floatValue] / 100));
+    status = AudioObjectSetPropertyData(device, &loud, 0, NULL, sizeof(now), &now);
+    AudioObjectSetPropertyData(device, &quiet, 0, NULL, sizeof(mute), &mute);
+  } else if (request[@"mute"]) {
+    mute = [request[@"mute"] boolValue];
+    status = AudioObjectSetPropertyData(device, &quiet, 0, NULL, sizeof(mute), &mute);
+  }
+  liveReply(request[@"id"], status == noErr, status == noErr ? nil : @"no_volume", status == noErr ? nil : @"This sound output has no volume Glide can set.", @{ @"volume": @(lroundf(now * 100)) });
+}
+
 static void handleLine(NSData *line) {
   NSDictionary *request = [NSJSONSerialization JSONObjectWithData:line options:0 error:nil];
   if (![request isKindOfClass:[NSDictionary class]] || ![request[@"op"] isKindOfClass:[NSString class]]) {
@@ -3967,6 +4079,10 @@ static void handleLine(NSData *line) {
     dispatch_async(gAXQueue, ^{ @autoreleasepool { if (tree) axTree(requestId, max, ms, pid, quick); else axFocus(requestId); } });
     return;
   }
+  if ([op isEqualToString:@"app"]) { appWork(request); return; }
+  if ([op isEqualToString:@"address"]) { openAddress(request); return; }
+  if ([op isEqualToString:@"media"]) { mediaKey(request); return; }
+  if ([op isEqualToString:@"volume"]) { volumeWork(request); return; }
   if ([op isEqualToString:@"window"]) { dispatch_async(gAXQueue, ^{ @autoreleasepool { windowPlace(request); } }); return; }
   if ([op isEqualToString:@"captureKeys"]) { captureKeys(request[@"id"], [request[@"on"] boolValue]); return; }
   if ([op isEqualToString:@"activateLast"]) {

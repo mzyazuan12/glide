@@ -82,7 +82,7 @@ function pretend(kind, id, extra = {}) {
   const log = path.join(folder, "log");
   fs.writeFileSync(file, PRETEND, { mode: 0o755 });
   fs.writeFileSync(log, "");
-  const agent = { ...AGENTS[id], env: { ...AGENTS[id].env, PRETEND: kind, PRETEND_LOG: log, ...extra.env } };
+  const agent = { ...AGENTS[id], hello: extra.hello || false, env: { ...AGENTS[id].env, PRETEND: kind, PRETEND_LOG: log, ...extra.env } };
   const model = createAgentModel({ id, file, agent, model: extra.model, effort: extra.effort });
   return { model, notes: () => fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) };
 }
@@ -205,4 +205,38 @@ test("finding them: the folders apps don't know, the right Codex, and what the b
   const sent = [];
   new Bar({ createHost: () => ({}), send: (message) => sent.push(message), find: () => [{ id: "codex", name: "Codex", models: ["a"] }] }).receive({ type: "find" });
   assert.deepEqual(sent, [{ type: "found", tools: [{ id: "codex", name: "Codex", models: ["a"] }] }]);
+});
+
+test("Codex answers its slow first question while the person still talks", async () => {
+  assert.equal(AGENTS.codex.hello, true);
+  const { model, notes } = pretend("codex", "codex", { hello: true });
+  await model.warm();
+  const asked = () => notes().filter((note) => note.got).map((note) => note.got);
+  const end = Date.now() + 3000;
+  while (!asked().length && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.match(asked()[0], /^The first task comes next/, "before there is a task");
+  assert.equal(await all(model.stream({ messages: first("one") })), "click 5,5\nanswer 2\n");
+  assert.deepEqual(asked().length, 2);
+  model.dispose();
+});
+
+test("a warm-up that fails is told by the first question", async () => {
+  const { model } = pretend("codex", "codex", { hello: true, env: { PRETEND_DIE_FIRST: "1" } });
+  await model.warm();
+  model.dispose();
+  assert.equal(await all(model.stream({ messages: first("one") })), "click 5,5\nanswer 2\n", "a fresh one is opened");
+  model.dispose();
+});
+
+test("after a task a warm, empty conversation waits in the same program", async () => {
+  const { model, notes } = pretend("codex", "codex", { hello: true });
+  await model.warm();
+  await all(model.stream({ messages: first("one") }));
+  model.rest();
+  await all(model.stream({ messages: first("two") }));
+  const got = notes().filter((note) => note.got).map((note) => note.got.slice(0, 14)), threads = notes().filter((note) => note.thread).length;
+  assert.equal(threads, 2);
+  assert.equal(got.length, 4, "a greeting before each task");
+  assert.match(notes().filter((note) => note.got).at(-1).got, /^RULES A/, "the rules are told again");
+  model.dispose();
 });

@@ -1,5 +1,4 @@
 import Foundation
-import LocalAuthentication
 import Security
 
 // Render-time queries never request password data. Actual reads are serialized
@@ -79,65 +78,70 @@ final class Credentials {
     }
   }
 
+  // Keys live in one file that only this account can read, next to Glide's
+  // settings. The Mac's login keychain ties a password to one exact build of an
+  // app without an Apple certificate, so it asked again after every update and
+  // sometimes without end.
+  struct Vault {
+    let file: URL
+    static var folder: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Glide") }
+
+    func all() -> [String: String] {
+      guard let data = try? Data(contentsOf: file) else { return [:] }
+      return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+    }
+    func set(_ account: String, _ key: String) -> Bool {
+      let files = FileManager.default, folder = file.deletingLastPathComponent()
+      var keys = all()
+      keys[account] = key
+      guard let data = try? JSONEncoder().encode(keys) else { return false }
+      try? files.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      // Made private before anything is in it, then swapped in whole.
+      let fresh = folder.appendingPathComponent(".keys-\(UUID().uuidString)")
+      guard files.createFile(atPath: fresh.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { return false }
+      defer { try? files.removeItem(at: fresh) }
+      do {
+        try data.write(to: fresh)
+        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fresh.path)
+        if files.fileExists(atPath: file.path) { _ = try files.replaceItemAt(file, withItemAt: fresh) } else { try files.moveItem(at: fresh, to: file) }
+        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        return true
+      } catch { return false }
+    }
+  }
+
   private static func item(_ account: String) -> [CFString: Any] {
     [kSecClass: kSecClassGenericPassword, kSecAttrService: "Glide", kSecAttrAccount: account]
   }
 
-  // The login keychain still uses the file-based macOS API. A noninteractive
-  // LAContext on its own doesn't cover that backend. Restore the previous
-  // interaction setting even when lookup/update fails.
-  private static let interaction = NSLock()
-  static func silent<T>(_ unavailable: T, _ body: () -> T) -> T {
-    interaction.lock()
-    defer { interaction.unlock() }
-    var previous: DarwinBoolean = false
-    guard SecKeychainGetUserInteractionAllowed(&previous) == errSecSuccess,
-          SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { return unavailable }
-    defer { SecKeychainSetUserInteractionAllowed(previous.boolValue) }
-    return body()
-  }
-
-  private static func lookup(_ account: String, prompting: Bool) -> Result {
+  // A key from an older Glide is asked for once, and moves to the file. "Deny"
+  // is remembered too: then the key is pasted again, and nothing asks.
+  private static func moved(_ account: String, to vault: Vault) -> Result {
+    let mark = "keychain asked " + account
+    guard !UserDefaults.standard.bool(forKey: mark) else { return .missing }
     var query = item(account)
-    if !prompting {
-      let context = LAContext()
-      context.interactionNotAllowed = true
-      query[kSecUseAuthenticationContext] = context
-    }
     query[kSecReturnData] = true
     var found: CFTypeRef?
     let status = SecItemCopyMatching(query as CFDictionary, &found)
-    if status == errSecItemNotFound { return .missing }
-    guard status == errSecSuccess, let data = found as? Data else { return .unavailable }
-    return .value(String(decoding: data, as: UTF8.self))
+    UserDefaults.standard.set(true, forKey: mark)
+    guard status == errSecSuccess, let data = found as? Data else { return .missing }
+    let key = String(decoding: data, as: UTF8.self)
+    _ = vault.set(account, key)
+    return .value(key)
+  }
+  private static func waits(_ account: String) -> Bool {
+    guard !UserDefaults.standard.bool(forKey: "keychain asked " + account) else { return false }
+    var query = item(account)
+    query[kSecReturnAttributes] = true // no password is read, so nothing asks
+    var found: CFTypeRef?
+    return SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess
   }
 
-  static let login = Credentials(inspect: { account in
-    silent(false) {
-      var query = item(account)
-      let context = LAContext()
-      context.interactionNotAllowed = true
-      query[kSecUseAuthenticationContext] = context
-      query[kSecReturnAttributes] = true
-      var metadata: CFTypeRef?
-      let status = SecItemCopyMatching(query as CFDictionary, &metadata)
-      return status == errSecSuccess || status == errSecInteractionNotAllowed || status == errSecAuthFailed
-    }
-  }, read: { account in
-    silent(Result.unavailable) { lookup(account, prompting: false) }
-  }, write: { account, key in
-    silent(false) {
-      let data = Data(key.utf8)
-      var query = item(account)
-      let status = SecItemUpdate(query as CFDictionary, [kSecValueData: data] as CFDictionary)
-      guard status == errSecItemNotFound else { return status == errSecSuccess }
-      query[kSecValueData] = data
-      query[kSecAttrLabel] = "Glide (\(account))"
-      return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
-    }
-  }, unlock: { account in
-    interaction.lock()
-    defer { interaction.unlock() }
-    return lookup(account, prompting: true)
-  })
+  static let login: Credentials = {
+    let vault = Vault(file: Vault.folder.appendingPathComponent("keys.json"))
+    return Credentials(
+      inspect: { vault.all()[$0] != nil || waits($0) },
+      read: { account in vault.all()[account].map { .value($0) } ?? moved(account, to: vault) },
+      write: { vault.set($0, $1) })
+  }()
 }

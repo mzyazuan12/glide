@@ -89,16 +89,16 @@ for origin in [CGPoint.zero, CGPoint(x: -1728, y: 910), CGPoint(x: 700, y: -1117
 
 import Security
 
-// Prove that a failed silent query restores this process's original setting.
-// No item is inspected, retrieved, or changed.
-func interactionAllowed() -> Bool {
-  var flag: DarwinBoolean = false
-  precondition(SecKeychainGetUserInteractionAllowed(&flag) == errSecSuccess)
-  return flag.boolValue
-}
-let before = interactionAllowed()
-precondition(Credentials.silent(false) { !interactionAllowed() })
-precondition(interactionAllowed() == before)
+// The key file: private to this account, whole after every change, never empty.
+let vaultFolder = FileManager.default.temporaryDirectory.appendingPathComponent("glide-vault-\(getpid())")
+let vault = Credentials.Vault(file: vaultFolder.appendingPathComponent("keys.json"))
+precondition(vault.all().isEmpty)
+for (name, key) in [("deepseek", "one"), ("speech groq", "two"), ("deepseek", "three")] { precondition(vault.set(name, key)) }
+precondition(vault.all() == ["deepseek": "three", "speech groq": "two"])
+let modes = [vault.file, vaultFolder].map { (try! FileManager.default.attributesOfItem(atPath: $0.path)[.posixPermissions] as! NSNumber).intValue }
+precondition(modes == [0o600, 0o700])
+precondition(try! FileManager.default.contentsOfDirectory(atPath: vaultFolder.path) == ["keys.json"])
+try! FileManager.default.removeItem(at: vaultFolder)
 var unlocks = 0, writes = 0
 let blockedStore = Credentials(inspect: { _ in true }, read: { _ in .unavailable },
   write: { _, key in writes += 1; return key == "permanent" },
