@@ -487,7 +487,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
         scene.wide = true
         scene.words = "Glide"
         let name = Shortcut.shared.name.isEmpty ? Settings.chord.action : Shortcut.shared.spare ? "Press \(Chord.spare.name)" : Settings.chord.action
-        line.stringValue = "Rest the mouse here to open Glide. \(name) to talk."
+        line.stringValue = "Rest the mouse here, or \(name.prefix(1).lowercased() + name.dropFirst())."
         let words = size(line, wide - 2 * side)
         put(line, side, 6, wide - 2 * side, words.height)
         scene.row = CGSize(width: wide, height: words.height + 22)
@@ -908,7 +908,8 @@ final class Companion: NSObject, NSTextFieldDelegate {
     let sentence = Words.shared.fix(text, names: Names.known), words = kept + sentence
     if written { guard field.stringValue.isEmpty else { return }; written = false } // somebody typed: that stays
     if !words.isEmpty { fold?.invalidate(); captions.dismiss(); if state == .resting && !paged { open = true } }
-    if state == .finished && !words.isEmpty { line.stringValue = ""; learnedNow = []; problem = false; open = true; state = .resting; buddy.back() }
+    // Whatever is shown there makes room for what somebody says.
+    if [.finished, .hint, .update, .suggest].contains(state) && !words.isEmpty { settleDown(); open = !paged; buddy.back() }
     field.stringValue = words
     spoken = words
     toEnd()
@@ -1175,7 +1176,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
   func stage(_ message: [String: Any]) {
     if let text = message["hear"] as? String { // as if somebody were talking
       pretend = true
-      if state == .finished { settleDown() }
+      if [.finished, .hint, .update, .suggest].contains(state) { settleDown() }
       if !paged && !working { open = true }
       field.stringValue = text
       arrange()
