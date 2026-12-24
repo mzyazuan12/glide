@@ -117,6 +117,7 @@ function createLiveHost({
         ...(args.askMs != null ? { askMs: args.askMs } : {}),
         pointerPreset: args.pointerSpeed || settings.livePointerSpeed || "balanced",
         quickLaunch: settings.quickLaunch === true,
+        connections: settings.connections?.names().length ? settings.connections : null,
         onUserInput: args.onUserInput || "pause",
         instructions: String(settings.liveInstructions || "").trim(),
         saveFolder: expandHome(settings.liveSaveFolder),

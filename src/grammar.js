@@ -23,6 +23,11 @@ const SYSTEM_SHORTCUTS = [
   "voiceover", "previous_input_source", "next_input_source", "look_up", "help",
 ];
 
+const APPS_HELP = [
+  "apps WHAT YOU WANT    the direct tools of the user's connected apps that fit, with their inputs; the answer comes with the next picture",
+  'use TOOL {"input":"value"}   run one of those tools, its inputs as JSON on this line; the result comes with the next picture',
+];
+
 const GRAMMAR_HELP = [
   "move X,Y [SPEED]      pointer to picture pixel X,Y (SPEED: fast, slow or pixels per second)",
   "move +DX,-DY          pointer by an offset in picture pixels",
@@ -311,6 +316,13 @@ function parseLine(line, { picture = null } = {}) {
       if (!(Number.isInteger(index) && index >= 1)) return { error: "Use forget N with the number of a remembered line." };
       return { kind: "memory", op: "forget", index };
     }
+    case "apps":
+      return restRaw.trim() ? { kind: "action", op: "apps", words: restRaw.trim().slice(0, 400) } : { error: "apps needs what you want to do." };
+    case "use": {
+      const [, slug, raw] = /^([A-Za-z][A-Za-z0-9_-]{2,120})\s*(\{[\s\S]*\})?\s*$/.exec(restRaw.trim()) || [];
+      if (!slug) return { error: "Write use TOOL {\"input\":\"value\"} on one line." };
+      try { return { kind: "action", op: "use", slug: slug.toUpperCase(), inputs: raw ? JSON.parse(raw) : {} }; } catch { return { error: "The inputs of use have to be JSON on one line." }; }
+    }
     case "recall":
       return restRaw.trim() ? { kind: "action", op: "recall", words: restRaw.trim().slice(0, 120) } : { error: "recall needs words to look for." };
     case "wait":
@@ -546,7 +558,7 @@ function partialText(line) {
   return unescapeText(match[1].replace(/[\s\\]+$/, "")).slice(0, MAX_TEXT);
 }
 
-module.exports = {
+module.exports = { APPS_HELP,
   GRAMMAR_HELP,
   TASK_HELP,
   SYSTEM_SHORTCUTS,

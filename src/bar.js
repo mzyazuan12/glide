@@ -17,6 +17,7 @@ const { findAgents } = require("./agents");
 const { LiveTasks } = require("./tasks");
 const { Hands, Reflex } = require("./hands");
 const { knows, summary } = require("./reflex");
+const { Connections } = require("./connect");
 const { questionInProgress } = require("./answers");
 const { launchRequest } = require("./launch");
 const { clickRequest, startsWithClick } = require("./live-click");
@@ -69,7 +70,7 @@ function stepText(line) {
 }
 
 class Bar {
-  constructor({ createHost, createHands = null, send, find = findAgents, setTimer = setTimeout, clearTimer = clearTimeout, now = () => performance.now() }) {
+  constructor({ createHost, createHands = null, connections = null, send, find = findAgents, setTimer = setTimeout, clearTimer = clearTimeout, now = () => performance.now() }) {
     this.createHost = createHost;
     this.send = send;
     this.find = find;
@@ -79,6 +80,8 @@ class Bar {
     this.host = null;
     this.hands = createHands?.() || null; // plain Mac work, without a model (hands.js)
     this.hands?.on?.("cursor", (at) => this.send({ type: "cursor", ...at }));
+    this.connections = connections; // apps through Composio (connect.js)
+    this.suggested = new Set();
     this.reflex = null;     // what the hands make of the sentence that is being said
     this.local = null;      // the hands are finishing a request
     this.setupError = "";
@@ -105,6 +108,10 @@ class Bar {
       case "setup": this.#setup(message); break;
       case "check": void this.#check(); break;
       case "prepare": this.hands?.wake(); this.host?.prewarm(); break;
+      case "connections": void this.#apps(() => this.connections.refresh()); break;
+      case "connections_key": void this.#apps(async () => { this.connections.setKey(message.key); await this.connections.refresh(); }); break;
+      case "connect": void this.#apps(() => this.connections.connect(message.app, (url) => this.hands?.request({ op: "address", url }, 15000))); break;
+      case "disconnect": void this.#apps(() => this.connections.disconnect(message.app)); break;
       case "voice": this.#voice(message.on === true); break;
       case "words": this.#heard(message); break;
       case "settled": this.#settled(message.text); break;
@@ -186,6 +193,24 @@ class Bar {
     this.still = this.setTimer(() => { this.still = null; this.over = true; this.#close(); }, STILL_MS + (isUnfinished(this.words) ? UNFINISHED_MS - PAUSE_MS : 0));
   }
 
+  // Every change of the connected apps ends in the same list for the app.
+  async #apps(work) {
+    if (!this.connections) return;
+    let error = "";
+    try { await work(); } catch (problem) { error = String(problem?.message || problem).slice(0, 240); }
+    this.send({ type: "connections", ready: this.connections.ready, apps: this.connections.list(), ...(error ? { error } : {}) });
+  }
+
+  // A task on a page of an app that could be connected: say so, once.
+  async #offerApp() {
+    if (!this.connections || !this.hands) return;
+    const { ok, window, app } = await this.hands.request({ op: "focus" }, 1200);
+    const seen = ok && Connections.seen(`${window || ""} ${app || ""}`);
+    if (!seen || this.suggested.has(seen.id) || this.connections.active.has(seen.id)) return;
+    this.suggested.add(seen.id);
+    this.send({ type: "suggest_connect", ...seen, why: `Glide can work with ${seen.name} directly.` });
+  }
+
   // The hands follow the sentence from its first word.
   #listenAlong() {
     if (!this.hands || this.reflex || this.running && !this.listening) return this.reflex;
@@ -230,6 +255,7 @@ class Bar {
       return;
     }
     const task = Bar.left(words, result);
+    void this.#offerApp();
     if (this.running && !this.listening) { this.host.steer(task, { spoken }); return; }
     if (this.listening) { this.listening = false; this.spoken = spoken; this.host.hear(task, { final: true, ...(spoken ? { spoken: true } : {}) }); this.send({ type: "state", state: "running", task: words, ...(spoken ? { spoken: true } : {}) }); return; }
     void this.#run(task, { spoken, shown: words });
@@ -367,7 +393,7 @@ class Bar {
   dispose() { this.#reset(); this.local?.stop(); this.hands?.stop(); this.host?.dispose(); this.host = null; }
 }
 
-function realHost(message, onEvent) {
+function realHost(message, onEvent, connections = null) {
   const model = createModel({ useEnv: false, spec: message.model, apiKey: message.key || "", baseUrl: message.baseUrl || "", reasoning: message.effort || "" });
   const home = process.env.GLIDE_HOME || path.join(os.homedir(), ".glide");
   const host = createLiveHost({
@@ -376,7 +402,7 @@ function realHost(message, onEvent) {
     excludePids: () => (message.pid ? [message.pid] : []), // Glide itself is never in the picture
     capture: { agentCursor: false, tellCursor: true, maxEdge: 1280 }, // the app draws the pointer
     tasks: new LiveTasks({ file: path.join(home, "tasks.json") }),
-    getSettings: () => ({ liveInstructions: message.instructions || "", quickLaunch: true, livePointerSpeed: "fast" }),
+    getSettings: () => ({ liveInstructions: message.instructions || "", quickLaunch: true, livePointerSpeed: "fast", connections }),
   });
   host.onEvent(onEvent);
   // A synthetic blue square tests vision without sharing the desktop.
@@ -393,7 +419,9 @@ function realHost(message, onEvent) {
 function main() {
   const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
   const helper = process.env.GLIDE_HELPER || path.join(__dirname, "..", "bin", "livedesk");
-  const bar = new Bar({ createHost: realHost, createHands: () => new Hands({ helperPath: helper }), send });
+  const connections = new Connections();
+  if (connections.ready) connections.refresh().catch(() => {});
+  const bar = new Bar({ createHost: (message, onEvent) => realHost(message, onEvent, connections), connections, createHands: () => new Hands({ helperPath: helper }), send });
   const leave = () => { bar.dispose(); setTimeout(() => process.exit(0), 150); };
   let pending = "";
   process.stdin.setEncoding("utf8");
