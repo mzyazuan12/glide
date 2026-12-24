@@ -225,7 +225,10 @@ final class Island: Sheet {
     let target = size(scene)
     fit(CGSize(width: max(target.width, wide.value) + 16, height: max(target.height, tall.value) + 8), shadow: depth.goal > 0 || depth.value > 0)
   }
-  private func settle() { fit(CGSize(width: wide.value + 10 * peek.value, height: tall.value + 3 * peek.value), shadow: depth.value > 0) }
+  private func settle() {
+    DispatchQueue.main.async { [weak self] in self?.moved() } // it may have grown under a mouse that rests
+    fit(CGSize(width: wide.value + 10 * peek.value, height: tall.value + 3 * peek.value), shadow: depth.value > 0)
+  }
 
   private func fit(_ size: CGSize, shadow: Bool) {
     let side = shadow ? Island.margin : notch.shoulder(notch.header), under: CGFloat = shadow ? Island.margin : 0
@@ -239,10 +242,11 @@ final class Island: Sheet {
 
   private var box = CGRect.zero // the shape without its shoulders, in this view
   private func lay() {
-    let w = wide.value + 10 * peek.value, h = max(0, tall.value + 3 * peek.value)
+    // Whole pixels only: a layer that ends between two of them shows rubbish at its edge while it moves.
+    let pixel = panel.backingScaleFactor, w = ((wide.value + 10 * peek.value) / 2 * pixel).rounded() / pixel * 2, h = (max(0, tall.value + 3 * peek.value) * pixel).rounded() / pixel
     // The camera is not always in the middle of the window by the pixel.
     let middle = testing != nil ? bounds.midX : notch.center - panel.frame.minX
-    box = CGRect(x: middle - w / 2, y: 0, width: w, height: h)
+    box = CGRect(x: ((middle - w / 2) * pixel).rounded() / pixel, y: 0, width: w, height: h)
     let corner = notch.corner(h), shoulder = min(notch.shoulder(h), h)
     CATransaction.begin()
     CATransaction.setDisableActions(true)
@@ -280,15 +284,15 @@ final class Island: Sheet {
     sign.setFrameOrigin(NSPoint(x: w - side - sign.frame.width / 2, y: (line - sign.frame.height) / 2))
     // What stands below the camera has its final width from the beginning; the shape uncovers it.
     let full = size(scene).width, below = scene.row.height
-    canvas.frame = NSRect(x: ((w - full) / 2).rounded(), y: line, width: full, height: max(0, h - line))
+    canvas.frame = NSRect(x: ((w - full) / 2).rounded(), y: line, width: full, height: max(0, (h - line) * max(1, full / max(1, w))))
     let lines = scene.cover == .zero ? scene.row : scene.cover
     let row = NSRect(x: ((full - lines.width) / 2).rounded() - 46 * (1 - front.value), y: 0, width: lines.width, height: lines.height)
     if lines != .zero { if sheet.frame != row { sheet.frame = row } } else if front.value > 0 { sheet.frame.origin.x = -46 * (1 - front.value) }
     let page = NSRect(x: 0, y: below, width: full, height: scene.body)
     if scene.body > 0 && body.frame != page { body.frame = page }
-    if scene.rail > 0 { rail.frame = NSRect(x: 0, y: max(0, h - line - scene.rail), width: full, height: scene.rail) }
     // It grows with the shape, so nothing is cut off at the sides on the way.
     let part = min(1, w / full)
+    if scene.rail > 0 { rail.frame = NSRect(x: 0, y: max(0, (h - line) / part - scene.rail), width: full, height: scene.rail) }
     var way = CATransform3DMakeTranslation(full / 2, 0, 0)
     way = CATransform3DTranslate(CATransform3DScale(way, part, part, 1), -full / 2, 0, 0)
     CATransaction.begin()

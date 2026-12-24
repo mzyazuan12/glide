@@ -99,22 +99,39 @@ struct LookPage: View {
   }
 }
 
-// Any other colour, in the colour panel of macOS.
+// Any other colour, in the colour panel of macOS. By itself that panel hides as soon
+// as its app is not in front, and Glide never is.
+private final class Colors: NSObject {
+  static let shared = Colors()
+  private var take: (Tint) -> Void = { _ in }
+  func open(_ now: Tint, _ take: @escaping (Tint) -> Void) {
+    self.take = take
+    guard testing == nil else { return }
+    let panel = NSColorPanel.shared
+    panel.showsAlpha = false
+    panel.hidesOnDeactivate = false
+    panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 2)
+    panel.color = now.color
+    panel.setTarget(self)
+    panel.setAction(#selector(changed))
+    if !panel.isVisible, let screen = Displays.screen(at: NSEvent.mouseLocation)?.visibleFrame { panel.setFrameOrigin(NSPoint(x: min(screen.midX + Notch.open / 2 + 24, screen.maxX - panel.frame.width - 12), y: screen.maxY - panel.frame.height - 60)) }
+    panel.orderFrontRegardless()
+  }
+  func close() { if NSColorPanel.sharedColorPanelExists { NSColorPanel.shared.orderOut(nil) } }
+  @objc private func changed(_ panel: NSColorPanel) {
+    guard let made = panel.color.usingColorSpace(.sRGB) else { return }
+    take(Tint(made.redComponent, made.greenComponent, made.blueComponent))
+  }
+}
 private struct Well: View {
   @Binding var tint: Tint
   let own: Bool
   var body: some View {
-    ColorPicker("Another colour", selection: Binding(get: { Color(nsColor: tint.color) }, set: { color in
-      guard let made = NSColor(color).usingColorSpace(.sRGB) else { return }
-      tint = Tint(made.redComponent, made.greenComponent, made.blueComponent)
-    }), supportsOpacity: false).labelsHidden().opacity(0.02)
-      .frame(width: 28, height: 28)
-      .background {
-        Circle().fill(AngularGradient(colors: [.red, .yellow, .green, .cyan, .blue, .purple, .red], center: .center)).frame(width: 22, height: 22)
-          .overlay(Circle().fill(own ? Color(nsColor: tint.color) : .black).padding(4.5))
-          .overlay(Circle().strokeBorder(Color.white, lineWidth: 1.8).padding(-3).opacity(own ? 1 : 0))
-      }
-      .clipShape(Circle()).help("Another colour").accessibilityLabel("Another colour")
+    Button { Colors.shared.open(tint) { tint = $0 } } label: {
+      Circle().fill(AngularGradient(colors: [.red, .yellow, .green, .cyan, .blue, .purple, .red], center: .center)).frame(width: 22, height: 22)
+        .overlay(Circle().fill(own ? Color(nsColor: tint.color) : .black).padding(4.5))
+        .padding(3).overlay(Circle().strokeBorder(Color.white, lineWidth: 1.8).opacity(own ? 1 : 0)).contentShape(Circle())
+    }.buttonStyle(.plain).help("Another colour").accessibilityLabel("Another colour").onDisappear { Colors.shared.close() }
   }
 }
 
@@ -200,6 +217,7 @@ final class KeyState: ObservableObject {
   @Published var secret = false
   @Published var recording = false
   private var watch: NSObjectProtocol?, monitor: Any?
+  var takeKeys: () -> Void = {} // keys that are recorded have to come here
   init() { watch = NotificationCenter.default.addObserver(forName: Shortcut.changed, object: nil, queue: .main) { [weak self] _ in self?.read() } }
   deinit { if let watch { NotificationCenter.default.removeObserver(watch) } }
 
@@ -223,6 +241,7 @@ final class KeyState: ObservableObject {
     if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
     Shortcut.shared.recorder = on ? { _, _ in } : nil // meanwhile the old shortcut does nothing
     guard on, testing == nil else { return }
+    takeKeys()
     var alone: Int?
     monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
       guard let self else { return event }

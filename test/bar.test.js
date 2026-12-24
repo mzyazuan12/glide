@@ -366,3 +366,32 @@ test("the Mac gets a preview before completion and ignores late answer events", 
   assert.equal(sent.at(-1).text, "Gravity attracts masses.");
   bar.dispose();
 });
+
+// While the shortcut is held the app sends no pause and answers no "settle": only letting go
+// ends the sentence, and then all of it is submitted.
+test("a held shortcut sends everything that was said when it is let go, whatever pauses there were", () => {
+  const { bar, named, timers, sent } = rig();
+  bar.receive({ type: "voice", on: true });
+  bar.receive({ type: "words", text: "Open Notes and write" });
+  assert.equal(named("run").length, 1, "it gets ready while somebody talks");
+  while (timers.length) timers.shift().run(); // thinking for a while: the engine wants to close the sentence
+  assert.equal(sent.at(-1).type, "settle");
+  bar.receive({ type: "voice", on: true });
+  bar.receive({ type: "words", text: "Open Notes and write a list for the sea" });
+  bar.receive({ type: "submit", text: "Open Notes and write a list for the sea", later: false });
+  assert.deepEqual(named("hear").at(-1), ["hear", "Open Notes and write a list for the sea", { final: true }]);
+  assert.equal(named("run").length, 1, "one task, not two");
+  assert.equal(sent.at(-1).task, "Open Notes and write a list for the sea");
+  assert.equal(bar.words, "");
+});
+
+test("a held shortcut changes a task that runs, and answers a question", () => {
+  const { bar, named, sent } = rig();
+  bar.receive({ type: "submit", text: "Open Mail" });
+  bar.receive({ type: "voice", on: true });
+  bar.receive({ type: "words", text: "use the work account" });
+  bar.receive({ type: "submit", text: "use the work account", later: false });
+  assert.deepEqual(named("steer").at(-1).slice(0, 2), ["steer", "use the work account"]);
+  assert.equal(sent.at(-1).change, "use the work account");
+  assert.equal(named("run").length, 1);
+});

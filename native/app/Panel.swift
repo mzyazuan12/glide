@@ -4,6 +4,9 @@
 import AppKit
 import SwiftUI
 
+// Takes the first click, although another app is in front.
+final class Host<Content: View>: NSHostingView<Content> { override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true } }
+
 // One task of this session and how it ended.
 struct Recent: Identifiable, Equatable {
   enum End { case done, answered, stopped, failed }

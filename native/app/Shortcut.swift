@@ -110,7 +110,7 @@ final class Shortcut {
 
   // The second one never disturbs the first: only one is pressed at a time.
   private var combining = false
-  private func hot(_ down: Bool) { combining = down; feed(down ? .down : .up, combination: true) }
+  private func hot(_ down: Bool) { guard recorder == nil else { return }; combining = down; feed(down ? .down : .up, combination: true) }
 
   // Who has a combination already, or nil. macOS itself uses Control+Space on Macs with more than
   // one keyboard language.

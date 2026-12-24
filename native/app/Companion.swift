@@ -19,7 +19,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
   // ── Parts ──
   private let island: Island, buddy = Buddy(), captions = Captions()
   let panel = Panel()
-  private var body: NSHostingView<PanelBody>?, rail: NSHostingView<Rail>?
+  private var body: Host<PanelBody>?, rail: Host<Rail>?
   private let field = Field(), line = NSTextField(wrappingLabelWithString: ""), question = NSTextField(wrappingLabelWithString: ""), more = NSTextField(wrappingLabelWithString: ""), learned = NSTextField(labelWithString: "")
   private let box = NSView(), mic = Sign(), stop = Pill("Stop", symbol: "stop.fill", small: true), fix = Pill("Open Permissions", strong: true), undo = Pill("Undo", small: true), send = Pill("Send", symbol: "arrow.up", strong: true)
   private var choices: [Pill] = []
@@ -36,6 +36,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
   private var paged = false         // the panel with its pages is open
   private var pointing = false      // its marks are on the screen and do the talking
   private var detail = false        // the mouse rests on it while it works: more to see
+  private var opening = false       // the microphone is being switched on
   private var holding = false       // the shortcut is held down while somebody talks
   private var task = "", spokenTask = "", aloud = "", composing = false, problem = false
   private var learnedNow: [String] = [], learnedSeen = false
@@ -95,6 +96,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
 
     panel.choice.onChange = { [weak self] in self?.engine.renew() }
     panel.choice.onCheck = { [weak self] in self?.engine.send(["type": "check"]) }
+    panel.keys.takeKeys = { [weak self] in self?.island.panel.mayType = true; self?.island.panel.makeKey() }
     panel.links.send = { [weak self] in self?.engine.send($0) }
     panel.onHeight = { [weak self] in if let self, self.paged { self.arrange() } }
     panel.onLook = { [weak self] in self?.buddy.dress(); self?.island.glyph.dress() }
@@ -164,7 +166,9 @@ final class Companion: NSObject, NSTextFieldDelegate {
   private func mouseMoved(_ event: NSEvent?) {
     if Companion.onlyPointer { buddy.mouse(at: NSEvent.mouseLocation) }
     guard !closed, testing == nil else { return }
-    let mouse = NSEvent.mouseLocation, agent = event?.cgEvent?.getIntegerValueField(.eventSourceUserData) == agentTag
+    mouseMoved(to: NSEvent.mouseLocation, agent: event?.cgEvent?.getIntegerValueField(.eventSourceUserData) == agentTag)
+  }
+  private func mouseMoved(to mouse: CGPoint, agent: Bool = false) {
     buddy.mouse(at: mouse)
     captions.mouse(at: mouse)
     // The notch is on the display the mouse is on, unless somebody is busy in it.
@@ -187,7 +191,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     guard !paged, NSEvent.pressedMouseButtons == 0, !update.busy else { return }
     if state == .running || state == .asking { dwell = later(0.12) { [weak self] in guard let self, self.near else { return }; self.detail = true; self.arrange() }; return }
     // Over a film the top edge is touched by accident: there it takes a click.
-    guard state == .resting || state == .finished, !Buddy.fullScreen(island.notch.display) else { return }
+    guard [.resting, .finished, .hint].contains(state), !Buddy.fullScreen(island.notch.display) else { return }
     if state == .finished { fold?.invalidate() }
     dwell = later(0.16) { [weak self] in
       guard let self, self.near, !self.paged, !self.working, NSEvent.pressedMouseButtons == 0, !(self.open && self.ears.on) else { return }
@@ -217,7 +221,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
   private func own(_ event: NSEvent) -> NSEvent? {
     if event.type == .leftMouseDown { if event.window === island.panel { byHover = false }; return event }
     guard event.keyCode == 53, event.window === island.panel, !panel.keys.recording, field.currentEditor() == nil else { return event }
-    if panel.setup { return event }
+    if panel.setup && paged { shut(); return nil }
     if paged { panel.page == .home ? shut() : panel.go(.home) } else { putAway() }
     return nil
   }
@@ -231,7 +235,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
   // A click on the part around the camera.
   private func pressed() {
     byHover = false
-    if panel.setup && paged { return }
+    if panel.setup && paged { shut(); return } // it goes on there the next time
     if working { detail = true; arrange(); write(); return }
     if state == .update { offer(); return }
     paged ? shut() : show()
@@ -262,7 +266,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
 
   private func build() {
     guard body == nil else { return }
-    let body = NSHostingView(rootView: PanelBody(panel: panel)), rail = NSHostingView(rootView: Rail(panel: panel))
+    let body = Host(rootView: PanelBody(panel: panel)), rail = Host(rootView: Rail(panel: panel))
     for (view, place) in [(body as NSView, island.body), (rail as NSView, island.rail)] {
       view.frame = place.bounds
       view.autoresizingMask = [.width, .height]
@@ -380,7 +384,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
   // notch as far as that needs.
   func arrange() {
     guard !closed else { return }
-    let listening = ears.on || ears.starting || pretend, notch = island.notch
+    let listening = ears.on || ears.starting || opening || pretend, notch = island.notch
     buddy.mood = state == .running ? .thinking : listening ? .listening : .still
     var scene = Island.Scene(), shown: [NSView] = [], high: CGFloat = 0
     let side: CGFloat = 20
@@ -552,7 +556,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     guard ready() else { return }
     called = Date()
     if Voice.shared.talks { Voice.shared.hush() } // a press also means: I have heard enough
-    if ears.on || ears.starting {
+    if ears.on || ears.starting || opening {
       // Something was said and not sent yet: the press ends the sentence.
       if !written && !field.stringValue.isEmpty && state != .running { sendSpoken(); return }
       working ? talk(false) : putAway()
@@ -752,7 +756,8 @@ final class Companion: NSObject, NSTextFieldDelegate {
     byHover = false
     // With the first letter the microphone goes off: a voice in the room or a
     // video must not take the line, or the keyboard, from somebody who types.
-    if ears.on || ears.starting {
+    if ears.on || ears.starting || opening {
+      opening = false
       ears.stop()
       kept = ""
       engine.send(["type": "typing"])
@@ -862,6 +867,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
 
   private func talk(_ on: Bool) {
     if !on {
+      opening = false
       let was = ears.on
       ears.stop() // also while macOS still asks for the microphone
       kept = ""
@@ -871,10 +877,12 @@ final class Companion: NSObject, NSTextFieldDelegate {
       arrange()
       return
     }
-    guard !ears.on, !ears.starting, testing == nil else { return }
+    guard !ears.on, !ears.starting, !opening, testing == nil else { return }
+    opening = true
     Task { @MainActor in
-      guard !closed else { return }
-      do { try await ears.start() } catch {
+      guard !closed, opening else { return }
+      do { try await ears.start(); opening = false } catch {
+        opening = false
         guard !closed else { return }
         holding = false
         // A task that runs goes on: only the notch says it.
@@ -1197,6 +1205,9 @@ final class Companion: NSObject, NSTextFieldDelegate {
       panel.recents = all.map { Recent(task: $0["task"] as? String ?? "", text: $0["text"] as? String ?? "", end: ends[$0["end"] as? String ?? ""] ?? .done, at: Date(timeIntervalSince1970: 1_797_000_000 - 700 * Double(panel.recents.count))) }
       return
     }
+    if let at = message["hand"] as? [Double], at.count == 2 { mouseMoved(to: CGPoint(x: at[0], y: at[1])); return } // the whole way of a movement
+    if message["elsewhere"] != nil { if paged && !panel.setup { shut() }; return }
+    if message["state?"] != nil { FileHandle.standardError.write(Data("is \(state) paged \(paged) \(panel.page) near \(near) size \(Int(island.scene.row.height)) \(Int(island.scene.body))\n".utf8)); return }
     if message["mouse"] != nil || message["where"] != nil { buddy.stage(message); return }
     if message["check"] != nil { update.check(); return }
     if message["renew"] != nil { renew(); return }
