@@ -53,7 +53,7 @@ final class Engine {
       // On dismissal or switching to typing, discard earlier dictation before
       // it can trigger any speculative clicks. Retain explicit submissions.
       if type == "quiet" || type == "typing" {
-        awaitingKey.removeAll { ["voice", "words", "settled"].contains($0["type"] as? String ?? "") }
+        awaitingKey.removeAll { ["voice", "words", "settled", "busy"].contains($0["type"] as? String ?? "") }
       }
       if type == "prepare" { return }
       if type == "words", awaitingKey.last?["type"] as? String == type { awaitingKey.removeLast() }

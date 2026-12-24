@@ -121,10 +121,11 @@ class Bar {
       case "connections_key": void this.#apps(async () => { this.connections.setKey(message.key); await this.connections.refresh(); }); break;
       case "connect": void this.#apps(() => this.connections.connect(message.app, (url) => this.hands?.request({ op: "address", url }, 15000))); break;
       case "disconnect": void this.#apps(() => this.connections.disconnect(message.app)); break;
-      case "voice": if (message.always !== undefined) this.always = message.always === true; this.busy ||= message.busy === true; this.#voice(message.on === true); break;
+      case "voice": if (message.always !== undefined) this.always = message.always === true; this.#voice(message.on === true); break;
+      case "busy": this.busy = true; break; // another app takes in this sentence too: a call, or dictation
       case "attend": this.attending = message.on !== false; break; // the shortcut was pressed in voice mode: the next words are for Glide
       case "words": this.#heard(message); break;
-      case "settled": this.busy ||= message.busy === true; this.#settled(message.text); break;
+      case "settled": this.#settled(message.text); break;
       case "quiet": this.#reset(); if (this.listening) this.host?.stop(); break; // the microphone was switched off
       case "typing": this.#reset(); this.talking = false; break; // what was heard so far is dropped
       case "submit": this.#submit(message.text, { later: message.later === true }); break;

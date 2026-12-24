@@ -982,7 +982,17 @@ final class Companion: NSObject, NSTextFieldDelegate {
     watchSilence()
     // Held down, only letting go ends the sentence, not a pause.
     let always = Settings.talk && !holding
-    if !holding || on { engine.send(["type": "voice", "on": on, "always": always, "busy": always && on && !Recording.others().isEmpty]) }
+    if !holding || on { engine.send(["type": "voice", "on": on, "always": always]) }
+    guard always, on, aside else { return }
+    // Not on this thread: with many apps open the answer can take a moment.
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      guard let other = Recording.others().first else { return }
+      DispatchQueue.main.async {
+        guard let self, self.ears.on, self.aside else { return }
+        journal("voice mode: \(other) has the microphone, so only Glide's name counts")
+        self.engine.send(["type": "busy"])
+      }
+    }
   }
 
   // The sentence so far, with your names put right.
@@ -1017,7 +1027,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
       if !aside && !words.isEmpty && spoken == before { field.stringValue = kept + words; spoken = kept + words; toEnd(); arrange() }
       if !aside && !spokenTask.isEmpty { learn(Words.shared.learn(from: words, after: spokenTask)) }
       kept = ""
-      engine.send(["type": "settled", "text": words, "busy": aside && !Recording.others().isEmpty])
+      engine.send(["type": "settled", "text": words])
     }
   }
 

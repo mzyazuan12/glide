@@ -416,18 +416,21 @@ test("voice mode: what people say to each other is left alone, a request starts 
 });
 
 test("voice mode: while another app has the microphone only Glide's name counts", () => {
-  const dictating = { always: true, busy: true };
-  const { say, pause, sent, named, bar } = rig();
-  say(["Open the report and send it to Sam"], dictating);
+  const always = { always: true }, { bar, say, pause, sent } = rig(), counted = () => sent.filter((message) => message.type === "meant").length;
+  bar.receive({ type: "busy" });
+  say(["Open the report and send it to Sam"], always);
   pause();
-  assert.equal(sent.some((message) => message.type === "meant"), false);
-  say(["Glide, open the report and read it"], dictating);
+  assert.equal(counted(), 0);
+  bar.receive({ type: "busy" });
+  say(["Glide, open the report and read it"], always);
   pause();
-  assert.equal(sent.filter((message) => message.type === "meant").length, 1);
+  assert.equal(counted(), 1);
   const later = rig();
-  later.say(["Open the report and read it"], { always: true });
-  assert.equal(later.sent.some((message) => message.type === "meant"), true, "not after the other app has let go");
-  assert.ok(named && bar);
+  later.bar.receive({ type: "busy" });
+  later.say(["Open the report and send it"], always);
+  later.pause();
+  later.say(["Open the report and read it"], always);
+  assert.equal(later.sent.filter((message) => message.type === "meant").length, 1, "not once the other app has let go");
 });
 
 test("voice mode: its name, the shortcut and the time after a task make any words count", async () => {

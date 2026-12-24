@@ -47,7 +47,7 @@ const GRAMMAR_HELP = [
   "paste LITERAL         put long text in at once through the clipboard; fails when the app did not take it",
   `system NAME           a macOS shortcut by name: ${SYSTEM_SHORTCUTS.slice(0, 9).join(", ")}…`,
   "open NAME             open an app, a web address, a file or folder, or a settings page: open Notes, open https://apple.com, open ~/Downloads, open wallpaper settings. A web address can name the browser: open https://apple.com in Safari",
-  "run COMMAND           a Terminal command (zsh, in the home folder), without opening Terminal. What it prints comes with the next picture. rm moves to the Trash; cp and mv never replace a file",
+  "run COMMAND           a Terminal command (zsh with the Mac's own BSD tools, in the home folder), without opening Terminal. What it prints comes with the next picture. rm moves to the Trash; cp and mv never replace a file",
   "fetch ADDRESS         the words of a web page, read without opening it; they come with the next picture",
   "image WORDS           finds a good free photo of that on the web and saves it; the next picture says where",
   "wallpaper WORDS       sets the desktop picture to one it finds for one to four telling words (London rain); or: wallpaper FILE, wallpaper old (the one from before)",
