@@ -85,9 +85,22 @@ To have Glide ready after a restart, turn on **Open Glide when I log in** on the
 
 The microphone switches itself off after a minute in which nobody says anything, and after your request is done.
 
-**Voice mode** keeps it on. The switch is at the top of the open notch. Say "Open Notes" and Notes opens; nothing has to be pressed, before or after. What people say to each other in the room is neither shown nor sent to a model: Glide acts on a request, a question, or a sentence with its name in it. "Turn off voice mode" works too. In a quiet room it uses 1.7 % of one processor core (M1 Pro).
+**Voice mode** keeps it on. The switch is at the top of the open notch. Say "Open Notes" and Notes opens; nothing has to be pressed, before or after. What people say to each other in the room is neither shown nor sent to a model: Glide acts on a request, a question, or a sentence with its name in it. While another app has the microphone, in a call or when you dictate, only sentences with its name count. "Turn off voice mode" works too. In a quiet room it uses 1.7 % of one processor core (M1 Pro).
 
 When Glide asks before it clicks something like Delete, say "yes" or "no".
+
+## Files, settings and the web
+
+Not everything needs the mouse. Glide can also run Terminal commands, read web pages and find pictures by itself, without opening a window for it.
+
+> Change my wallpaper to a mountain lake.
+> How much space is left on this Mac?
+> Sort my Downloads folder by kind.
+> What's the weather in Tokyo?
+
+The wallpaper needs no model at all: a picture is found and set in about a second. "Another one" gives you the next, and "put my old wallpaper back" does that.
+
+Looking things up, making and sorting files, downloading and changing simple settings happens at once. Glide shows you the command and waits for your yes when it could lose, send or install something, runs a program, or when it can't tell what a command does. Some things it never runs: commands with `sudo`, erasing disks, and reading your saved passwords and keys. Deleted files go to the Trash, and copying or moving never replaces a file that is there. Under **Permissions** you can let it run everything else without asking, or turn commands off.
 
 ## Listening
 
@@ -340,7 +353,7 @@ If a line fails, the rest of that reply is skipped, held keys are released, and 
 
 What you say is turned into words on your Mac. The sound never leaves it, unless you pick a speech service: then that company gets each sentence you say, and the words you added under Your words. The words go to your model with the task. The names Glide learned stay in `~/.glide/words.json` and are not sent anywhere: they only help the recogniser on your Mac.
 
-Pictures of your screen go to the AI you picked and nowhere else, and only while Glide works. Glide doesn't keep them. Tasks and the things you asked it to remember stay in `~/.glide/tasks.json`. If you connect an app, what Glide reads or does there goes through Composio. The ready-made app asks GitHub for the newest version when it opens and every six hours, and sends nothing about you with that. Movies are only made with `--record`.
+Pictures of your screen go to the AI you picked and nowhere else, and only while Glide works. Glide doesn't keep them. Tasks and the things you asked it to remember stay in `~/.glide/tasks.json`. What a Terminal command prints and the words of a page Glide reads go to the AI you picked too. Looking for a picture sends the words you look for to wallhaven.cc, Wikimedia Commons or Openverse. If you connect an app, what Glide reads or does there goes through Composio. The ready-made app asks GitHub for the newest version when it opens and every six hours, and sends nothing about you with that. Movies are only made with `--record`.
 
 ## The code
 
@@ -355,6 +368,7 @@ Pictures of your screen go to the AI you picked and nowhere else, and only while
 | `native/app/Services.swift`, `VoiceSettings.swift` | speech services of your own, and answering aloud |
 | `src/bar.js` | connects the app to the engine |
 | `src/reflex.js`, `src/hands.js` | what needs no model: reads it in your words, and does it while you talk |
+| `src/shell.js`, `src/page.js`, `src/pictures.js` | Terminal commands and what they may do, web pages, pictures and the wallpaper |
 | `src/connect.js` | connected apps, through Composio |
 | `native/livedesk.m` | the helper: watches the screen, reads what is written on it, moves the mouse, types, draws the marks |
 | `src/loop.js` | the main loop |
