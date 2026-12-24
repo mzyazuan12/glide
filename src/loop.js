@@ -13,13 +13,23 @@
 const fs = require("node:fs");
 const { parseLine, moveDurationMs, partialText, strokePath, GRAMMAR_HELP, TASK_HELP } = require("./grammar");
 const { aim, match, fromTree, fromWords } = require("./aim");
+const { arithmetic, directQuestion, answerMessages, visibleAnswer } = require("./answers");
 const { LineStream } = require("./line-stream");
 const { placeCallout, targetFrame, tipOn, flightMs, lingerMs, overlap, LABEL_SIZE, LABEL_WRAP } = require("./callouts");
 const { riskyWord, askedFor, controlLabel } = require("./safety");
 const { titleFrom } = require("./tasks");
-const { RepeatGuard } = require("./repeats");
 const { appName, launchRequest } = require("./launch");
 const { clickRequest, uniqueTarget, stillMatches } = require("./live-click");
+
+function uncertainInput(action, result) {
+  if (result?.ok !== false || !["timeout", "helper_exited"].includes(result.code)) return false;
+  if (["text", "paste", "click"].includes(action.op)) return true;
+  if (action.op === "window") return action.place === "close";
+  return ["key", "hold"].includes(action.op) &&
+    ["return", "delete", "forward_delete", "w", "q", "t"].includes(action.keys?.at(-1) ?? action.key);
+}
+
+const WRONG_TARGET = { ok: false, code: "target_mismatch", error: "You asked to close a tab. This would close a window or quit the app." };
 
 const DEFAULTS = Object.freeze({
   maxSeconds: 180,
@@ -60,8 +70,7 @@ function liveSystemPrompt({ task, picture, extraRules = "", withTasks = false, p
     "",
     "Rules:",
     `- Coordinates are pixels of the newest picture (${picture.w}x${picture.h}, origin top-left). Aim at the center of what you click.`,
-    "- Earlier commands may already have worked. Check the new picture before repeating anything; never repeat an action blindly.",
-    "- Do only what the user requested, once unless they specified a count. After a close, submit, creation or deletion, stop writing and check the next picture. A new tab or item taking the old one's place is not another target. Finish with done when the requested action has run.",
+    "- Use the latest screen and the command history to decide what is still needed. You can reuse shortcuts, clicks, and text as the task requires. Respect the requested number of results and stop when the goal is reached.",
     "- Drawing in an app: draw it big, 15 to 60 strokes in the right proportions, the outline first (curve for anything round), then the features that make it recognisable; look once and add what is missing.",
     "- Prefer keyboard shortcuts and typing over searching with the pointer. Use text for words; use key only for single keys and chords.",
     "- inspect, read and recall answer with the next picture, so end the reply there. Use inspect when print is too small to be sure of, read when you need exact words or the exact place of a control. Do not use them when the picture already shows enough.",
@@ -174,7 +183,6 @@ class LiveControlSession {
     this.disturbedAt = 0;
     this.usesInput = false;       // it has moved, clicked or typed in this run
     this.pendingFeedback = [];
-    this.repeat = { text: "", count: 0, sent: 0 }; // sent in a row; count: without any effect
     this.sent = null;             // the last reply and the picture it answered
     this.idleReplies = 0;         // replies in a row that ran no command
     this.steering = [];           // what the user said during the run
@@ -313,6 +321,12 @@ class LiveControlSession {
       this.stop("user_took_over");
       return;
     }
+    // Keep the answer streaming while the user scrolls. A queued desktop
+    // action should wait for quiet before asking the model what to do.
+    if (!this.picture && !this.listening) {
+      if (!event?.own) this.disturbedAt = this.userInputAt;
+      return;
+    }
     // Drawing needs neither the mouse nor the keyboard: a user who only
     // moves the mouse is not in the way until the model wants to use it itself.
     if (event?.kind === "mouse" && !this.usesInput) return;
@@ -341,6 +355,7 @@ class LiveControlSession {
   #onEscape = () => this.stop("user_pressed_escape");
 
   #onDisplays = () => {
+    if (!this.picture) return;
     this.pendingFeedback.push("The displays just changed (one was connected, removed or rearranged). The picture may be laid out differently now: go on with the task from it, and check first what your last commands did.");
     this.#interrupt();
   };
@@ -392,22 +407,19 @@ class LiveControlSession {
       this.tasks.setState(task.id, "active");
       this.notes = task.notes.slice();
     }
-    this.system = this.#systemPrompt();
+    this.system = this.picture ? this.#systemPrompt() : null;
     this.exchanges = [];
     this.steering = [];
     this.lastTurnSummary = "";
-    this.repeat = { text: "", count: 0, sent: 0 };
     this.sent = null;
     this.idleReplies = 0;
     this.next = null;
     this.taskStartedAt = this.now();
-    this.guard = new RepeatGuard();
     this.preparedFor = null;
     this.preopened = null;
     this.triedClick = false;
     this.clicked = null;
     this.skipOpened = null;
-    this.textStarted = false;
     this.actionCounts = new Map();
     this.taskPausedMs = this.pausedMs;
     this.taskReplies = this.stats.replies;
@@ -446,14 +458,21 @@ class LiveControlSession {
     const finished = []; // one per task: { id, title, status, summary }
     let outcome = null;
     try {
-      const started = await this.desk.start(options.capture || {});
-      this.picture = started.picture;
-      this.desk.arm(true);
+      const answering = options.quickLaunch && taskId == null && !this.listening && directQuestion(this.task);
+      const ready = this.desk.start(options.capture || {});
+      if (answering) {
+        // A question cannot produce input. Arm Escape as soon as the helper
+        // starts, but don't delay a text answer on macOS screen capture.
+        ready.then(() => { if (!this.ended) this.desk.arm(true); }).catch(() => {});
+      } else {
+        this.picture = (await ready).picture;
+        this.desk.arm(true);
+      }
       this.#begin({ id: taskId, request: this.task });
       this.#emit({ type: "status", status: "running", message: "Live control started." });
       // An explicit app launch needs no picture. The first model turn
       // (if any) will still wait for a frame captured after the launch.
-      const direct = options.quickLaunch && taskId == null && (launchRequest(this.task) || clickRequest(this.task));
+      const direct = answering || options.quickLaunch && taskId == null && (launchRequest(this.task) || clickRequest(this.task));
       const first = direct ? this.desk.latestFrame() : await this.desk.waitForFrame({ after: 0, timeoutMs: 3000 });
       this.home = first?.cursor || null;
       let local = options.quickLaunch && taskId == null;
@@ -463,7 +482,7 @@ class LiveControlSession {
         if (!outcome) break; // stopped from outside
         this.#finish(outcome);
         if (outcome.status !== "switched") finished.push({ id: this.taskId, title: this.tasks?.get(this.taskId)?.title || titleFrom(this.task), status: outcome.status, summary: outcome.summary });
-        if (outcome.status === "error" || outcome.code === "repeat_blocked") break;
+        if (outcome.status === "error" || ["typing_interrupted", "input_uncertain", "target_mismatch"].includes(outcome.code)) break;
         const next = this.next != null ? this.tasks?.get(this.next) : this.tasks?.nextQueued();
         if (!next || this.stopped) break;
         this.pendingFeedback.push(`The task before this one ended (${outcome.status}): ${outcome.summary.slice(0, 200)}`);
@@ -480,8 +499,9 @@ class LiveControlSession {
       this.desk.off("escape2", this.#onEscape);
       this.desk.off("displays", this.#onDisplays);
       this.#playOff();
+      this.ended = true;
       this.desk.arm(false);
-      await this.desk.request({ op: "release" }, 2000).catch(() => {});
+      if (this.picture) await this.desk.request({ op: "release" }, 2000).catch(() => {});
       // The pointer goes back to where the user left it, unless they moved it.
       const moved = this.stats.interruptionKinds.some((kind) => kind.startsWith("mouse") || kind.startsWith("click"));
       if (options.returnPointer && this.home && this.pointer && !moved && [null, "stopped"].includes(this.stopped || null)) {
@@ -537,7 +557,19 @@ class LiveControlSession {
     let brokenSince = 0;
     let failures = 0;
     while (!this.stopped) {
-      await this.#revive();
+      const answering = quickLaunch && !this.listening && !this.stats.replies && !this.steering.length &&
+        !this.preopened && !this.clicked && directQuestion(this.task);
+      if (!answering) {
+        // Steering or queueing a desktop action during a plain answer must
+        // restore the normal permission check, picture and command grammar.
+        if (!this.picture) {
+          this.picture = (await this.desk.start(options.capture || {})).picture;
+          if (this.desk.accessibility === false) return { status: "error", code: "accessibility", summary: "Turn on Accessibility for Glide to control this Mac." };
+          this.home = (await this.desk.waitForFrame({ after: 0, timeoutMs: 3000 }))?.cursor || null;
+          this.system = this.#systemPrompt();
+        }
+        await this.#revive();
+      }
       await this.#waitForQuiet();
       await this.#whilePlaying();
       if (this.stopped) return null;
@@ -556,10 +588,9 @@ class LiveControlSession {
             continue;
           }
           const { name } = request;
-          const action = { op: "open", name };
           const begin = this.now();
           this.usesInput = true;
-          const result = await this.guard.run(action, { task: this.task }, () => this.desk.openApp(name))
+          const result = await this.desk.openApp(name)
             .catch(() => ({ ok: false, error: name + " could not be opened." }));
           if (this.stopped) return null;
           this.stats.actions += 1;
@@ -600,7 +631,8 @@ class LiveControlSession {
         }
       }
       try {
-        const turn = await this.#turn(this.taskStartedAt);
+        if (answering && this.steering.length) continue;
+        const turn = answering ? await this.#answer() : await this.#turn(this.taskStartedAt);
         if (brokenSince) {
           this.pendingFeedback.push(`Your connection was lost for ${seconds(this.now() - brokenSince)} before that reply.`);
           this.#emit({ type: "status", status: "running", message: "Connected again." });
@@ -622,6 +654,52 @@ class LiveControlSession {
       }
     }
     return null;
+  }
+
+  // This stream is data only. Even command-shaped text stays in the answer.
+  async #answer() {
+    const local = arithmetic(this.task);
+    if (local != null) return { terminal: { status: "done", summary: local } };
+    const messages = answerMessages(this.task, this.options, this.tasks?.preferences() || []);
+    const abort = this.turnAbort = new AbortController();
+    this.turnInterrupted = false;
+    const start = this.now();
+    let first = null, last = null, raw = "", shown = "", success = false;
+    let watch = setTimeout(() => abort.abort(), this.options.replyTimeoutMs);
+    try {
+      for await (const { text } of this.model.stream({ messages, maxTokens: this.options.maxTokens, signal: abort.signal })) {
+        if (abort.signal.aborted) break;
+        if (!text) continue;
+        const now = this.now();
+        first ??= now;
+        clearTimeout(watch);
+        watch = setTimeout(() => abort.abort(), this.options.stallMs);
+        raw += text;
+        if (last != null && now - last < 35) continue;
+        const value = visibleAnswer(raw);
+        if (value && value !== shown) {
+          this.#emit({ type: "answer", text: value });
+          last = now;
+          shown = value;
+        }
+      }
+      if (this.stopped || this.turnInterrupted) return { terminal: null };
+      if (abort.signal.aborted) throw new Error("The model did not answer in time.");
+      const summary = visibleAnswer(raw, true);
+      if (!summary) throw new Error("The model returned an empty answer.");
+      this.stats.replies += 1;
+      this.stats.firstTokenMs.push(first - start);
+      this.stats.replyMs.push(this.now() - start);
+      success = true;
+      return { terminal: { status: "done", summary } };
+    } catch (error) {
+      if (this.stopped || this.turnInterrupted) return { terminal: null };
+      throw error;
+    } finally {
+      clearTimeout(watch);
+      this.turnAbort = null;
+      if (shown && !success) this.#emit({ type: "answer", text: "" });
+    }
   }
 
   #inRightApp(request) {
@@ -670,11 +748,10 @@ class LiveControlSession {
       return;
     }
     const action = { op: "click", button: "left", count: 1 };
-    const result = await this.guard.run(action, { task: this.task, point, label: request.label },
-      () => desk.request({ ...action, expectedX: x, expectedY: y })).catch(() => null);
+    const result = await desk.request({ ...action, expectedX: x, expectedY: y }).catch(() => null);
     if (this.stopped) return;
     if (result?.code === "target_moved") return; // no mouse event was posted
-    if (!result?.ok) return { status: "paused", code: result?.code || "click_uncertain", summary: "Could not confirm the click. Paused to avoid repeating it." };
+    if (!result?.ok) return { status: "paused", code: result?.code || "click_uncertain", summary: "Could not confirm the click. Check the target before continuing." };
     this.clicked = { ...request, role: point.role.toLowerCase() };
     this.stats.actions++;
     this.stats.actionMs.push(this.now() - begin);
@@ -855,25 +932,18 @@ class LiveControlSession {
     return { messages: [{ role: "system", content: this.system }, ...history, current], current, headerText: header.join("\n") };
   }
 
-  // What the last reply did to the screen, told to the model with the next
-  // picture: judged only now, because an app needs a moment to show it. True
-  // when the same commands have had no effect for too long.
-  #judgeLastReply(frame) {
+  // Give the model screen feedback without limiting repeated actions.
+  #describeChanges(frame) {
     const { sent } = this;
-    if (!sent || !frame) return false;
+    if (!sent || !frame) return;
     this.sent = null;
-    if (this.listening) return false;
+    if (this.listening) return;
     let box = frame.seq === sent.seq ? null : this.desk.changedBetween?.(sent.seq, frame.seq);
     if (box === undefined && (frame.change ?? 1) < 0.002) box = null; // an older helper tells only how much
-    const same = Boolean(sent.reply) && sent.reply === this.repeat.text;
-    this.repeat = { text: sent.reply, count: same && box === null ? this.repeat.count + 1 : 1, sent: same ? this.repeat.sent + 1 : 1 };
     const spot = box ? `${Math.round(box.w)}x${Math.round(box.h)} at ${Math.round(box.x)},${Math.round(box.y)}` : "";
     const tell = (line) => this.pendingFeedback.push(line);
     if (box) tell(`Changed on screen since your last picture: ${spot}.`);
     else if (box === null) tell(`Nothing changed on screen since your last picture.${sent.reply && sent.idle ? " If the goal is reached, write done now; otherwise act." : ""}`);
-    if (this.repeat.count >= 3) tell(`You have sent this exact reply ${this.repeat.count} times and the screen did not change. Do something different, or write fail.`);
-    else if (box && this.repeat.sent >= 8) tell(`You have sent this exact reply ${this.repeat.sent} times. Go on only if that change is the effect you want; several commands fit in one reply.`);
-    return this.repeat.count >= 6;
   }
 
   async #turn(startedAt) {
@@ -885,7 +955,7 @@ class LiveControlSession {
       stableAfter: this.lastActionT || undefined,
     });
     if (this.stopped) return { terminal: null };
-    if (this.#judgeLastReply(frame)) return { terminal: { status: "failed", summary: "Stopped: the same commands kept repeating without any effect on the screen." } };
+    this.#describeChanges(frame);
     const { messages, current, headerText } = await this.#messages(frame, startedAt);
     // Coordinates in this reply refer to this picture's layout, even if the
     // main display switches while the reply runs.
@@ -904,7 +974,7 @@ class LiveControlSession {
     let lineNo = 0;
     let ran = 0;
     const turnStart = this.now();
-    let firstTokenAt = null;
+    let firstTokenAt = null, previewAt = null;
     let brokeOff = null;
     this.taken.clear();
     const ranAt = [];
@@ -926,8 +996,7 @@ class LiveControlSession {
     // A long `text` line is typed as it is written, not after its newline.
     let typed = 0;
     const typeAhead = () => {
-      // Buffer later text lines until their complete contents can be checked.
-      if (finished || failure || this.textStarted || this.listening) return;
+      if (finished || failure || this.listening) return;
       const words = partialText(lines.open);
       if (words.length - typed < options.typeAheadChars) return;
       const piece = words.slice(typed);
@@ -948,7 +1017,6 @@ class LiveControlSession {
       if (finished || failure) return;
       lineNo += 1;
       const parsed = parseLine(line, { picture: this.picture });
-      if (parsed.op === "text" || parsed.op === "paste") this.textStarted = true;
       const partial = typed && parsed.op === "text" ? { ...parsed, text: parsed.text.slice(typed) } : null;
       typed = 0;
       if (parsed.kind === "skip") return;
@@ -1034,10 +1102,11 @@ class LiveControlSession {
               if (already) { actions -= 1; return; }
             }
             const begin = this.now();
-            const result = parsed.op === "click" ? await this.#execute(parsed)
-              : await this.guard.run(parsed, { task: this.task, held: this.held }, () => this.#execute(partial || parsed));
-            if (result?.code === "repeat_blocked") {
-              blocked = { status: "paused", code: result.code, summary: result.error };
+            const result = await this.#execute(partial || parsed);
+            if (result?.code === "target_mismatch" || uncertainInput(parsed, result)) {
+              blocked = result.code === "target_mismatch"
+                ? { status: "paused", code: result.code, summary: result.error }
+                : { status: "paused", code: "input_uncertain", summary: "The app did not confirm that action. Check the result before continuing." };
               finished = true;
               abort.abort();
               return;
@@ -1072,6 +1141,14 @@ class LiveControlSession {
           watch = setTimeout(() => abort.abort(), options.stallMs);
           for (const line of lines.push(event.text)) handle(line);
           if (finished || failure) break;
+          // Screen-dependent questions still use the full controller.
+          // Show only a terminal answer, never an in-flight command.
+          if (!actions && !gone() && !this.listening && /^(?:who|what|where|why|when|how|which|explain|describe|tell me|summari[sz]e)\b/i.test(this.task) &&
+              (previewAt == null || this.now() - previewAt >= 35)) {
+            const partial = /^\s*done\s+(.+)/i.exec(lines.open);
+            const value = partial && visibleAnswer(partial[1]);
+            if (value) { this.#emit({ type: "answer", text: value }); previewAt = this.now(); }
+          }
           typeAhead();
         }
       }
@@ -1082,13 +1159,14 @@ class LiveControlSession {
       clearTimeout(watch);
     }
     await chain;
+    if (previewAt != null && (gone() || terminal?.status !== "done")) this.#emit({ type: "answer", text: "" });
     this.turnAbort = null;
     if (blocked) {
       this.stats.replies += 1;
       return { terminal: blocked };
     }
     if (typed && !this.turnInterrupted && !this.stopped) {
-      return { terminal: { status: "paused", code: "repeat_blocked", summary: "Typing was interrupted. Check the text before trying again." } };
+      return { terminal: { status: "paused", code: "typing_interrupted", summary: "Typing was interrupted. Check the text before trying again." } };
     }
     if (late && !this.turnInterrupted && !this.stopped) brokeOff = new Error("The model did not answer in time.");
     // Nothing of this reply arrived: ask again with a fresh picture. What did
@@ -1139,6 +1217,12 @@ class LiveControlSession {
     else if (action.op === "release") this.held.clear();
   }
 
+  // Closing a tab can be done any number of times. Closing a whole
+  // window or quitting the application is a different operation.
+  #tabOnly() {
+    return /\btabs?\b/i.test(this.task) && !/\b(?:quit|exit|windows?)\b/i.test(this.task);
+  }
+
   // Runs one parsed action through the desk. Coordinates arrive in picture
   // pixels and leave as desktop points.
   async #execute(action) {
@@ -1161,6 +1245,16 @@ class LiveControlSession {
       },
     });
     if (this.player?.state === "playing" && DISTURBS_PLAY.has(action.op)) return { ok: false, code: "cancelled", error: "the game player is playing, this would get in its way" };
+    if (this.#tabOnly()) {
+      if (action.op === "window" && action.place === "close") return WRONG_TARGET;
+      if (action.op === "key" || action.op === "hold") {
+        const keys = action.keys || [action.key];
+        const key = keys.at(-1), mods = new Set([...this.held, ...(action.mods || []), ...keys.slice(0, -1)]);
+        const command = mods.has("cmd") || mods.has("command") || mods.has("ctrl") || mods.has("control");
+        if ((command && (key === "q" || (key === "w" && (mods.has("shift") || mods.has("alt") || mods.has("option"))))) ||
+            (key === "f4" && mods.has("alt"))) return WRONG_TARGET;
+      }
+    }
     const preset = this.options.pointerPreset;
     const pointerNow = () => this.pointer || desk.latestFrame()?.cursor || null;
     const moveTo = (point, speed = null) => goTo(desk.toPoint(point.x, point.y), speed);
@@ -1206,9 +1300,9 @@ class LiveControlSession {
         // A click goes where the pointer is: not where the user just took it.
         if (this.taken.has("click")) return TAKEN;
         const point = pointerNow();
-        return this.guard.run(action, { task: this.task, point, label: reviewed?.control },
-          () => desk.request({ op: "click", button: action.button, count: action.count,
-            ...(point && action.point ? { expectedX: point.x, expectedY: point.y } : {}) }));
+        if (this.#tabOnly() && /^close (?:all|window)\b/i.test(reviewed?.control || action.words || "")) return WRONG_TARGET;
+        return desk.request({ op: "click", button: action.button, count: action.count,
+          ...(point && action.point ? { expectedX: point.x, expectedY: point.y } : {}) });
       }
       case "review": {
         if (typeof desk.review !== "function") return { ok: true, t: this.#helperNow(), note: "review unavailable" };

@@ -80,7 +80,7 @@ final class Engine {
         case .value(let key): self.configure(model: model, endpoint: endpoint, key: key)
         case .missing where custom: self.configure(model: model, endpoint: endpoint, key: "")
         case .missing, .unavailable:
-          let text = result == .missing ? "Add a model key in Settings." : "Keychain access paused. Open Settings and click Try it to retry."
+          let text = result == .missing ? "Add a model key in Settings." : "In Settings, choose Try it to unlock the key or paste it and choose Use for session."
           if messages.contains(where: { $0["type"] as? String == "check" }) {
             self.onMessage(["type": "checked", "ok": false, "text": text])
           }

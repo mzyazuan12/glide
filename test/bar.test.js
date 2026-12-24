@@ -340,3 +340,29 @@ test("only direct navigation clicks are prepared on a partial command", () => {
     assert.equal(named("run").length, n, words);
   }
 });
+
+test("standalone spoken questions use the final transcript once, without an early screen turn", () => {
+  const { say, pause, named } = rig();
+  say(["What", "What is", "What is photo", "What is photosynthesis?"]);
+  assert.deepEqual(named("run"), []);
+  pause();
+  assert.deepEqual(named("run"), [["run", { task: "What is photosynthesis?", listening: false, spoken: true, maxSeconds: 300 }]]);
+});
+
+test("the Mac gets a preview before completion and ignores late answer events", async () => {
+  const sent = [];
+  let fire, finish;
+  const bar = new Bar({ createHost(_settings, emit) {
+    fire = emit;
+    return { run: () => new Promise(resolve => { finish = resolve; }), dispose() {} };
+  }, send: message => sent.push(message) });
+  bar.receive({ type: "setup", model: "fake:model" });
+  bar.receive({ type: "submit", text: "What is gravity?" });
+  fire({ type: "answer", text: "Gravity" });
+  assert.deepEqual(sent.at(-1), { type: "answer", text: "Gravity" });
+  finish({ status: "done", summary: "Gravity attracts masses." });
+  await until(() => sent.at(-1).state === "finished");
+  fire({ type: "answer", text: "late" });
+  assert.equal(sent.at(-1).text, "Gravity attracts masses.");
+  bar.dispose();
+});

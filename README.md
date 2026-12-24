@@ -124,7 +124,7 @@ This Mac's own recogniser is free and offline, and Glide is quiet. Settings › 
 
 Voice keys are stored separately from the keys used for desktop control. Choosing a remote transcriber sends your sentence audio and, where supported, vocabulary hints. Choosing a remote voice sends the reply text. OpenRouter defaults to `openai/whisper-1` for transcription and `elevenlabs/eleven-v3` with `george` for speech. You can change the model and voice. Pick MP3 or raw 24 kHz mono PCM according to the model's supported output. MP3 plays once it has downloaded. PCM streams as it arrives.
 
-You need your own key for them, kept in the Mac's keychain. "Try it" says at once whether it works and how long it took. You still see your words while you talk; the service gets each finished sentence once. When it has no answer after three seconds, Glide goes on with this Mac's own words. While Glide talks it doesn't listen, and the shortcut makes it quiet.
+You can save a speech key in Keychain or use it just for this session. "Try it" says at once whether it works and how long it took. You still see your words while you talk; the service gets each finished sentence once. When it has no answer after three seconds, Glide goes on with this Mac's own words. While Glide talks it doesn't listen, and the shortcut makes it quiet.
 
 ## Pointing
 
@@ -148,7 +148,7 @@ Click the gear in the notch, or right-click the floating pointer.
 
 Glide starts the installed tool. Usage and charges depend on your account and model. [Grok Build](https://grok.com/docs) requires a signed-in `grok` CLI that supports images over ACP. Check `/usage` there. The Grok API entry uses a separate xAI key. Choosing Grok Build does not transfer plan credits to API requests. The tool only answers: its own abilities, like running commands or changing files, are switched off, and Glide closes it if it tries.
 
-**With an API key**, choose **A key of my own**, select a provider, and enter its exact vision model ID. Keys are kept in the Mac’s Keychain. Glide reuses access to each key for the current app session. If you cancel a Keychain prompt, click **Try it** for that provider to request access again. Use **Settings → Voice** for a speech key. Model availability, access, content policies and fees vary by provider.
+**With an API key**, choose **A key of my own**, select a provider, and enter its exact vision model ID. Automatic Keychain checks run silently. **Try it** can request access to a locked key. If macOS keeps prompting, cancel the dialog, paste the API key in the provider field and choose **Use for session**. The key stays in memory until you quit Glide completely with ⌥⌘Q. This leaves your saved key unchanged. Use **Settings → Voice** for a speech key. Model availability, access, content policies and fees vary by provider.
 
 The app and CLI use the same [provider catalog](src/providers.json). It lists the endpoint and CLI key variable for each provider. Hosted providers include Anthropic, OpenAI, OpenRouter, DeepSeek, Google Gemini, xAI, Groq, Mistral, Together AI, Fireworks AI, NVIDIA NIM, Vercel AI Gateway, Hugging Face, Z.ai, Alibaba Cloud International and SiliconFlow. You can also choose Ollama, LM Studio, or **Custom** for an OpenAI-compatible server. For Custom, enter the full chat completions URL, including the path. Use HTTPS or a local loopback address. Only choose services you trust with the screenshots required to perform the task.
 
@@ -224,6 +224,7 @@ The player is a separate program that starts with the game and ends with it. It 
 
 - **Your mouse and keyboard come first.** Click or scroll and Glide stops what it was doing, waits until you are finished, looks again and carries on.
 - **Press Esc twice to stop it**, or say "stop".
+- Glide allows repeated actions, including closing tabs. If a model repeats a command by mistake, it can affect more than one tab or document.
 - **It checks before risky clicks.** On a button like Send, Pay, Delete or Publish it shows a countdown. Tab means go now, Esc means don't. If the click isn't something you asked for, it asks and waits for your answer.
 - **You can change your mind.** Say it or type it while it works ("use the blue one instead"). In the terminal, start the line with `+` to add another task for afterwards.
 - **It asks when it can't know.** Two people called Sam? It waits for your answer before it goes on.
@@ -232,6 +233,8 @@ The player is a separate program that starts with the game and ends with it. It 
 The countdown relies on the labels apps give their buttons. Some apps, mostly games and drawing apps, have none.
 
 ## Speed
+
+For standalone questions like “What is photosynthesis?”, the Mac app sends a short text request without a screenshot. The answer window updates as words arrive. If you asked out loud and enabled speech, Glide can start speaking the first sentence early. A remote voice can receive two requests, one for that sentence and another for the rest. Simple whole-number calculations can run locally.
 
 The Mac app sends a clear request like "Open Notes" or "Launch Chrome" straight to macOS when it recognises the [app name](src/launch.js). A simple launch needs no model reply. Because speech recognition can revise an early guess, an app may already have opened by the time you correct its name.
 

@@ -5,6 +5,7 @@
 // on screen after it. prewarm() keeps a helper ready, so the first picture is
 // there when the user presses Return.
 
+const { directQuestion } = require("./answers");
 const { warmPlayer } = require("./player");
 const { LiveDesk } = require("./desk");
 const { LiveControlSession } = require("./loop");
@@ -83,6 +84,9 @@ function createLiveHost({
   async function run(args, { model, signal = null, onEvent = () => {}, beforeRelease = null } = {}) {
     if (session) return { status: "already_running", summary: "Live control is already running; steer it or stop it first." };
     const settings = getSettings() || {};
+    // Start the stop-key helper in parallel. Only desktop work needs its first frame.
+    const answering = settings.quickLaunch === true && !args.listening && args.taskId == null &&
+      !settings.liveRecordings && !settings.liveHearsMac && directQuestion(args.task);
     const fps = args.fps || 12;
     clearMarks();
     let desk;
@@ -130,9 +134,9 @@ function createLiveHost({
     starting = { ...args };
     let marksStayMs = 0;
     try {
-      await desk.start(captureOptions(fps)).catch(() => {});
+      if (!answering) await desk.start(captureOptions(fps)).catch(() => {});
       // Without Accessibility macOS drops every click and key without a word.
-      if (desk.accessibility === false) {
+      if (!answering && desk.accessibility === false) {
         const denied = { status: "error", code: "accessibility", summary: "Accessibility is off for the input helper, so nothing can be clicked or typed. Turn it on in System Settings › Privacy & Security › Accessibility." };
         emit({ type: "started", task: String(args.task || ""), taskId: args.taskId ?? null, listening: args.listening === true });
         emit({ type: "finished", outcome: denied.status, summary: denied.summary, code: denied.code, taskId: args.taskId ?? null, recording: "" });

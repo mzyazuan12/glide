@@ -41,6 +41,7 @@ private struct ServiceKey: View {
   let id: String, ears: Bool
   @State private var key = ""
   @State private var saved = false
+  @State private var temporary = false
   @State private var address = ""
   @State private var model = ""
   @State private var chosen = ""
@@ -68,8 +69,13 @@ private struct ServiceKey: View {
       if id == "azure" { TextField("Azure region, for example eastus", text: $region).line() }
       if id != "mac" {
         HStack(spacing: 8) {
-          SecureField(saved ? "Saved. Paste a new one to replace it" : id == Service.own ? "Key, if it needs one" : "Paste your key", text: $key).line().onSubmit(keep)
+          SecureField(temporary ? "In memory until Glide fully quits" : saved ? "Saved. Paste a new one to replace it" : id == Service.own ? "Key, if it needs one" : "Paste your key", text: $key).line().onSubmit(keep)
           if !key.isEmpty { Button("Save", action: keep).buttonStyle(Push(small: true)) } else if !saved, let page = (Service.ears + Service.voices).first(where: { $0.id == id })?.page, let url = URL(string: page), !page.isEmpty { Button("Get a key") { NSWorkspace.shared.open(url) }.buttonStyle(Push(small: true)) }
+        }
+        if !key.isEmpty {
+          Button("Use for session") { save(sessionOnly: true) }.buttonStyle(Push(small: true))
+        } else if saved && !temporary {
+          Text("Try it may ask to unlock a saved key.").font(.caption).foregroundStyle(.secondary)
         }
         if !ears { TextField(id == Service.own ? "Voice" : id == "openrouter" ? "Voice for this model · george" : id == "groq" ? "Voice · hannah" : "Voice ID, or leave it empty for the default", text: $chosen).line() }
       }
@@ -78,7 +84,7 @@ private struct ServiceKey: View {
         if let result { Text(result.text).font(.system(size: 12)).foregroundStyle(result.ok ? Color.primary : Color.red).fixedSize(horizontal: false, vertical: true) }
       }
     }
-    .onAppear { saved = id != "mac" && (testing != nil || Settings.hasSavedKey("speech " + id)); address = Settings.own(kind + " address"); model = Settings.own(modelKey); chosen = Settings.own("voice \(id)") }
+    .onAppear { temporary = Credentials.login.sessionOnly("speech " + id); saved = id != "mac" && (testing != nil || Settings.hasSavedKey("speech " + id)); address = Settings.own(kind + " address"); model = Settings.own(modelKey); chosen = Settings.own("voice \(id)") }
     .onChange(of: address) { Settings.own(kind + " address", $0) }
     .onChange(of: model) { Settings.own(modelKey, $0); result = nil }
     .onChange(of: format) { Settings.own("router format", $0); result = nil }
@@ -86,14 +92,16 @@ private struct ServiceKey: View {
     .onChange(of: chosen) { result = nil; if !ears { Settings.own("voice \(id)", $0) } }
   }
 
-  private func keep() {
+  private func keep() { save(sessionOnly: false) }
+  private func save(sessionOnly: Bool) {
     let text = key.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { return }
-    guard testing != nil || Credentials.login.save(text, for: "speech " + id) else {
-      result = (false, "Keychain did not save the key. Unlock it and click Save to retry.")
+    guard testing != nil || Credentials.login.save(text, for: "speech " + id, sessionOnly: sessionOnly) else {
+      result = (false, "Couldn’t save to Keychain. Choose Use for session to continue.")
       return
     }
     key = ""
+    temporary = sessionOnly
     saved = true
     result = nil
   }
@@ -101,7 +109,7 @@ private struct ServiceKey: View {
   private func attempt() {
     keep()
     guard key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-    if id != "mac" { Credentials.login.retry("speech " + id) }
+    if id != "mac", saved, testing == nil { Credentials.login.retry("speech " + id) }
     busy = true
     result = nil
     let show = { (ok: Bool, text: String) in withAnimation { busy = false; result = (ok, text) } }

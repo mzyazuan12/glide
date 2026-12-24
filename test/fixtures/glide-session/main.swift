@@ -87,6 +87,44 @@ for origin in [CGPoint.zero, CGPoint(x: -1728, y: 910), CGPoint(x: 700, y: -1117
   }
 }
 
+import Security
+
+// Prove that a failed silent query restores this process's original setting.
+// No item is inspected, retrieved, or changed.
+func interactionAllowed() -> Bool {
+  var flag: DarwinBoolean = false
+  precondition(SecKeychainGetUserInteractionAllowed(&flag) == errSecSuccess)
+  return flag.boolValue
+}
+let before = interactionAllowed()
+precondition(Credentials.silent(false) { !interactionAllowed() })
+precondition(interactionAllowed() == before)
+var unlocks = 0, writes = 0
+let blockedStore = Credentials(inspect: { _ in true }, read: { _ in .unavailable },
+  write: { _, key in writes += 1; return key == "permanent" },
+  unlock: { _ in unlocks += 1; return unlocks == 1 ? .unavailable : .value("approved") })
+DispatchQueue.concurrentPerform(iterations: 100) { _ in
+  precondition(blockedStore.key("deepseek") == .unavailable)
+}
+precondition(unlocks == 0)
+blockedStore.retry("deepseek")
+for _ in 0..<100 { precondition(blockedStore.key("deepseek") == .unavailable) }
+precondition(unlocks == 1)
+blockedStore.retry("deepseek")
+precondition(blockedStore.key("deepseek") == .value("approved"))
+blockedStore.retry("deepseek")
+precondition(blockedStore.key("deepseek") == .value("approved") && unlocks == 2)
+for name in ["deepseek", "speech deepseek"] {
+  precondition(blockedStore.save(name, for: name, sessionOnly: true))
+  blockedStore.retry(name)
+  precondition(blockedStore.contains(name) && blockedStore.sessionOnly(name))
+  precondition(blockedStore.key(name) == .value(name))
+}
+precondition(writes == 0 && unlocks == 2)
+precondition(!blockedStore.save("blocked", for: "deepseek") && blockedStore.sessionOnly("deepseek"))
+precondition(blockedStore.save("permanent", for: "deepseek") && !blockedStore.sessionOnly("deepseek"))
+precondition(blockedStore.key("speech deepseek") == .value("speech deepseek"))
+
 // Fake Keychain. Rendering, simultaneous callers, cancellation, deliberate
 // retry and replacement never read or modify a real login keychain.
 var inspections = 0, reads = 0, allowed = false
@@ -119,6 +157,11 @@ precondition(Notch.isAnswer(task: "Tell me about my meeting", text: "Friday at n
 precondition(Notch.isAnswer(task: "Read this", text: String(repeating: "a",count: 120), actions: 2))
 precondition(!Notch.isAnswer(task: "Open Mail", text: "Opened Mail.", actions: 1))
 precondition(!Notch.isAnswer(task: "Ask me?", text: "Done.", actions: 0))
+precondition(Voice.firstSentence("Some words without punctuation") == nil)
+precondition(Voice.firstSentence("The value is 3.14 radians. Another sentence") == "The value is 3.14 radians.")
+precondition(Voice.firstSentence("A result from Dr. Smith is ready.") == nil)
+precondition(Voice.firstSentence("A sentence on\nseveral lines. More") == "A sentence on several lines.")
+precondition(Voice.firstSentence("One complete sentence.") == nil)
 var gate = SpeechGate()
 for _ in 0..<100 { gate.hear(-75, seconds: 0.05); precondition(!gate.talking) }
 gate.hear(-35, seconds: 0.05)
@@ -247,3 +290,17 @@ for code in [401,402,403,429,500] {
     fatalError("unexpected success")
   } catch is Problem {}
 }
+
+// QA mode reports what would be spoken without using a speaker or network.
+Settings.defaults.setVolatileDomain(["voice": "mac"], forName: UserDefaults.argumentDomain)
+let voice = Voice.shared
+var starts = 0
+voice.onTalk = { if $0 { starts += 1 } }
+voice.startAnswer("First sentence.")
+voice.finishAnswer("First sentence. Second sentence.")
+voice.finishAnswer("First sentence. Second sentence.")
+precondition(starts == 2)
+voice.startAnswer("Another sentence.")
+voice.hush()
+voice.finishAnswer("Another sentence. Never spoken.")
+precondition(starts == 3)

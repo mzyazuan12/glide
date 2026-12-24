@@ -50,10 +50,15 @@ final class AnswerPanel {
     close.press = { [weak self] in self?.dismiss() }
   }
 
-  func show(_ text: String) -> Bool {
+  // A user may move, select, scroll or dismiss the answer mid-stream.
+  func show(_ text: String, continuing: Bool = false) -> Bool {
+    if continuing && !panel.isVisible { return true }
+    let selection = body.selectedRange()
+    let offset = scroll.contentView.bounds.origin
+    let anchor = panel.frame
     let virtual = testing == nil ? nil : NSRect(x: 0, y: 0, width: 1280, height: 800)
-    guard let area = (screen?.visibleFrame ?? virtual)?.insetBy(dx: 18, dy: 18) else { return false }
-    let width = min(560, area.width)
+    guard let area = ((continuing ? panel.screen : nil)?.visibleFrame ?? screen?.visibleFrame ?? virtual)?.insetBy(dx: 18, dy: 18) else { return false }
+    let width = continuing ? anchor.width : min(560, area.width)
     let paragraph = NSMutableParagraphStyle()
     paragraph.lineSpacing = 4
     paragraph.lineBreakMode = .byWordWrapping
@@ -62,7 +67,8 @@ final class AnswerPanel {
     let fit = value.boundingRect(with: NSSize(width: width - 64, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading])
     let height = min(max(112, ceil(fit.height) + 84), area.height * 0.6)
     let x = testing == nil ? (area.midX - width / 2).rounded() : 2 - width
-    panel.setFrame(NSRect(x: x, y: (area.midY - height * 0.4).rounded(), width: width, height: height), display: false)
+    let y = continuing ? max(area.minY, anchor.maxY - height) : (area.midY - height * 0.4).rounded()
+    panel.setFrame(NSRect(x: continuing ? anchor.minX : x, y: y, width: width, height: height), display: false)
     heading.setFrameOrigin(NSPoint(x: 23, y: height - 35))
     close.setFrameOrigin(NSPoint(x: width - 18 - close.frame.width, y: height - 39))
     copy.setFrameOrigin(NSPoint(x: close.frame.minX - 8 - copy.frame.width, y: height - 39))
@@ -70,6 +76,12 @@ final class AnswerPanel {
     body.frame = NSRect(origin: .zero, size: scroll.contentSize)
     body.textStorage?.setAttributedString(value)
     body.sizeToFit()
+    if continuing {
+      if NSMaxRange(selection) <= value.length { body.setSelectedRange(selection) }
+      scroll.contentView.scroll(to: offset)
+      scroll.reflectScrolledClipView(scroll.contentView)
+      return true
+    }
     body.setSelectedRange(NSRange(location: 0, length: 0))
     body.scrollToBeginningOfDocument(nil)
     if testing == nil { panel.orderFrontRegardless() } else { panel.orderBack(nil) }

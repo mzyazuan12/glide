@@ -15,6 +15,7 @@ const { createLiveHost } = require("./host");
 const { createModel } = require("./model");
 const { findAgents } = require("./agents");
 const { LiveTasks } = require("./tasks");
+const { questionInProgress } = require("./answers");
 const { launchRequest } = require("./launch");
 const { clickRequest, startsWithClick } = require("./live-click");
 
@@ -187,7 +188,7 @@ class Bar {
     this.#stillness();
     this.host?.expect?.(words);
     if (this.listening) this.host.hear(words);
-    else if (!this.running && !isStop(words) && !isFiller(words) &&
+    else if (!this.running && !isStop(words) && !isFiller(words) && !questionInProgress(words) &&
       (startsWithClick(words) ? clickRequest(words) : wordCount(words) >= EARLY_WORDS || launchRequest(words))) this.#run(words, { listening: true });
     // Recognition can catch up after the microphone has fallen quiet.
     // A late "and" needs the long pause, and a completed phrase the short one.
@@ -280,6 +281,7 @@ class Bar {
       if (typed && this.typed.length < 8) this.typed.push(typed[1].slice(0, 2000));
       if (text) this.send({ type: "step", text });
     }
+    else if (event.type === "answer" && this.running && !this.listening) this.send({ type: "answer", text: event.text });
     else if (event.type === "say") this.send({ type: "said", text: event.text });
     else if (event.type === "question") { this.asking = true; this.send({ type: "state", state: "question", text: event.text, choices: event.choices }); }
     else if (event.type === "status" && event.status === "answered") { if (this.asking) { this.asking = false; this.send({ type: "state", state: "running" }); } }

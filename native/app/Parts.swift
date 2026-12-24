@@ -149,12 +149,13 @@ final class Choice: ObservableObject {
     Settings.model = spec
     onChange()
   }
-  func save() {
+  var temporary: Bool { Credentials.login.sessionOnly(Settings.account(provider)) }
+  func save(sessionOnly: Bool = false) {
     let pasted = key.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !pasted.isEmpty, !provider.isEmpty else { return }
     guard complete else { return }
-    guard testing != nil || Credentials.login.save(pasted, for: Settings.account(provider)) else {
-      check = (false, "Keychain did not save the key. Unlock it and click Save to retry.")
+    guard testing != nil || Credentials.login.save(pasted, for: Settings.account(provider), sessionOnly: sessionOnly) else {
+      check = (false, "Couldn’t save to Keychain. Choose Use for session to continue.")
       return
     }
     key = ""
@@ -164,7 +165,7 @@ final class Choice: ObservableObject {
   func test() {
     save()
     guard key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-    Credentials.login.retry(Settings.account(provider))
+    if testing == nil, saved { Credentials.login.retry(Settings.account(provider)) }
     checking = true
     check = nil
     onCheck()
@@ -217,10 +218,13 @@ struct ChoiceView: View {
             if choice.provider == "xai" { Text("Uses xAI API billing. For Grok Build, select the signed-in CLI above if installed.").font(.caption).fixedSize(horizontal: false, vertical: true) }
             if Settings.needsKey(choice.model) || choice.provider == "custom" {
               HStack(spacing: 8) {
-                SecureField(choice.saved ? "Saved. Paste a new one to replace it" : choice.provider == "custom" ? "Optional key for this URL" : "Paste your key", text: $choice.key).line().onSubmit { choice.save() }
+                SecureField(choice.temporary ? "In memory until Glide fully quits" : choice.saved ? "Saved. Paste a new one to replace it" : choice.provider == "custom" ? "Optional key for this URL" : "Paste your key", text: $choice.key).line().onSubmit { choice.save() }
                 Button("Save") { choice.save() }.buttonStyle(Push(small: true)).disabled(!choice.complete || choice.key.isEmpty)
               }
-              Text("It is kept in this Mac's keychain.").font(.system(size: 11.5)).foregroundStyle(.secondary)
+              if !choice.key.isEmpty {
+                Button("Use for session") { choice.save(sessionOnly: true) }.buttonStyle(Push(small: true)).disabled(!choice.complete)
+              }
+              Text("Save uses Keychain. Try it may ask to unlock a saved key. Use for session keeps a pasted key in memory until Glide fully quits.").font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
           } else {
             HStack(spacing: 14) {

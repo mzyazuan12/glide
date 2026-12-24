@@ -1,6 +1,6 @@
 {
   "name": "glide-computer-use",
-  "version": "0.9.4",
+  "version": "0.9.5",
   "description": "Tell an AI model what to do on your Mac, out loud or by typing: it watches the screen, moves the mouse, clicks and types in your real apps.",
   "license": "MIT",
   "bin": { "glide": "src/cli.js" },

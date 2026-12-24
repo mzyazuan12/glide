@@ -43,6 +43,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
   private let field = Field(), line = NSTextField(wrappingLabelWithString: ""), question = NSTextField(wrappingLabelWithString: ""), learned = NSTextField(labelWithString: "")
   private let box = NSView(), stop = Pill("Stop", symbol: "stop.fill"), fix = Pill("Fix this", strong: true), undo = Pill("Undo", small: true)
   private var answerPanel: AnswerPanel?
+  private var streamingAnswer = false, startedSpeech = false
   private let send = Pill("Send", symbol: "arrow.up", strong: true)
   private let collapse = Pill("Collapse", symbol: "chevron.up")
   private var docked = Settings.docked
@@ -876,9 +877,30 @@ final class Companion: NSObject, NSTextFieldDelegate {
   private func note(_ why: String) { if told.insert(why).inserted { trouble = why } }
 
   // What was said aloud is answered aloud, unless somebody already goes on talking or writing.
+  private var shouldSpeak: Bool {
+    !Settings.voice.isEmpty && !spokenTask.isEmpty && !speaking && !written && field.stringValue.isEmpty
+  }
+
   private func answer(_ text: String) {
-    guard !Settings.voice.isEmpty, !spokenTask.isEmpty, !speaking, !written, field.stringValue.isEmpty else { return }
-    Voice.shared.say(text)
+    if shouldSpeak { Voice.shared.say(text) }
+  }
+
+  private func resetAnswer() {
+    if startedSpeech { Voice.shared.hush() }
+    startedSpeech = false
+    streamingAnswer = false
+    answerPanel?.dismiss()
+  }
+
+  private func previewAnswer(_ text: String) {
+    guard !text.isEmpty else { resetAnswer(); return }
+    guard state == .running, !closed else { return }
+    if answerPanel == nil { answerPanel = AnswerPanel() }
+    streamingAnswer = answerPanel?.show(text, continuing: streamingAnswer) == true
+    if !startedSpeech, shouldSpeak, let first = Voice.firstSentence(text) {
+      startedSpeech = true
+      Voice.shared.startAnswer(first)
+    }
   }
 
   // ── Talking ──
@@ -989,6 +1011,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
       settings.toolsChanged()
       setup.toolsChanged()
     case "gone": setup.engineGone()
+    case "answer": previewAnswer(text)
     case "state": change(message, text)
     case "step": if state == .asking { state = .running }; say(text); arrange()
     case "said": if state == .asking { state = .running }; say(text); arrange()
@@ -1006,13 +1029,13 @@ final class Companion: NSObject, NSTextFieldDelegate {
     problem = false
     switch message["state"] as? String ?? "" {
     case "listening":
-      answerPanel?.dismiss()
+      resetAnswer()
       task = ""
       line.stringValue = ""
       open = true
       state = .listening // the keyboard stays here: maybe it was a video that talked, and somebody wants to type
     case "running":
-      answerPanel?.dismiss()
+      resetAnswer()
       if let new = message["task"] as? String { task = new; spokenTask = message["spoken"] as? Bool == true ? new : ""; line.stringValue = new }
       if let new = message["change"] as? String { say("Changed: \(new)") }
       if let new = message["answer"] as? String { say(new) }
@@ -1041,13 +1064,18 @@ final class Companion: NSObject, NSTextFieldDelegate {
       let page = Companion.permission(message["code"] as? String ?? "", text)
       showsFix = page
       problem = !done && !stopped
-      if !stopped { answer(text.isEmpty ? "Done." : text) }
+      if !done && streamingAnswer { resetAnswer() }
+      if startedSpeech {
+        if shouldSpeak && done { Voice.shared.finishAnswer(text) } else { Voice.shared.hush() }
+        startedSpeech = false
+      } else if !stopped { answer(text.isEmpty ? "Done." : text) }
       let marks = message["marks"] as? Double ?? 0
       var separate = done && marks <= 0 && Notch.isAnswer(task: task, text: text, actions: message["actions"] as? Int)
       if separate {
         if answerPanel == nil { answerPanel = AnswerPanel() }
-        separate = answerPanel?.show(text) == true
-      }
+        separate = answerPanel?.show(text, continuing: streamingAnswer) == true
+      } else if streamingAnswer { answerPanel?.dismiss() }
+      streamingAnswer = false
       say((separate ? "Answered" : text.isEmpty ? done ? "Done" : "Stopped" : text) + (trouble.isEmpty ? "" : "\n\n" + trouble))
       let extra = trouble.isEmpty ? 0.0 : 6
       trouble = ""

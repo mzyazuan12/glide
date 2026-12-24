@@ -19,7 +19,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { version } = require("../package.json");
 
-const ROLE = "You operate a Mac for the person who uses it. The first message holds the rules and the task. Answer only with the commands it describes, one per line. Use no tools of your own.";
+const ROLE = "You operate a Mac for the person who uses it. The first message holds the rules and the task. For a plain text question answer directly. For computer control use only the commands the first message describes, one per line. Use no tools of your own.";
 const START_MS = 20000;
 const END_MS = 4000; // a cut-off answer has this long to end
 

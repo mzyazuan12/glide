@@ -44,7 +44,7 @@ struct Service: Identifiable {
     case .value(let key): return key
     case .missing where id == own: return ""
     case .missing: throw Problem("Add a key for \(name(id)) in Voice settings.")
-    case .unavailable: throw Problem("Keychain access paused. Click Try it in Voice settings to retry.")
+    case .unavailable: throw Problem("In Voice settings, choose Try it to unlock the key or paste it and choose Use for session.")
     }
   }
 
@@ -194,7 +194,39 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     }
   }
 
+  // Begin a spoken reply after one complete sentence. Keep at most one
+  // continuation, and never speak a prefix twice or resume after hush().
+  private var spokenPrefix = "", remainder = ""
+  static func firstSentence(_ text: String) -> String? {
+    let plain = String(text.prefix(280)).replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
+    guard let end = plain.range(of: #"[.!?。！？](?=\s+\S)"#, options: .regularExpression) else { return nil }
+    let first = String(plain[..<end.upperBound])
+    guard first.count >= 12, first.range(of: #"(?:\b[A-Z]|\bMr|\bMs|\bDr|\bMrs|\be\.g|\bi\.e)\.$"#, options: .regularExpression) == nil else { return nil }
+    return first
+  }
+
+  func startAnswer(_ first: String) {
+    say(first)
+    spokenPrefix = first
+  }
+
+  func finishAnswer(_ text: String) {
+    let plain = Voice.short(text)
+    guard !spokenPrefix.isEmpty, plain.hasPrefix(spokenPrefix) else { return }
+    let rest = String(plain.dropFirst(spokenPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+    spokenPrefix = ""
+    if !talks { if !rest.isEmpty { say(rest) } }
+    else { remainder = rest }
+  }
+
+  private func completed() {
+    if remainder.isEmpty { talks = false }
+    else { say(remainder) }
+  }
+
   func hush() {
+    spokenPrefix = ""
+    remainder = ""
     job?.cancel()
     job = nil
     mac?.delegate = nil
@@ -222,7 +254,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     talks = true
     mac.speak(words)
   }
-  func speechSynthesizer(_ mac: AVSpeechSynthesizer, didFinish words: AVSpeechUtterance) { DispatchQueue.main.async { if self.mac === mac { self.mac = nil; self.talks = false } } }
+  func speechSynthesizer(_ mac: AVSpeechSynthesizer, didFinish words: AVSpeechUtterance) { DispatchQueue.main.async { if self.mac === mac { self.mac = nil; self.completed() } } }
 
   // Raw speech is 24 kHz, signed 16-bit mono. Compressed audio uses AVAudioPlayer.
   static func request(_ id: String, _ text: String, free: Bool = false) throws -> URLRequest {
@@ -301,7 +333,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
       while audio.isPlaying { try await Task.sleep(nanoseconds: 40_000_000) }
       try Task.checkCancellation()
       close()
-      talks = false
+      completed()
       return
     }
     var (bytes, response) = try await URLSession.shared.bytes(for: request)
@@ -328,7 +360,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     end.frameLength = 2400 // a breath of silence, so the last sound is not cut
     await player.scheduleBuffer(end, completionCallbackType: .dataPlayedBack)
     if testing != nil { FileHandle.standardError.write(Data("said \(id) \(heard)\n".utf8)) }
-    if !Task.isCancelled { close(); talks = false }
+    if !Task.isCancelled { close(); completed() }
   }
 
   private func open() throws {

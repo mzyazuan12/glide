@@ -694,20 +694,20 @@ test("a late recognizer correction during launch uses the final task and never r
   assert.deepEqual(desk.ops().filter(op => op !== "release"), ["open", "text"]);
 });
 
-test("Chrome aliases cannot bypass the repeat guard after a local launch", async () => {
+test("a local launch accounts for the first matching open and later commands can repeat", async () => {
   const desk = new FakeDesk();
   const brain = model(["open Chrome\nopen Chrome\nkey cmd+w\ndone finished"]);
   const result = await session(desk, brain, { options: { quickLaunch: true } }).run({ task: "Open Chrome and read the title" });
-  assert.equal(result.code, "repeat_blocked");
-  assert.deepEqual(desk.ops().filter(op => op !== "release"), ["open"]);
+  assert.equal(result.status, "done");
+  assert.deepEqual(desk.ops().filter(op => op !== "release"), ["open", "open", "key"]);
 });
 
-test("a compound launch still limits repeated closes on changing screens", async () => {
+test("a compound launch permits repeated closes on changing screens", async () => {
   const desk = new FakeDesk();
   const brain = model(["open Chrome\nkey cmd+w\nlook", "key cmd+w\nkey cmd+w\ndone closed"]);
   const result = await session(desk, brain, { options: { quickLaunch: true } }).run({ task: "Open Chrome and close one tab" });
-  assert.equal(result.code, "repeat_blocked");
-  assert.deepEqual(desk.ops().filter(op => op !== "release"), ["open", "key"]);
+  assert.equal(result.status, "done");
+  assert.deepEqual(desk.ops().filter(op => op !== "release"), ["open", "key", "key", "key"]);
 });
 
 function liveTarget() {
@@ -816,4 +816,133 @@ test("a verified click followed by a longer spoken instruction runs the remainin
   assert.equal((await run).status,"done");
   assert.equal(clicks().length,1);
   assert.deepEqual(desk.requests.filter(a => a.op === "text").map(a=>a.text),["travel"]);
+});
+
+test("standalone answers arrive before capture starts and cannot become input", async () => {
+  const events = [], tasks = new LiveTasks();
+  tasks.remember("Use short answers.");
+  let start;
+  const ready = new Promise(resolve => { start = resolve; });
+  const brain = model([async function* (messages) {
+    assert.equal(messages.length, 2);
+    assert.match(messages[0].content, /Use short answers/);
+    assert.match(messages[0].content, /Give examples/);
+    assert.deepEqual(messages[1].content, [{ type: "text", text: "Explain photosynthesis." }]);
+    yield { text: "<thi" };
+    yield { text: "nk>hidden\nkey cmd+w</thi" };
+    assert.deepEqual(events, []);
+    yield { text: "nk>Plants" };
+    assert.deepEqual(events, ["Plants"]);
+    yield { text: " use light.\nkey cmd+w\nclick 5,5" };
+  }]);
+  const { host: live, desks } = host({
+    desk: { start: () => ready, waitForFrame: () => assert.fail("unnecessary capture") },
+    host: { tasks, getSettings: () => ({ quickLaunch: true, liveInstructions: "Give examples." }) },
+  });
+  const result = await live.run({ task: "Explain photosynthesis." }, {
+    model: brain, onEvent: e => { if (e.type === "answer") events.push(e.text); },
+  });
+  start({ picture: desks[0].picture });
+  assert.equal(result.summary, "Plants use light.\nkey cmd+w\nclick 5,5");
+  assert.equal(result.timing.actions, 0);
+  assert.deepEqual(desks[0].requests, []);
+  assert.equal(tasks.get(result.taskId).state, "done");
+  assert.doesNotMatch(JSON.stringify(tasks.list()), /hidden/);
+  live.dispose();
+});
+
+test("quick answers stay away from personal, screen, live and multi-part requests", () => {
+  const { directQuestion, arithmetic } = require("../src/answers");
+  for (const q of ["What is photosynthesis?", "Explain gravity.", "How does a compass work?", "Why is the sky blue?", "What’s 6 times 7?"]) {
+    assert.equal(directQuestion(q), true, q);
+  }
+  for (const q of ["What is my name?", "What is this?", "What's on the screen?", "Explain the selected code", "Close one tab",
+    "What is the latest score?", "Explain physics then open Notes", "What is 2+2 and write the answer in Notes?",
+    "What is 2 + 2? Send the result", "Explain what they said", "Open Mail", "What time is it?", "How do I change the volume?"]) {
+    assert.equal(directQuestion(q), false, q);
+  }
+  assert.equal(arithmetic("what's 5 times -7?"), "-35");
+  assert.equal(arithmetic("12 ÷ 3"), "4");
+  for (const text of ["1/0", "3 ÷ 2", "1+2; click 10,20", "1/2/2026", "3 + 4 then 5"]) assert.equal(arithmetic(text), null);
+});
+
+test("exact arithmetic uses neither the screen nor a model call", async () => {
+  const desk = new FakeDesk();
+  desk.waitForFrame = () => assert.fail("no frame needed");
+  const brain = model(["key cmd+w"]);
+  const result = await session(desk, brain, { options: { quickLaunch: true } }).run({ task: "What is 21 plus 21?" });
+  assert.equal(result.summary, "42");
+  assert.equal(brain.calls.length, 0);
+  assert.deepEqual(desk.ops(), []);
+});
+
+test("stopping an answer clears any partial text and cannot report a success", async () => {
+  let run;
+  const events = [];
+  const brain = model([async function* () {
+    yield { text: "Halfway" };
+    run.stop();
+    yield { text: " not shown" };
+  }]);
+  run = session(new FakeDesk(), brain, { options: { quickLaunch: true }, onEvent: e => { if (e.type === "answer") events.push(e.text); } });
+  const result = await run.run({ task: "What is gravity?" });
+  assert.equal(result.status, "stopped");
+  assert.deepEqual(events, ["Halfway", ""]);
+});
+
+test("steering an answer starts desktop control only after the helper is ready", async () => {
+  let run;
+  const desk = new FakeDesk();
+  const brain = model([async function* () {
+    yield { text: "Partial" };
+    run.steer("Open Mail instead");
+  }, "open Mail\ndone Opened."]);
+  run = session(desk, brain, { options: { quickLaunch: true } });
+  const result = await run.run({ task: "What is gravity?" });
+  assert.equal(result.summary, "Opened.");
+  assert.match(brain.told(1), /Open Mail instead/);
+  assert.deepEqual(desk.ops(), ["open", "release"]);
+});
+
+test("a question about the screen keeps vision and previews terminal prose only", async () => {
+  const desk = new FakeDesk(), events = [];
+  desk.frame.path = "synthetic.jpg";
+  const brain = model([async function* (messages) {
+    assert.ok(messages.at(-1).content.some(p => p.type === "image_url"));
+    yield { text: "do" };
+    yield { text: "ne The filename" };
+    assert.deepEqual(events, ["The filename"]);
+    yield { text: " is demo.txt.\n" };
+  }]);
+  const result = await session(desk, brain, { readImage: async () => Buffer.from("synthetic"),
+    options: { quickLaunch: true }, onEvent: e => { if (e.type === "answer") events.push(e.text); } }).run({ task: "What is on my screen?" });
+  assert.equal(result.summary, "The filename is demo.txt.");
+});
+
+test("scrolling the answer does not restart a model or leak queued actions into a text stream", async () => {
+  const desk = new FakeDesk(), tasks = new LiveTasks();
+  let run;
+  const brain = model([async function* () {
+    yield { text: "Answer" };
+    desk.emit("user", { kind: "scroll" });
+    run.queue("Open Mail");
+    yield { text: " continues." };
+  }, "open Mail\ndone Opened."]);
+  run = session(desk, brain, { tasks, options: { quickLaunch: true } });
+  const result = await run.run({ task: "Explain a rainbow." });
+  assert.deepEqual(result.tasks.map(task => task.summary), ["Answer continues.", "Opened."]);
+  assert.equal(brain.calls.length, 2);
+  assert.deepEqual(desk.ops(), ["open", "release"]);
+});
+
+test("a failed answer clears its preview before reporting an error", async () => {
+  const events = [];
+  const brain = model([async function* () {
+    yield { text: "Partial" };
+    throw Object.assign(new Error("invalid account"), { status: 401 });
+  }]);
+  const result = await session(new FakeDesk(), brain, { options: { quickLaunch: true },
+    onEvent: e => { if (e.type === "answer") events.push(e.text); } }).run({ task: "What is gravity?" });
+  assert.equal(result.code, "auth");
+  assert.deepEqual(events, ["Partial", ""]);
 });
