@@ -69,7 +69,8 @@ Glide walks you through it in the notch, one step at a time, and its pointer sho
 
 | | |
 |---|---|
-| Tap right Option | Glide listens. Tap again to send what you said, or to put it away. |
+| Tap right Option | Glide listens to one request and starts when you pause. Tap again to put it away. |
+| Tap right Option twice | Voice mode on or off: no key at all, just talk. |
 | Hold right Option | Talk, and let go to send. |
 | Rest the mouse on the notch, or click it | It opens. Type, look at earlier tasks, or change a setting. |
 | Return | Do it. While it works: change what it is doing. |
@@ -82,7 +83,11 @@ One key is quicker to reach than two or three, and hardly any app uses right Opt
 
 To have Glide ready after a restart, turn on **Open Glide when I log in** on the page About.
 
-The microphone switches itself off after a minute in which nobody says anything. On the page Voice you can keep it on.
+The microphone switches itself off after a minute in which nobody says anything, and after your request is done.
+
+**Voice mode** keeps it on. The switch is at the top of the open notch. Say "Open Notes" and Notes opens; nothing has to be pressed, before or after. What people say to each other in the room is neither shown nor sent to a model: Glide acts on a request, a question, or a sentence with its name in it. "Turn off voice mode" works too. In a quiet room it uses 1.7 % of one processor core (M1 Pro).
+
+When Glide asks before it clicks something like Delete, say "yes" or "no".
 
 ## Listening
 
