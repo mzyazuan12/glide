@@ -27,7 +27,7 @@ struct VoiceSettings: View {
         Hint(voice.isEmpty ? "With a voice, Glide answers aloud when you talk to it." : "What you ask aloud is answered aloud. Your shortcut silences it.").padding(.horizontal, 14).padding(.bottom, 12)
       }
     }
-    .onChange(of: language) { Settings.language = $0 }
+    .onChange(of: language) { Settings.language = $0; NotificationCenter.default.post(name: .languageChanged, object: nil) }
     .onChange(of: hearing) { Settings.hearing = $0 }
     .onChange(of: voice) { Voice.shared.hush(); Settings.voice = $0 }
     .onChange(of: talk) { onTalk($0) }

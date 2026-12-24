@@ -80,10 +80,11 @@ final class Words {
     if !say.isEmpty && !write.isEmpty { kept.swaps.append(Swap(say: say, write: write)) }
   }
 
+  private static let sites = ["GitHub", "GitHub.com", "YouTube", "Gmail", "LinkedIn", "Reddit", "Wikipedia", "Google Docs", "Google Drive", "Google Calendar", "ChatGPT", "Instagram", "WhatsApp", "Netflix", "Amazon", "Notion", "Figma"]
   // For the recogniser: what somebody is likely to say, most likely first.
   func hints(_ names: [Name]) -> [String] {
     let yours = words.map(\.text) + swaps.map(\.say)
-    return Array(NSOrderedSet(array: yours + names.map(\.text)).array.compactMap { $0 as? String }.prefix(160))
+    return Array(NSOrderedSet(array: yours + Words.sites + names.map(\.text)).array.compactMap { $0 as? String }.prefix(160))
   }
 
   // ── Putting the right names in ──

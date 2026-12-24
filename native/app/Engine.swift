@@ -150,7 +150,7 @@ final class Engine {
   private func rest() {
     idle?.invalidate()
     guard process != nil, !busy else { return }
-    idle = Timer.scheduledTimer(withTimeInterval: 60, repeats: false) { [weak self] _ in self?.stop() }
+    idle = Timer.scheduledTimer(withTimeInterval: 300, repeats: false) { [weak self] _ in self?.stop() }
   }
 
   func stop() {

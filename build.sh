@@ -68,7 +68,12 @@ elif [ "$system" -ge 26 ]; then
   if { sed -E 's/arm64e-apple-macos/arm64-apple-macos/; s/ -target-variant [^ ]+//' "$known"; cat "$root/native/speech26.swiftinterface"; } > "$to/Modules/Speech.swiftmodule/$arch-apple-macos.swiftinterface" \
     && "${swift[@]}" -D SPEECH26 -F "$work/kit" -Xlinker -undefined -Xlinker dynamic_lookup -o "$work/Glide" 2>"$work/log"; then built=1; fi
 fi
-[ -n "$built" ] || "${swift[@]}" -o "$work/Glide"
+if [ -z "$built" ]; then
+  # Without macOS 26's listening Glide still works, but nobody should ship or test that by accident.
+  if [ -s "$work/log" ]; then grep -E "error" "$work/log" | head -5 >&2; echo "built without macOS 26's speech recogniser, because of the errors above" >&2; fi
+  if [ "${1:-}" = release ]; then echo "a release needs macOS 26 or later to build" >&2; exit 1; fi
+  "${swift[@]}" -o "$work/Glide"
+fi
 
 app="$work/Glide.app/Contents"
 engine="$app/Resources/engine"

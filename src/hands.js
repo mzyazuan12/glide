@@ -171,12 +171,13 @@ class Reflex {
     this.over = false;
   }
 
-  #read(words, final) { return readRequest(words, { apps: this.hands.apps, front: this.front, final }); }
+  #read(words, final) { return readRequest(words, { apps: this.hands.apps, front: this.front, final, spoken: this.spoken }); }
 
   heard(words) {
     if (this.over) return { rest: "" };
     this.clearTimer(this.timer);
     this.words = words;
+    this.spoken = true;
     const { parts, rest } = this.#read(words, false);
     let next = null;
     for (const [index, part] of parts.entries()) {
@@ -204,7 +205,8 @@ class Reflex {
   }
 
   // All words are in. Runs what is left and says what remains for the model.
-  async finish(words) {
+  async finish(words, { spoken = this.spoken } = {}) {
+    this.spoken = spoken;
     this.clearTimer(this.timer);
     this.over = true;
     const { parts, rest, text } = this.#read(words, true);

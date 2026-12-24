@@ -16,6 +16,8 @@ struct Problem: LocalizedError { let text: String; init(_ text: String) { self.t
 protocol Recogniser: AnyObject {
   var onText: (String) -> Void { get set } // everything it heard so far, better every time
   func start(names: [String]) async throws -> AVAudioFormat
+  func expect(_ names: [String]) async      // newer names, after the start
+  var broken: Bool { get }                  // macOS took it back while it waited
   func feed(_ buffer: AVAudioPCMBuffer)
   func finish() async -> String            // the sentence is over: the best text for all of it
   func cancel()
@@ -29,7 +31,8 @@ final class NewRecogniser: Recogniser {
   private var sound: AsyncStream<AnalyzerInput>.Continuation?
   private var reader: Task<Void, Never>?
   private let lock = NSLock()
-  private var sure = "", guess = ""
+  private var sure = "", guess = "", lost = false
+  var broken: Bool { lock.lock(); defer { lock.unlock() }; return lost }
   private var text: String { lock.lock(); defer { lock.unlock() }; return SpeechGate.join(sure, guess).trimmingCharacters(in: .whitespacesAndNewlines) }
 
   private func take(_ words: String, _ final: Bool) {
@@ -50,18 +53,31 @@ final class NewRecogniser: Recogniser {
     if let request = try await AssetInventory.assetInstallationRequest(supporting: [ears]) { try await request.downloadAndInstall() }
     guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [ears]) else { throw Problem("macOS has no speech model ready yet. Try again in a minute, or type.") }
     let analyzer = SpeechAnalyzer(modules: [ears], options: .init(priority: .userInitiated, modelRetention: .lingering))
-    let context = AnalysisContext()
-    context.contextualStrings[.general] = names
-    try await analyzer.setContext(context)
+    self.analyzer = analyzer
+    await expect(names)
     try await analyzer.prepareToAnalyze(in: format)
     reader = Task { [weak self] in
-      do { for try await result in ears.results { self?.take(String(result.text.characters), result.isFinal) } } catch { /* stopped */ }
+      do { for try await result in ears.results { self?.take(String(result.text.characters), result.isFinal) } } catch { self?.lose() }
     }
     let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
     try await analyzer.start(inputSequence: stream)
-    self.analyzer = analyzer
     sound = continuation
     return format
+  }
+
+  private func lose() { lock.lock(); lost = true; lock.unlock() }
+  func expect(_ names: [String]) async {
+    let context = AnalysisContext()
+    context.contextualStrings[.general] = names
+    try? await analyzer?.setContext(context)
+  }
+
+  // Whether the words for this language are on this Mac already.
+  static func installed() async -> Bool {
+    guard let locale = await locale() else { return false }
+    let ears = DictationTranscriber(locale: locale, contentHints: [.shortForm], transcriptionOptions: [.punctuation], reportingOptions: [.volatileResults], attributeOptions: [])
+    do { if case .some = try await AssetInventory.assetInstallationRequest(supporting: [ears]) { return false } } catch { return false }
+    return true
   }
 
   func feed(_ buffer: AVAudioPCMBuffer) { sound?.yield(AnalyzerInput(buffer: buffer)) }
@@ -116,6 +132,8 @@ final class OldRecogniser: Recogniser {
     return AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
   }
 
+  func expect(_ names: [String]) async {}
+  var broken: Bool { false }
   private func end() { over = true; done?.resume(); done = nil }
   func feed(_ buffer: AVAudioPCMBuffer) { request?.append(buffer) }
 
@@ -131,6 +149,8 @@ final class OldRecogniser: Recogniser {
   func cancel() { task?.cancel(); request?.endAudio(); request = nil; task = nil }
 }
 
+extension Notification.Name { static let languageChanged = Notification.Name("glide.language") }
+
 final class Ears {
   var onOpen: () -> Void = {}
   var onVoice: (Bool) -> Void = { _ in }
@@ -145,6 +165,10 @@ final class Ears {
   private var now: Recogniser?                 // hears this sentence
   private var next: Recogniser?                // ready for the one after it
   private var making = false
+  private var spare: Spare?                    // ready before anybody asks: making one takes a second or two
+  private var sparing = false
+  private var trial: [AVAudioPCMBuffer]?       // what the spare one was given, should it turn out to be dead
+  private struct Spare { let one: Recogniser, format: AVAudioFormat, language: String }
   private var format: AVAudioFormat?
   private var converter: AVAudioConverter?
   private var waiting: [AVAudioPCMBuffer] = [] // sound from before a recogniser was ready
@@ -228,6 +252,23 @@ final class Ears {
   private func prepare() async throws {
     let (go, mine) = queue.sync { () -> (Bool, Int) in let go = !making && next == nil; if go { making = true }; return (go, round) }
     guard go else { return }
+    if let ready = queue.sync(execute: { () -> Spare? in
+      guard let ready = spare else { return nil }
+      spare = nil
+      guard now == nil, on, mine == round, ready.language == Settings.language, !ready.one.broken else { ready.one.cancel(); return nil }
+      making = false
+      format = ready.format
+      trial = []
+      take(ready.one)
+      let early = waiting
+      waiting = []
+      early.forEach { convert($0) }
+      return ready
+    }) {
+      let seen = await Names.now()
+      await ready.one.expect(await MainActor.run { Words.shared.hints(seen) })
+      return
+    }
     let seen = await Names.now(), names = await MainActor.run { Words.shared.hints(seen) } // the word list belongs to the main thread
     let one = makeRecogniser()
     do {
@@ -244,6 +285,26 @@ final class Ears {
       }
       if again { try await prepare() }
     } catch { queue.sync { making = false }; throw error }
+  }
+
+  // Keeps one ready, so the first word is heard at once. It listens to nothing
+  // until somebody asks for it, and holds a few megabytes.
+  func getReady(fresh: Bool = false) {
+    #if SPEECH26
+    guard #available(macOS 26.0, *), !leaving, Ears.canResume || ProcessInfo.processInfo.environment["GLIDE_SOUND_FILE"] != nil else { return }
+    let go = queue.sync { () -> Bool in
+      if let old = spare, fresh || old.one.broken || old.language != Settings.language { old.one.cancel(); spare = nil }
+      guard spare == nil, !sparing else { return false }
+      sparing = true
+      return true
+    }
+    guard go else { return }
+    Task {
+      let one = NewRecogniser(), language = Settings.language
+      let format = await NewRecogniser.installed() ? try? await one.start(names: await MainActor.run { Words.shared.hints([]) }) : nil
+      queue.sync { sparing = false; if let format, spare == nil { spare = Spare(one: one, format: format, language: language) } else { one.cancel() } }
+    }
+    #endif
   }
 
   private func take(_ one: Recogniser) {
@@ -357,6 +418,7 @@ final class Ears {
     }
     if now == nil, let one = next { next = nil; take(one) }
     guard let now else { held.append(buffer); if held.count > 400 { held.removeFirst() }; return }
+    if trial != nil { trial!.append(buffer) }
     now.feed(buffer)
   }
 
@@ -372,8 +434,10 @@ final class Ears {
     }
     guard mine == wanted, on else { return "" }
     let service = Settings.hearing
-    let (done, sound) = queue.sync { () -> (Recogniser?, Data?) in
-      guard sentence else { return (nil, nil) }
+    let (done, sound, again) = queue.sync { () -> (Recogniser?, Data?, [AVAudioPCMBuffer]) in
+      let again = trial ?? []
+      guard sentence else { return (nil, nil, []) }
+      trial = nil
       sentence = false
       let sound = service.isEmpty || kept.isEmpty ? nil : Hearing.wav(kept, rate: keptRate)
       kept = []
@@ -381,13 +445,19 @@ final class Ears {
       if done == nil { held.removeAll() }
       now = nil
       if let one = next { next = nil; take(one) }
-      return (done, sound)
+      return (done, sound, again)
     }
     guard let done else { return "" }
     let names = sound == nil ? [] : Words.shared.hints([])
     async let better: Result<String, Error>? = Ears.ask(service, sound, names)
-    let text = await done.finish()
+    var text = await done.finish()
     guard mine == wanted, on else { return "" }
+    // The one that waited heard nothing: a new one listens to the same sound.
+    if text.isEmpty, again.count > 12 {
+      let one = makeRecogniser()
+      if (try? await one.start(names: Words.shared.hints([]))) != nil { again.forEach { one.feed($0) }; text = await one.finish() }
+      guard mine == wanted, on else { return "" }
+    }
     Task { try? await prepare() }
     guard !text.isEmpty else { return "" } // a noise, whatever the service makes of it
     switch await better {
@@ -397,13 +467,23 @@ final class Ears {
     }
   }
 
+  private var leaving = false
+  func close(for good: Bool) {
+    leaving = good
+    stop()
+    queue.async { self.spare?.one.cancel(); self.spare = nil }
+  }
+
   func stop() {
     wanted += 1
     on = false
     close()
     queue.async {
       self.round += 1
-      [self.now, self.next].forEach { $0?.cancel() }
+      self.now?.cancel()
+      // The one for the next sentence has heard nothing yet: it waits for the next time.
+      if let next = self.next, let format = self.format, self.spare == nil, !next.broken { self.spare = Spare(one: next, format: format, language: Settings.language) } else { self.next?.cancel() }
+      self.trial = nil
       self.now = nil
       self.next = nil
       self.format = nil
@@ -416,6 +496,7 @@ final class Ears {
       self.converter = nil
       self.muted = false
     }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in if let self, !self.on, !self.leaving { self.getReady() } }
   }
 }
 

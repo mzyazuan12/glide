@@ -435,7 +435,16 @@ final class Companion: NSObject, NSTextFieldDelegate {
           field.placeholderAttributedString = nil
           let words = fieldHeight(wide - 2 * side, most: 8 * 19.5)
           put(field, side, 5, wide - 2 * side, words)
-          if !field.stringValue.isEmpty { scene.row = CGSize(width: wide, height: words + 5 + 15) }
+          if !field.stringValue.isEmpty {
+            var y = words + 5
+            if !did.isEmpty {
+              line.stringValue = "✓ " + did
+              let done = size(line, wide - 2 * side)
+              put(line, side, y + 6, wide - 2 * side, done.height)
+              y += 6 + done.height
+            }
+            scene.row = CGSize(width: wide, height: y + 15)
+          }
         }
         scene.sign = listening ? .wave : .rest
       case .running where pointing && !listening && !written && !detail:
@@ -556,6 +565,15 @@ final class Companion: NSObject, NSTextFieldDelegate {
     guard ready() else { return }
     called = Date()
     if Voice.shared.talks { Voice.shared.hush() } // a press also means: I have heard enough
+    // It still listens after a task, but a press then means "listen", not "go away".
+    if ears.on && state == .finished && !written {
+      settleDown()
+      captions.dismiss()
+      open = true
+      arrange()
+      watchSilence()
+      return
+    }
     if ears.on || ears.starting || opening {
       // Something was said and not sent yet: the press ends the sentence.
       if !written && !field.stringValue.isEmpty && state != .running { sendSpoken(); return }
@@ -877,7 +895,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
       arrange()
       return
     }
-    guard !ears.on, !ears.starting, !opening, testing == nil else { return }
+    guard !ears.on, !ears.starting, !opening, testing == nil || ProcessInfo.processInfo.environment["GLIDE_SOUND_FILE"] != nil else { return }
     opening = true
     Task { @MainActor in
       guard !closed, opening else { return }
@@ -984,6 +1002,9 @@ final class Companion: NSObject, NSTextFieldDelegate {
     case "suggest_connect": if let id = message["id"] as? String, !id.isEmpty { suggest(id, message["name"] as? String ?? id.capitalized, message["why"] as? String ?? "") }
     case "answer": previewAnswer(text)
     case "state": change(message, text)
+    case "step" where message["done"] as? Bool == true && [.resting, .listening].contains(state): // done already, and you are still talking
+      did = text
+      arrange()
     case "step": if state == .asking { state = .running }; say(text); arrange()
     case "said": if state == .asking { state = .running }; say(text); arrange()
     case "tasks":
@@ -995,7 +1016,9 @@ final class Companion: NSObject, NSTextFieldDelegate {
 
   private var showsFix = false
 
+  private var did = "" // what the hands have done while the sentence goes on
   private func change(_ message: [String: Any], _ text: String) {
+    if message["state"] as? String != "listening" { did = "" }
     fold?.invalidate()
     problem = false
     if !paged && !(state == .listening && message["state"] as? String == "listening") { island.fade() }
@@ -1134,7 +1157,13 @@ final class Companion: NSObject, NSTextFieldDelegate {
     // Right after login macOS may not know the camera yet. The shape is at the top edge
     // either way, and takes its real size as soon as that is known.
     if testing == nil && !island.notch.attached { for wait in [0.4, 1.5, 4] { DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in if let self, !self.closed, !self.paged { self.displaysChanged() } } } }
+    ears.getReady()
+    watch(NSWorkspace.shared.notificationCenter, NSWorkspace.didWakeNotification) { [weak self] in
+      DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if let self, !self.closed { self.ears.getReady(fresh: true) } }
+    }
+    watch(.default, .languageChanged) { [weak self] in self?.ears.getReady() }
     update.start()
+    Update.firstSigned { [weak self] cleared in if cleared { self?.show(.permissions) } }
     guard Settings.welcomed || testing != nil else { setUp(); return }
     if Settings.model.isEmpty && testing == nil { setUp(.tool); return }
     switch reason {
@@ -1153,7 +1182,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     guard !closed else { return }
     closed = true
     engine.onMessage = { _ in }
-    ears.stop()
+    ears.close(for: true)
     engine.stop()
     Voice.shared.hush()
     watcher.stop()

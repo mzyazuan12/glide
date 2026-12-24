@@ -185,3 +185,13 @@ test("stop ends the hands too", async () => {
   assert.deepEqual(hands.log, ["open Notes"]);
   assert.equal(sent.at(-1).outcome, "stopped");
 });
+
+test("a spoken address that nobody knows is left to the model", () => {
+  const read = (words, spoken) => readRequest(words, { apps, front: "Safari", final: true, spoken });
+  const keys = (words, spoken) => read(words, spoken).parts.map((part) => part.key);
+  assert.deepEqual(keys("go to github dot com", true), ["site https://github.com"]);
+  assert.deepEqual(keys("go to gethub.com", true), ["site https://github.com"], "one letter off a known one");
+  assert.deepEqual(keys("go to get.com", true), []);
+  assert.equal(read("open safari and go to get.com and write a summary", true).rest, "go to get.com and write a summary");
+  assert.deepEqual(keys("go to get.com", false), ["site https://get.com"], "typed, it is what was meant");
+});

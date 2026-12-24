@@ -240,7 +240,7 @@ class Bar {
     this.local = reflex;
     const begun = this.now();
     if (before) await before.chain;
-    const result = await reflex.finish(words);
+    const result = await reflex.finish(words, { spoken });
     if (this.local === reflex) this.local = null;
     if (reflex.failed?.key === "stopped") { this.#quietly(); this.#ended({ status: "stopped", summary: "Stopped." }); return; }
     const spent = { elapsedMs: this.now() - begun, actions: result.ran.length };

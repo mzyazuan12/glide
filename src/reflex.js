@@ -93,6 +93,17 @@ function appNamed(said, apps) {
 // More could follow that names another app: "Google" before "Chrome".
 const couldGrow = (said, apps) => { const start = `${low(said)} `; return [...apps.keys(), ...Object.keys(ALIASES), ...Object.keys(SITES)].some((key) => key.startsWith(start)); };
 
+const HOSTS = new Set(Object.values(SITES).map((site) => site.split("/")[0]));
+// Said aloud, an address is easily misheard, and a wrong one is somebody else's
+// page. Known ones open; what is one letter off a known one is that one; the rest
+// is for the model, which knows what the sentence is about.
+function heardSite(url) {
+  const host = url.replace("https://", "").split("/")[0].replace(/^www\./, "");
+  if (HOSTS.has(host)) return url;
+  const close = [...HOSTS].filter((one) => one.length > 8 && near(one, host));
+  return close.length === 1 ? `https://${close[0]}` : null;
+}
+
 function siteNamed(said) {
   const name = low(said).replace(/^(?:the|my) /, "").replace(/ dot /g, ".").replace(/\s*\.\s*/g, ".").replace(/ (?:website|site|page|homepage)$/, "").replace(/ in (?:a )?new tab$/, "");
   if (Object.hasOwn(SITES, name)) return `https://${SITES[name]}`;
@@ -136,7 +147,7 @@ const press = (key, say, combo, times = 1) => did(key, say, Array.from({ length:
 
 // One part, or null when it is not plain Mac work. `front`: the app the part
 // before leaves in front, or the one that is there.
-function readPart(raw, { apps, front = "" }) {
+function readPart(raw, { apps, front = "", spoken = false }) {
   const text = strip(raw), said = low(text);
   if (!said || said.length > 160) return null;
   let m;
@@ -210,7 +221,7 @@ function readPart(raw, { apps, front = "" }) {
     if (both && both.length > 1 && both.length < 6) { const names = both.map((one) => appNamed(one, apps)); return names.every(Boolean) ? { ...did(`open ${names.join(" ")}`, `Opened ${names.join(" and ")}`, names.map((name) => ({ open: name }))), front: names.at(-1) } : null; }
     const app = !inside && appNamed(target, apps);
     if (app) return { ...did(`open ${app}`, `Opened ${app}`, [{ open: app }], true), front: app, grows: couldGrow(target, apps) };
-    const site = siteNamed(target);
+    const named = siteNamed(target), site = named && spoken ? heardSite(named) : named;
     if (site && !/^start|^show/.test(verb)) return { ...did(`site ${site}`, `Opened ${site.replace("https://", "")}`, [{ url: site, ...(browser ? { in: browser } : {}) }], true), front: browser || "browser", grows: !inside && couldGrow(target, apps) };
     return null;
   }
@@ -244,7 +255,7 @@ function knows(words, now = new Date()) {
   return null;
 }
 
-function readRequest(words, { apps, front = "", final = false } = {}) {
+function readRequest(words, { apps, front = "", final = false, spoken = false } = {}) {
   // "Open Notes and": the first part is over, and the next has not begun.
   const hanging = final ? null : /[\s,]+(?:and then|and also|and|then|also)$/i.exec(squeeze(words));
   const { text, parts: pieces } = cut(hanging ? squeeze(words).slice(0, hanging.index) : words);
@@ -253,7 +264,7 @@ function readRequest(words, { apps, front = "", final = false } = {}) {
   let at = front;
   for (const [index, piece] of pieces.entries()) {
     if (FILLED.test(piece.text)) continue; // "Actually," or "Okay." on its own
-    const part = readPart(piece.text, { apps, front: at });
+    const part = readPart(piece.text, { apps, front: at, spoken });
     // "Open Chrome" does not say which tab; "a new tab" without a browser does not either.
     if (!part || (part.needs === "browser" && at && !BROWSERS.test(at) && at !== "browser")) return { parts, rest: text.slice(piece.at), text };
     const last = index === pieces.length - 1;

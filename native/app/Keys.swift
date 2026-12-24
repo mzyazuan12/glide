@@ -89,7 +89,7 @@ enum Shortcuts {
   static let known = [
     App(id: "com.openai.chat", name: "ChatGPT", takes: [.optionSpace], why: "ChatGPT opens with Option+Space"),
     App(id: "com.openai.codex", name: "ChatGPT", takes: [.optionSpace], why: "ChatGPT opens with Option+Space"),
-    App(id: "com.openai.skydive", name: "Skydive", takes: [.controlSpace], why: "Skydive opens with Control+Space"),
+    App(id: "com.openai.sky.dive", name: "Skydive", takes: [.controlSpace], why: "Skydive opens with Control+Space"),
     App(id: "com.raycast.macos", name: "Raycast", takes: [.optionSpace], why: "Raycast opens with Option+Space"),
     App(id: "com.runningwithcrayons.Alfred", name: "Alfred", takes: [.optionSpace], why: "Alfred opens with Option+Space"),
     App(id: "com.superduper.superwhisper", name: "superwhisper", takes: [.optionSpace], why: "superwhisper records with Option+Space"),
