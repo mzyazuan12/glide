@@ -196,6 +196,7 @@ function createLiveHost({
     active: () => Boolean(session),
     marksUp: () => Boolean(marksDesk?.child),
     steer(text, options) { if (!session) return false; session.steer(String(text || "").slice(0, 2000), options); return true; },
+    allow(text) { return session?.allow?.(String(text || "").trim()) === true; },
     queue(text) { return session?.queue(String(text || "").slice(0, 2000)) || null; },
     compose(on) { session?.compose(on === true); return Boolean(session); },
     hear(text, options = {}) {

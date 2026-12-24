@@ -123,6 +123,25 @@ const SPLIT = new RegExp(`(?:\\s*[.!?;]+\\s+|\\s*,\\s*|\\s+)(?:and then|and also
 // Conditions, choices and exceptions need judgement.
 const THINK = /\b(?:if|unless|whether|except|instead|but|or|don't|do not|doesn't|not|never|every|each|all|any|some|both|until|when|while|before|after|which|whichever|same|other|another|wrong|again|only|first|second|third|last|latest|newest|oldest)\b/i;
 
+// In voice mode the microphone hears everything in the room. A request, a question
+// or Glide's name is meant for it; "we had lunch at the lake" is not. Right after a
+// task a few more words are enough ("no, the other one").
+const VERB_FIRST = new RegExp(`^(?:${VERBS}|use|keep|pick|choose|fix|try|count|compare|convert|calculate|finish|clear|empty|connect|join|restart|shut down|begin|edit|crop|replace|highlight|label|tag|mark|attach|share|post|print|export|import|install|look for|look at|get|give|let me|remember|note|dim|raise|lower|increase|decrease|don['’]?t)\\b`, "i");
+const ASKS = /^(?:what|what['’]?s|where|where['’]?s|when|who|who['’]?s|why|how|how['’]?s|which|is|are|am|do|does|did|can|could|would|will|should|has|have|let['’]?s|i (?:want|need|would like)|i['’]d like)\b/i;
+const FOLLOWS = /^(?:no|nope|yes|yeah|yep|sure|allow|go ahead|do it|and|also|then|now|again|another|the other|instead|wait|actually|not|the same|same|one more|more|less|bigger|smaller|louder|quieter|back|next|previous|that one|this one|it)\b/i;
+// Questions people ask each other: "how are you", "do you want tea", "are we late".
+const PEOPLE = /^(?:\S+\s+){0,4}?(?:you|your|you're|yours|we|we're|us|our|he|he's|she|she's|they|they're|him|her|them)\b/i;
+const OTHERS = /^(?:\S+\s+){0,4}?(?:we|we're|us|our|he|he's|she|she's|they|they're)\b/i;
+const QUESTION_WORDS = 5; // a question shows who it is for with its first words
+function meant(words, { following = false, whole = true } = {}) {
+  const text = squeeze(words).replace(/^[\s.,;:…–—-]+/, "");
+  if (/\bglide\b/i.test(text)) return true;
+  if (following && !OTHERS.test(text) && (whole || text.split(" ").length > 2) && (FOLLOWS.test(text) || /\binstead\b/i.test(text))) return true;
+  const asked = text.replace(LEAD, "");
+  if (VERB_FIRST.test(asked)) return true;
+  return ASKS.test(asked) && !PEOPLE.test(asked) && (whole || asked.split(" ").length >= QUESTION_WORDS);
+}
+
 function cut(words) {
   const text = squeeze(words).replace(/^[\s.,;:…–—-]+/, "");
   const out = [];
@@ -279,4 +298,4 @@ function readRequest(words, { apps, front = "", final = false, spoken = false } 
 
 const summary = (says) => (says.length ? `${says.map((say, index) => (index ? say.charAt(0).toLowerCase() + say.slice(1) : say)).join(says.length > 2 ? ", " : " and ").replace(/, ([^,]*)$/, says.length > 2 ? " and $1" : ", $1")}.` : "");
 
-module.exports = { readRequest, readPart, installedApps, appNamed, siteNamed, knows, summary, BROWSERS, cut };
+module.exports = { meant, readRequest, readPart, installedApps, appNamed, siteNamed, knows, summary, BROWSERS, cut };

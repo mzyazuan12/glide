@@ -21,6 +21,8 @@ final class Engine {
   var busy = false { didSet { rest(); if !busy && stale { stale = false; stop() } } }
   private var stale = false
 
+  static var color = "" // of its marks on the screen, like #3A7BFF
+
   // The settings changed: a new engine for the next task. One that works goes on.
   func renew() { if busy { stale = true } else { stop() } }
 
@@ -97,7 +99,7 @@ final class Engine {
   private func configure(model: String, endpoint: String, key: String) {
     configured = true
     write(["type": "setup", "model": model, "baseUrl": endpoint, "key": key, "effort": Settings.effort,
-           "helper": Self.folder + "/bin/livedesk", "pid": Int(getpid())])
+           "helper": Self.folder + "/bin/livedesk", "pid": Int(getpid()), "color": Self.color])
   }
 
   private func write(_ message: [String: Any]) {

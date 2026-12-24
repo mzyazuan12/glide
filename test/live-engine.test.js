@@ -468,6 +468,27 @@ test("an allowed Return is pressed only while the same button is still the defau
   assert.equal(await run(null), false);
 });
 
+test("a spoken yes or no answers the card; other words change the task", async () => {
+  const run = async (words) => {
+    const desk = new FakeDesk();
+    let settle, control;
+    const decided = [];
+    desk.axAt = async () => ({ ok: true, element: { role: "AXButton", title: "Delete all" } });
+    desk.decide = async (yes) => { decided.push(yes); settle(yes ? { ok: true, result: "continue" } : { ok: false, code: "review_cancelled" }); return { ok: true }; };
+    desk.review = async (spec) => {
+      if (!spec.approve) return { ok: true, result: "elapsed" };
+      setTimeout(() => { control.steer(words, { spoken: true }); if (!decided.length) settle({ ok: false, code: "not_approved" }); }, 5);
+      return new Promise((resolve) => { settle = resolve; });
+    };
+    control = session(desk, model(["click 5,5", "done"]), { judge: async () => ({ verdict: "stop", reason: "" }) });
+    await control.run({ task: "tidy the list" });
+    return { decided, clicked: desk.ops().includes("click") };
+  };
+  for (const words of ["Yes.", "Yeah, go ahead", "Sure, do it please"]) assert.deepEqual(await run(words), { decided: [true], clicked: true }, words);
+  for (const words of ["No.", "No, don't do that", "Not now"]) assert.deepEqual(await run(words), { decided: [false], clicked: false }, words);
+  for (const words of ["Okay", "Yes but only the old ones", "No, the other list"]) assert.deepEqual((await run(words)).decided, [], words);
+});
+
 test("Return on a dialog with a risky default button is reviewed like a click", async () => {
   const desk = new FakeDesk();
   desk.focus = async () => ({ ok: true, app: "Finder", defaultButton: { role: "AXButton", title: "Empty Trash", frame: { x: 10, y: 10, w: 20, h: 10 } } });

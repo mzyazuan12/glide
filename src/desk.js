@@ -290,6 +290,9 @@ class LiveDesk extends EventEmitter {
     return this.request({ op: "review", x, y, ms: wait, label: String(label || ""), ...(approve ? { approve: true } : {}) }, wait + 8000);
   }
 
+  // Answers the open question of review() with a spoken yes or no.
+  decide(yes) { return this.request({ op: "decide", yes: yes === true }, 1500); }
+
   // The accessibility element at desktop point x,y: {ok, element:{role,
   // subrole, title, description, value, help, frame, appName, bundleId, pid}}.
   axAt(x, y, timeoutMs = 800) {

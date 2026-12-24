@@ -30,6 +30,7 @@ final class Panel: ObservableObject {
   @Published var news = ""              // a newer version
   @Published var updating = ""
   @Published var pressed = false        // the shortcut was pressed while its page is open
+  @Published var talk = Settings.talk   // voice mode
   let choice = Choice(), access = Access(), links = Links(), keys = KeyState()
   lazy var steps = SetupState(self)
 
@@ -88,7 +89,7 @@ struct PanelBody: View {
         switch panel.page {
         case .home: Measured(name: "home", panel: panel) { Home(panel: panel) }.transition(move)
         case .ai: page("ai") { ChoiceView(choice: panel.choice) }
-        case .voice: page("voice") { VoiceSettings(onTalk: panel.onTalk) }
+        case .voice: page("voice") { VoiceSettings(panel: panel) }
         case .words: page("words") { WordsPage() }
         case .look: page("look") { LookPage(panel: panel) }
         case .shortcut: page("shortcut") { ShortcutPage(panel: panel, keys: panel.keys) }
@@ -118,6 +119,7 @@ private struct Home: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       Color.clear.frame(height: panel.composer)
+      VoiceMode(panel: panel, keys: panel.keys).padding(.horizontal, 14).padding(.top, 4).padding(.bottom, 8)
       if panel.recents.isEmpty {
         Text("Try").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.second).padding(.leading, 20).padding(.top, 6).padding(.bottom, 2)
         ForEach(ideas, id: \.self) { idea in Item(symbol: "arrow.turn.down.right", tone: .second, title: idea) { panel.onTask(idea) }.accessibilityHint("Starts this task") }
@@ -125,6 +127,29 @@ private struct Home: View {
         ForEach(panel.recents.prefix(panel.opened == nil ? 5 : 30)) { recent in RecentRow(panel: panel, recent: recent) }
       }
     }.padding(.bottom, 8)
+  }
+}
+
+// The one switch for talking without any key.
+struct VoiceMode: View {
+  @ObservedObject var panel: Panel
+  @ObservedObject var keys: KeyState
+  var body: some View {
+    let on = Binding(get: { panel.talk }, set: { panel.onTalk($0) }), press = keys.chord.action
+    HStack(spacing: 12) {
+      Image(systemName: panel.talk ? "waveform" : "mic.fill").font(.system(size: 14, weight: .semibold)).foregroundStyle(panel.talk ? Color.black : Color.first)
+        .frame(width: 32, height: 32).background(Circle().fill(panel.talk ? Color.white : Color.fill))
+      VStack(alignment: .leading, spacing: 2) {
+        Text("Voice mode").font(.system(size: 13, weight: .medium)).foregroundStyle(Color.first)
+        Hint(panel.talk ? "On. Just talk. Glide starts when you pause." : "Off. \(press) and say it.")
+      }
+      Spacer(minLength: 0)
+      Toggle("Voice mode", isOn: on).toggleStyle(Flip()).labelsHidden()
+    }
+    .padding(.horizontal, 12).padding(.vertical, 10)
+    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.box))
+    .contentShape(Rectangle())
+    .accessibilityElement(children: .contain)
   }
 }
 

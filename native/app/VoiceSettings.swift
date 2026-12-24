@@ -8,18 +8,19 @@ struct VoiceSettings: View {
   @State private var languages: [String] = []
   @State private var hearing = Settings.hearing
   @State private var voice = Settings.voice
-  @State private var talk = Settings.talk
-  var onTalk: (Bool) -> Void = { _ in }
+  @ObservedObject var panel: Panel
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
+      VStack(alignment: .leading, spacing: 8) {
+        VoiceMode(panel: panel, keys: panel.keys)
+        Hint("Glide listens all the time and only acts on what sounds like a request or has its name in it. The shortcut, pressed twice, switches this on and off.").padding(.horizontal, 14)
+      }
       Box(title: "What you say") {
         Row(name: "I speak") { Pick(all: [("", "This Mac’s language")] + languages.map { ($0, Locale.current.localizedString(forIdentifier: $0) ?? $0) }, value: $language, line: 1) }
         Rule()
         Row(name: "Written down by") { Pick(all: [("", "This Mac")] + Service.ears.map { ($0.id, $0.name) }, value: $hearing, line: 1) }
         if !hearing.isEmpty { ServiceKey(id: hearing, ears: true).id("ears " + hearing).padding(.horizontal, 14).padding(.bottom, 12) }
         Hint(hearing.isEmpty ? "Free and offline. The sound never leaves this Mac." : "Each sentence goes to \(hearing == Service.own ? "that address" : Service.name(hearing)), with your names as hints. Without an answer in time, this Mac’s own words are used.").padding(.horizontal, 14).padding(.bottom, 12)
-        Rule()
-        Row(name: "Keep the microphone on", about: "Talk any time, without the shortcut") { Toggle("Keep the microphone on", isOn: $talk).toggleStyle(Flip()).labelsHidden() }
       }
       Box(title: "What Glide says") {
         Row(name: "Answers aloud with") { Pick(all: [("", "Nothing"), ("mac", "This Mac’s voice")] + Service.voices.map { ($0.id, $0.name) }, value: $voice, line: 2) }
@@ -30,7 +31,6 @@ struct VoiceSettings: View {
     .onChange(of: language) { Settings.language = $0; NotificationCenter.default.post(name: .languageChanged, object: nil) }
     .onChange(of: hearing) { Settings.hearing = $0 }
     .onChange(of: voice) { Voice.shared.hush(); Settings.voice = $0 }
-    .onChange(of: talk) { onTalk($0) }
     .task { languages = await Ears.languages() }
   }
 }

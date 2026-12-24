@@ -101,7 +101,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     panel.onHeight = { [weak self] in if let self, self.paged { self.arrange() } }
     panel.onLook = { [weak self] in self?.buddy.dress(); self?.island.glyph.dress() }
     panel.onPlace = { [weak self] in self?.buddy.settle() }
-    panel.onTalk = { [weak self] on in if let self, on != Settings.talk { self.menuTalk() } }
+    panel.onTalk = { [weak self] on in self?.voiceMode(on) }
     panel.onTask = { [weak self] task in self?.begin(with: task) }
     panel.onGo = { [weak self] page in self?.turned(to: page) }
     panel.onUpdate = { [weak self] in self?.renew() }
@@ -124,6 +124,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
       // Not into a task, a sentence or something half written: then the sign says it.
       if !self.closed && !self.open && !self.paged && !self.working && !self.written && !self.ears.on && self.state != .update { self.offer(); self.foldLater(15) }
     }
+    Engine.color = "#" + Settings.tint.hex
     engine.onMessage = { [weak self] message in self?.receive(message) }
     ears.onOpen = { [weak self] in self?.watchSilence(); self?.arrange(); self?.engine.prime() }
     ears.onVoice = { [weak self] on in self?.voice(on) }
@@ -294,6 +295,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     panel.keys.record(false)
     panel.links.busy = []
     if panel.setup { panel.steps.leave(); panel.setup = false }
+    if Engine.color != "#" + Settings.tint.hex { Engine.color = "#" + Settings.tint.hex; engine.renew() }
     if ears.on && !Settings.talk { talk(false) }
     open = ears.on && !field.stringValue.isEmpty
     giveKeysBack()
@@ -503,8 +505,9 @@ final class Companion: NSObject, NSTextFieldDelegate {
       case .hint:
         scene.wide = true
         scene.words = "Glide"
+        if listening { scene.sign = .wave }
         let name = Shortcut.shared.name.isEmpty ? Settings.chord.action : Shortcut.shared.spare ? "Press \(Chord.spare.name)" : Settings.chord.action
-        line.stringValue = "Rest the mouse here, or \(name.prefix(1).lowercased() + name.dropFirst())."
+        line.stringValue = mode.isEmpty ? "Rest the mouse here, or \(name.prefix(1).lowercased() + name.dropFirst())." : mode
         let words = size(line, wide - 2 * side)
         put(line, side, 6, wide - 2 * side, words.height)
         scene.row = CGSize(width: wide, height: words.height + 22)
@@ -566,14 +569,30 @@ final class Companion: NSObject, NSTextFieldDelegate {
 
   // Pressed once it opens and listens, or stops. While something is being done it
   // only switches the microphone, so asking for a change never stops the work.
-  private var called = Date.distantPast
+  private var called = Date.distantPast, pressedAt = Date.distantPast
   func shortcut() {
     guard !closed, !update.busy else { return }
     if paged && (panel.setup ? panel.steps.step == .shortcut : panel.page == .shortcut) { panel.pressed = true; panel.onHeight(); return }
     guard ready() else { return }
+    // Twice in a row switches voice mode.
+    let twice = Date().timeIntervalSince(pressedAt) < 0.45
+    pressedAt = twice ? .distantPast : Date()
     called = Date()
     firstWord = true
     if Voice.shared.talks { Voice.shared.hush() } // a press also means: I have heard enough
+    if twice && !working { voiceMode(!Settings.talk); return }
+    // In voice mode it hears you already: a press says that the next words are for Glide.
+    if Settings.talk && ears.on && !written {
+      if !field.stringValue.isEmpty && state != .running { sendSpoken(); return }
+      if [.finished, .hint, .update, .suggest].contains(state) { settleDown() }
+      captions.dismiss()
+      attend(true)
+      guard !working else { return }
+      open = true
+      arrange()
+      foldLater(8)
+      return
+    }
     // It still listens after a task, but a press then means "listen", not "go away".
     if ears.on && state == .finished && !written {
       settleDown()
@@ -617,6 +636,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
       firstWord = true
       open = true
       if !written { field.stringValue = ""; spoken = ""; kept = "" }
+      if Settings.talk { attend(true) }
       talk(true)
       arrange()
     } else if holding { holding = false; sendSpoken() }
@@ -686,6 +706,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     problem = false
     detail = false
     learnedNow = []
+    mode = ""
     task = ""
     suggestion = nil
     ask("", [])
@@ -892,7 +913,38 @@ final class Companion: NSObject, NSTextFieldDelegate {
 
   // ── Talking ──
 
-  private func toggleTalk() { if ears.on { Settings.talk = false }; byHover = false; talk(!ears.on) }
+  private func toggleTalk() {
+    byHover = false
+    if Settings.talk { voiceMode(false) } else { talk(!ears.on) }
+  }
+
+  // Voice mode: the microphone stays on, and what is meant for Glide goes off at
+  // the next pause. What people say to each other is neither shown nor sent.
+  private func voiceMode(_ on: Bool) {
+    Settings.talk = on
+    panel.talk = on
+    notMine()
+    journal("voice mode \(on ? "on" : "off")")
+    if on { talk(true) } else { talk(false) }
+    watchSilence()
+    if paged || working || written { arrange(); return }
+    fold?.invalidate()
+    settleDown()
+    field.stringValue = ""
+    spoken = ""
+    open = false
+    mode = on ? "Voice mode is on. Just say what you want." : "Voice mode is off. \(Shortcut.shared.spare ? "Press " + Chord.spare.name : Settings.chord.action) to talk."
+    state = .hint
+    arrange()
+    foldLater(on ? 5 : 3)
+  }
+  private var mode = ""      // what the notch says about it
+  private var mine = false   // this sentence is for Glide
+  private var overheard = "" // the words so far of one that may not be
+  private var aside: Bool { Settings.talk && !mine && !holding && state != .question }
+  private func notMine() { mine = false; overheard = "" }
+  // The next words are for Glide, whatever they are.
+  private func attend(_ on: Bool) { mine = on; engine.send(["type": "attend", "on": on]) }
 
   private func talk(_ on: Bool) {
     if !on {
@@ -900,6 +952,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
       let was = ears.on
       ears.stop() // also while macOS still asks for the microphone
       kept = ""
+      notMine()
       guard was else { return }
       engine.send(["type": "quiet"])
       if !written { field.stringValue = "" }
@@ -928,7 +981,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     if on && !field.stringValue.isEmpty { fold?.invalidate() }
     watchSilence()
     // Held down, only letting go ends the sentence, not a pause.
-    if !holding || on { engine.send(["type": "voice", "on": on]) }
+    if !holding || on { engine.send(["type": "voice", "on": on, "always": Settings.talk && !holding]) }
   }
 
   // The sentence so far, with your names put right.
@@ -937,7 +990,11 @@ final class Companion: NSObject, NSTextFieldDelegate {
   private func heard(_ text: String) {
     guard ears.on else { return }
     if firstWord && !text.isEmpty { firstWord = false; journal("listening: first word \(since(called)) ms after it was called") }
-    let sentence = Words.shared.fix(text, names: Names.known), words = kept + sentence
+    let sentence = Words.shared.fix(text, names: Names.known)
+    if aside { overheard = sentence } else { show(words: kept + sentence) }
+    engine.send(["type": "words", "text": sentence])
+  }
+  private func show(words: String) {
     if written { guard field.stringValue.isEmpty else { return }; written = false } // somebody typed: that stays
     if !words.isEmpty { fold?.invalidate(); captions.dismiss(); if state == .resting && !paged { open = true } }
     // Whatever is shown there makes room for what somebody says.
@@ -946,7 +1003,6 @@ final class Companion: NSObject, NSTextFieldDelegate {
     spoken = words
     toEnd()
     arrange()
-    engine.send(["type": "words", "text": sentence])
   }
 
   // Quiet for long enough: the sentence gets its final words.
@@ -957,8 +1013,8 @@ final class Companion: NSObject, NSTextFieldDelegate {
       guard !closed, session == ears.wanted else { return }
       let text = await ears.settle(), words = Words.shared.fix(text, names: Names.known)
       guard !closed, session == ears.wanted, ears.on, !written else { return }
-      if !words.isEmpty && spoken == before { field.stringValue = kept + words; spoken = kept + words; toEnd(); arrange() }
-      if !spokenTask.isEmpty { learn(Words.shared.learn(from: words, after: spokenTask)) }
+      if !aside && !words.isEmpty && spoken == before { field.stringValue = kept + words; spoken = kept + words; toEnd(); arrange() }
+      if !aside && !spokenTask.isEmpty { learn(Words.shared.learn(from: words, after: spokenTask)) }
       kept = ""
       engine.send(["type": "settled", "text": words])
     }
@@ -999,7 +1055,13 @@ final class Companion: NSObject, NSTextFieldDelegate {
         arrange()
       } // you went on talking: the next sentence belongs to this one
     case "checked": withAnimation(.quick) { panel.choice.checking = false; panel.choice.check = (message["ok"] as? Bool == true, text) }
-    case "clear": if !written { field.stringValue = ""; spoken = ""; arrange() }
+    case "clear":
+      notMine()
+      if !written { field.stringValue = ""; spoken = ""; if Settings.talk && state == .resting && !paged { open = false }; arrange() }
+    case "meant": // a sentence that turned out to be for Glide
+      mine = true
+      if !overheard.isEmpty { show(words: kept + overheard); overheard = "" }
+    case "voice_mode": voiceMode(message["on"] as? Bool == true)
     case "settle": closeSentence()
     case "found":
       Settings.found(message["tools"] as? [[String: Any]] ?? [])
@@ -1038,7 +1100,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     case "finished": journal("task: \(message["outcome"] as? String ?? "") after \(since(began)) ms, \(message["actions"] as? Int ?? 0) actions")
     default: break
     }
-    if message["state"] as? String != "listening" { did = "" }
+    if message["state"] as? String != "listening" { did = ""; notMine() }
     fold?.invalidate()
     problem = false
     if !paged && !(state == .listening && message["state"] as? String == "listening") { island.fade() }
@@ -1067,9 +1129,14 @@ final class Companion: NSObject, NSTextFieldDelegate {
       ask(text, picks)
       state = .question
       answer(picks.isEmpty ? text : text + " " + picks.joined(separator: ", or ") + "?")
-      // Nothing is typed until there is an answer, so the keyboard can come here.
-      if !ears.on { DispatchQueue.main.async { self.write() } }
-    case "asking": state = .asking; say(text); answer(text)
+      // What was asked for aloud can be answered aloud. Otherwise nothing is typed
+      // until there is an answer, so the keyboard can come here.
+      if !ears.on { spokenTask.isEmpty ? DispatchQueue.main.async { self.write() } : talk(true) }
+    case "asking":
+      state = .asking
+      say(text)
+      if !spokenTask.isEmpty && !ears.on { talk(true) }
+      answer(text)
     case "setup":
       state = .resting
       open = false
@@ -1122,7 +1189,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
       Settings.talk && self.ears.on ? self.backToListening() : self.clear()
     }
   }
-  private func backToListening() { settleDown(); open = false; arrange(); buddy.back() }
+  private func backToListening() { settleDown(); if mine { attend(false) }; open = false; arrange(); buddy.back() }
 
   private func ask(_ text: String, _ answers: [String]) {
     question.stringValue = text
@@ -1148,7 +1215,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     if Update.ready && update.waits { add("Update to Glide \(update.found?.version ?? "")…", #selector(menuUpdate), false) }
     menu.addItem(.separator())
     add("Pointer Follows My Mouse", #selector(menuFollow), Settings.follows)
-    add("Keep the Microphone On", #selector(menuTalkItem), ears.on && Settings.talk)
+    add("Voice Mode", #selector(menuTalkItem), Settings.talk)
     menu.addItem(.separator())
     add(Shortcut.quitTitle, #selector(menuQuit), false)
     if Shortcut.works { add("Quit Glide Completely", #selector(menuExit), false) }
@@ -1161,8 +1228,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
   @objc private func menuOpenPanel() { byHover = false; show() }
   @objc private func menuUpdate() { offer() }
   @objc private func menuFollow() { Settings.follows.toggle(); buddy.settle() }
-  @objc private func menuTalkItem() { menuTalk() }
-  private func menuTalk() { Settings.talk = !(ears.on && Settings.talk); if Settings.talk { if !ears.on { talk(true) } } else { talk(false) }; watchSilence() }
+  @objc private func menuTalkItem() { voiceMode(!Settings.talk) }
   @objc private func menuQuit() { onClose() }
   @objc private func menuExit() { NSApp.terminate(nil) }
   func openSettings() { byHover = false; show(.ai) }
@@ -1248,6 +1314,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     if let on = message["detail"] as? Bool { detail = on; arrange(); return }
     if message["shut"] != nil { shut(); return }
     if message["hint"] != nil { hint(); return }
+    if let on = message["voice mode"] as? Bool { voiceMode(on); return }
     if message["lean"] != nil { island.lean(true); return }
     if message["unfold"] != nil { panel.opened = panel.recents.first?.id; return }
     if message["pressed"] != nil { panel.pressed = true; return }

@@ -305,7 +305,7 @@ struct ShortcutPage: View {
     if panel.pressed { return ("That’s it.", .first) }
     if !keys.works { return (keys.clash + (keys.spare ? " Until then, use Control+Option+G." : ""), .alarm) }
     if keys.secret { return ("A password field has the keyboard and hides it from Glide. Until it is closed, use Control+Option+G.", .second) }
-    return ("\(keys.chord.action) to start and stop listening. \(keys.chord.hold) it to talk, and let go to send.", .second)
+    return ("\(keys.chord.action) and say it: it starts when you pause. \(keys.chord.hold) it to talk as long as you like. Twice switches voice mode.", .second)
   }
   var body: some View {
     VStack(spacing: 14) {

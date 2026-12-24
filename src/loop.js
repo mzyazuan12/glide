@@ -176,6 +176,11 @@ function seconds(ms) {
 // Said aloud and turned into words by the computer.
 const SPOKEN = "(These words were spoken. A name may be misheard: go by what fits the screen. If they were clearly not meant for you, change nothing and write done.)";
 
+// A whole sentence that only says yes or no. "Okay" and "right" are said to other
+// people all the time, so they are not enough to allow anything.
+const YES = /^(?:(?:glide|oh|um+)[, ]+)*(?:yes|yeah|yep|yup|sure|allow(?: it| that)?|go ahead|go for it|do it|send it|ja|oui|s[ií])(?:[,.! ]+(?:yes|please|sure|glide|allow(?: it| that)?|go ahead|do it|send it|that['’]?s (?:fine|ok|okay|right)|it['’]?s (?:fine|ok|okay)|of course|thanks))*[.! ]*$/i;
+const NO = /^(?:(?:glide|oh|um+)[, ]+)*(?:no|nope|nah|don['’]?t|do not|not now|nein|non)(?:[,.! ]+(?:no|don['’]?t|do not|do it|do that|send it|allow it|allow that|please|glide|thanks|thank you|stop))*[.! ]*$/i;
+
 class LiveControlSession {
   // tasks: a LiveTasks store (tasks.js); judge: the safety check (safety.js).
   constructor({ desk, model, options = {}, tasks = null, judge = null, onEvent = () => {}, now = () => Date.now(), readImage = (file) => fs.promises.readFile(file) }) {
@@ -247,6 +252,7 @@ class LiveControlSession {
   steer(text, { spoken = false } = {}) {
     const said = String(text || "").trim();
     if (!said) { this.compose(false); return; }
+    if (this.allow(said)) return;
     this.steering.push(said);
     if (this.steering.length > 10) this.steering.shift();
     this.tasks?.log(this.taskId, "user", said);
@@ -260,6 +266,17 @@ class LiveControlSession {
     this.#interrupt();
     this.compose(false);
     this.#emit({ type: "status", status: "steered", message: `Steered: ${said.slice(0, 80)}` });
+  }
+
+  // "Yes" or "no" while a click waits for it. False when nothing waits or it is
+  // something else, which then goes on as a change of the task.
+  allow(text) {
+    const yes = YES.test(text), no = NO.test(text);
+    if (!this.approving || typeof this.desk.decide !== "function" || (!yes && !no)) return false;
+    this.approving = false;
+    this.tasks?.log(this.taskId, "user", text);
+    void this.desk.decide(yes);
+    return true;
   }
 
   // Something for after the current task. Returns the task, or null.
@@ -1773,7 +1790,9 @@ class LiveControlSession {
     if (said !== "stop") return { ok: true };
     const question = `Allow Glide to ${act} "${name}"?${reason ? ` ${reason}` : ""}`;
     this.#emit({ type: "status", status: "approval", message: question });
+    this.approving = true;
     const answer = await this.desk.review({ x: point.x, y: point.y, ms: this.options.approveMs, label: question, approve: true });
+    this.approving = false;
     // The card takes the pointer off the control, and the user may have moved it.
     if (act === "click" && Number.isFinite(answer?.pointer?.x)) this.pointer = { x: answer.pointer.x, y: answer.pointer.y };
     if (answer?.ok) return { ok: true, allowed: { point, label } };

@@ -4049,6 +4049,13 @@ static void handleLine(NSData *line) {
   }
   if ([op isEqualToString:@"arm"]) { atomic_store(&gArmed, [request[@"on"] boolValue]); liveReply(request[@"id"], YES, nil, nil, nil); return; }
   if ([op isEqualToString:@"cancel"]) { liveCancel(); liveReply(request[@"id"], YES, nil, nil, nil); return; }
+  // The answer to an open question was spoken: the same as its keys.
+  if ([op isEqualToString:@"decide"]) {
+    int expected = 1;
+    BOOL taken = atomic_compare_exchange_strong(&gReviewState, &expected, [request[@"yes"] isEqual:@YES] ? 2 : 3);
+    liveReply(request[@"id"], taken, taken ? nil : @"no_question", taken ? nil : @"Nothing is being asked.", nil);
+    return;
+  }
   if ([op isEqualToString:@"config"]) {
     if (request[@"textDelayUs"]) {
       useconds_t delay = (useconds_t)fmax(0, fmin(20000, numberField(request, @"textDelayUs", 250)));

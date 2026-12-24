@@ -16,7 +16,7 @@ const { createModel } = require("./model");
 const { findAgents } = require("./agents");
 const { LiveTasks } = require("./tasks");
 const { Hands, Reflex } = require("./hands");
-const { knows, summary } = require("./reflex");
+const { meant, knows, summary } = require("./reflex");
 const { Connections } = require("./connect");
 const { questionInProgress } = require("./answers");
 const { launchRequest } = require("./launch");
@@ -28,10 +28,15 @@ const UNFINISHED_MS = 1500; // more patience when it clearly goes on
 const DICTATION_MS = 520; // room to breathe during longer messages
 const STILL_MS = 1300;      // no new word for this long: the sentence is over, whatever else can be heard
 const RUN_SECONDS = 300;
+const FOLLOW_MS = 20000;    // this long after a task a few words more belong to it
 
 const STOP = /^(?:(?:ok(?:ay)?|no|wait|please|glide|hey)[, ]+)*(?:stop|cancel|abort|quit|halt|never ?mind|forget it)(?: (?:it|that|this|now|everything|glide|please))*$/i;
 const FILLER = /^(?:u+h+|u+m+|h+m+|mm+-?h*m*|ah+|oh+|er+|ok(?:ay)?|yeah|right|alright|thanks?(?: you)?|cool|nice|good|great)$/i;
 const UNFINISHED = /(?:[,:;…]|\b(?:and|or|but|then|to|the|a|an|of|in|on|at|for|with|from|my|your|this|that|into|called|named|um+|uh+|so|because|if|when))$/i;
+
+// "Turn off voice mode", "stop listening": true, false or null.
+const MODE = /^(?:(?:hey|ok(?:ay)?|glide|please|can you|could you)[, ]+)*(?:(turn on|start|enable|switch on)|(turn off|stop|end|exit|leave|disable|switch off|quit)) (?:the )?(?:voice mode|listening(?: to me)?)(?:[, ]+(?:please|now|glide|thanks))*$/i;
+const voiceMode = (text) => { const [, on, off] = MODE.exec(plain(text)) || []; return on ? true : off ? false : null; };
 
 const plain = (text) => String(text || "").replace(/[.!?。！？]+$/u, "").trim();
 const isStop = (text) => STOP.test(plain(text));
@@ -112,7 +117,8 @@ class Bar {
       case "connections_key": void this.#apps(async () => { this.connections.setKey(message.key); await this.connections.refresh(); }); break;
       case "connect": void this.#apps(() => this.connections.connect(message.app, (url) => this.hands?.request({ op: "address", url }, 15000))); break;
       case "disconnect": void this.#apps(() => this.connections.disconnect(message.app)); break;
-      case "voice": this.#voice(message.on === true); break;
+      case "voice": if (message.always !== undefined) this.always = message.always === true; this.#voice(message.on === true); break;
+      case "attend": this.attending = message.on !== false; break; // the shortcut was pressed in voice mode: the next words are for Glide
       case "words": this.#heard(message); break;
       case "settled": this.#settled(message.text); break;
       case "quiet": this.#reset(); if (this.listening) this.host?.stop(); break; // the microphone was switched off
@@ -153,6 +159,7 @@ class Bar {
     this.guess = "";
     this.nextGuess = null;
     this.closing = false;
+    this.sure = this.attending = false;
     this.reflex?.stop();
     this.reflex = null;
   }
@@ -164,7 +171,7 @@ class Bar {
     this.clearTimer(this.timer);
     this.timer = null;
     this.#stillness();
-    if (on) { if (!this.running) { this.host?.prewarm(); this.#listenAlong(); } return; }
+    if (on) { if (!this.running && !this.always) { this.host?.prewarm(); this.#listenAlong(); } return; }
     this.#wait(wasTalking);
   }
 
@@ -261,10 +268,21 @@ class Bar {
     void this.#run(task, { spoken, shown: words });
   }
 
+  // In voice mode: is this sentence for Glide at all? Once it is, it stays so.
+  #forMe(words, whole = false) {
+    if (!this.always || this.asking || this.attending || this.sure || this.listening || isStop(words)) return true;
+    if (!meant(words, { whole, following: this.running || this.now() - (this.endedAt ?? -Infinity) < FOLLOW_MS })) return false;
+    this.sure = true;
+    this.host?.prewarm();
+    this.send({ type: "meant" });
+    return true;
+  }
+
   // A run that only got ready is not needed after all.
   #quietly() { if (this.listening) { this.listening = false; this.unneeded = true; this.host.stop(); } }
 
   #ended(result) {
+    this.endedAt = this.now();
     this.send({
       type: "state", state: "finished", outcome: result.status, text: result.summary || "", code: result.code || "",
       seconds: result.timing ? Math.round(result.timing.elapsedMs / 100) / 10 : null, actions: result.timing?.actions ?? null,
@@ -280,9 +298,10 @@ class Bar {
     const words = this.words;
     if (!words || words === before) return;
     this.#stillness();
-    this.host?.expect?.(words);
-    const reflex = this.#listenAlong();
-    if (reflex) {
+    const mine = this.#forMe(words);
+    if (mine) this.host?.expect?.(words);
+    const reflex = mine && this.#listenAlong();
+    if (!mine) { /* somebody talks to somebody else */ } else if (reflex) {
       const { rest } = reflex.heard(words);
       if (this.listening) { if (rest) this.host.hear(Bar.left(words, { rest, ran: reflex.done })); }
       else if (!this.running && wordCount(rest) >= EARLY_WORDS && !isStop(words) && !isFiller(words) && !questionInProgress(words) && !knows(words)) void this.#run(Bar.left(words, { rest, ran: reflex.done }), { listening: true });
@@ -315,6 +334,7 @@ class Bar {
     if (!words) { if (this.listening) { this.listening = false; this.host.stop(); } return; } // it was no speech after all
     // Somebody went on talking while the sentence was being closed.
     if (this.talking && !this.over) { this.send({ type: "kept", text: this.kept }); return; }
+    if (!this.#forMe(words, true)) { this.#reset(); this.send({ type: "clear" }); return; }
     const { reflex } = this; // it knows what is done already
     this.reflex = null;
     this.#reset();
@@ -324,6 +344,9 @@ class Bar {
 
   #spoken(words) {
     if (this.asking && !/^(?:stop|cancel)/i.test(words)) { this.#answer(words, { spoken: true }); return; }
+    if (this.running && !this.listening && this.host?.allow?.(words)) { this.send({ type: "state", state: "running" }); return; }
+    const mode = voiceMode(words);
+    if (mode !== null && (!this.running || this.listening)) { this.#quietly(); this.reflex?.stop(); this.reflex = null; this.send({ type: "clear" }); this.send({ type: "voice_mode", on: mode }); return; }
     if (isStop(words)) { this.local?.stop(); this.reflex?.stop(); this.reflex = null; this.host?.stop(); this.send({ type: "clear" }); return; }
     if (this.hands && !isFiller(words) && (!this.running || this.listening)) { void this.#go(words, { spoken: true }); return; }
     if (this.listening) { this.listening = false; this.spoken = true; this.host.hear(words, { final: true, spoken: true }); this.send({ type: "state", state: "running", task: words, spoken: true }); return; }
@@ -400,7 +423,7 @@ function realHost(message, onEvent, connections = null) {
     helperPath: () => message.helper || path.join(__dirname, "..", "bin", "livedesk"),
     createModel: () => model,
     excludePids: () => (message.pid ? [message.pid] : []), // Glide itself is never in the picture
-    capture: { agentCursor: false, tellCursor: true, maxEdge: 1280 }, // the app draws the pointer
+    capture: { agentCursor: false, tellCursor: true, maxEdge: 1280, ...(/^#[\da-f]{6}$/i.test(message.color || "") ? { cursorColor: message.color } : {}) }, // the app draws the pointer
     tasks: new LiveTasks({ file: path.join(home, "tasks.json") }),
     getSettings: () => ({ liveInstructions: message.instructions || "", quickLaunch: true, livePointerSpeed: "fast", connections }),
   });
@@ -442,4 +465,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { Bar, stepText, isStop, isFiller, isUnfinished };
+module.exports = { Bar, stepText, isStop, isFiller, isUnfinished, voiceMode };
