@@ -46,7 +46,11 @@ const GRAMMAR_HELP = [
   "text LITERAL          type the rest of the line exactly (\\n for Enter, \\t for Tab)",
   "paste LITERAL         put long text in at once through the clipboard; fails when the app did not take it",
   `system NAME           a macOS shortcut by name: ${SYSTEM_SHORTCUTS.slice(0, 9).join(", ")}…`,
-  "open NAME             open an app by its name and bring it to the front",
+  "open NAME             open an app, a web address, a file or folder, or a settings page: open Notes, open https://apple.com, open ~/Downloads, open wallpaper settings. A web address can name the browser: open https://apple.com in Safari",
+  "run COMMAND           a Terminal command (zsh, in the home folder), without opening Terminal. What it prints comes with the next picture. rm moves to the Trash; cp and mv never replace a file",
+  "fetch ADDRESS         the words of a web page, read without opening it; they come with the next picture",
+  "image WORDS           finds a good free photo of that on the web and saves it; the next picture says where",
+  "wallpaper WORDS       sets the desktop picture to one it finds for one to four telling words (London rain); or: wallpaper FILE, wallpaper old (the one from before)",
   "window PLACE          the front window: left, right, top, bottom, topleft, topright, bottomleft, bottomright, leftthird, middlethird, rightthird, full, center, minimize, close, fullscreen, or X1,Y1 X2,Y2",
   "sleep MS              wait",
   "wait until T          wait until monotonic time T (seconds, from the message header)",
@@ -297,8 +301,23 @@ function parseLine(line, { picture = null } = {}) {
       return { kind: "motion", on: /^on$/i.test(restRaw.trim()) };
     case "open": case "launch": {
       const name = restRaw.trim().replace(/^"(.*)"$/, "$1").replace(/\.app$/i, "");
-      if (!name || name.length > 80 || /^[-.~]|[\/:]/.test(name)) return { error: "open takes the name of an app. For a web page, use the browser's address bar (key cmd+l)." };
+      const web = /^((?:https?:\/\/|(?:[\w-]+\.)+[a-z]{2,}(?=[\/?#\s]|$))\S*)(?:\s+in\s+(.+))?$/i.exec(name);
+      if (/^[\w -]+\.(?:txt|rtf|md|pdf|docx?|xlsx?|pptx?|csv|png|jpe?g|gif|heic|webp|mp[34]|m4a|wav|mov|zip|dmg|json|js|py|html?|pages|numbers|key)$/i.test(name)) return { error: "open needs the whole path of a file, such as ~/Downloads/file.pdf. Find it with run mdfind -name." };
+      if (web && !/\.app$/i.test(web[1])) return { kind: "action", op: "open", name: web[1], url: /^https?:/i.test(web[1]) ? web[1] : `https://${web[1]}`, ...(web[2] ? { with: web[2].trim() } : {}) };
+      if (/^x-apple\.systempreferences:[\w.:?&=%-]+$/i.test(name)) return { kind: "action", op: "open", name, url: name };
+      if (/^(?:~|\/)/.test(name) && name.length < 500) return { kind: "action", op: "open", name, file: name };
+      if (!name || name.length > 80 || /^[-.~]|[\/:]/.test(name)) return { error: "open takes an app, a web address, a file or a settings page." };
       return { kind: "action", op: "open", name };
+    }
+    case "run": {
+      const command = restRaw.trim().replace(/^`+(.*?)`+$/, "$1");
+      return command && command.length < 4000 ? { kind: "action", op: "run", command } : { error: "run takes one command on one line." };
+    }
+    case "fetch":
+      return /^\S{4,2000}$/.test(restRaw.trim()) ? { kind: "action", op: "fetch", url: restRaw.trim() } : { error: "fetch takes one web address." };
+    case "image": case "wallpaper": {
+      const what = restRaw.trim().replace(/^"(.*)"$/, "$1");
+      return what && what.length < 500 ? { kind: "action", op: verb, what } : { error: `${verb} needs words for what should be on the picture.` };
     }
     case "read":
       return { kind: "action", op: "read", words: restRaw.trim().slice(0, 80) };

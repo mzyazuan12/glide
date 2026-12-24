@@ -49,6 +49,8 @@ const pauseFor = words => {
   return PAUSE_MS;
 };
 const wordCount = (text) => (String(text || "").match(/[\p{L}\p{N}]+/gu) || []).length;
+// "claude-code:haiku" the way its maker writes it.
+const modelName = (spec) => { const name = String(spec || "").split(":").pop().split("/").pop().replace(/[-_]+/g, " ").trim(); return name && /^claude|^anthropic/i.test(spec) && !/claude/i.test(name) ? `Claude ${name.charAt(0).toUpperCase()}${name.slice(1)}` : name.replace(/\bgpt\b/i, "GPT").replace(/^[a-z]/, (letter) => letter.toUpperCase()); };
 const joined = (a, b) => (a && b && !/\s$/.test(a) && !/^\s/.test(b) && /[\p{Script=Latin}\d.,!?]$/u.test(a) ? `${a} ${b}` : `${a}${b}`);
 
 const KEY_NAMES = { cmd: "⌘", command: "⌘", shift: "⇧", alt: "⌥", option: "⌥", opt: "⌥", ctrl: "⌃", control: "⌃", return: "↩", enter: "↩", tab: "⇥", escape: "esc", esc: "esc", delete: "⌫", backspace: "⌫", space: "space", up: "↑", down: "↓", left: "←", right: "→" };
@@ -68,7 +70,7 @@ function stepText(line) {
     case "text": case "paste": return words ? `Type “${short}”` : "Type";
     case "open": return words ? `Open ${short}` : "Open";
     case "key": case "hold": return `Press ${words.split(" ")[0].split("+").map((key) => KEY_NAMES[key.toLowerCase()] || key.toUpperCase()).join("")}`;
-    case "read": case "inspect": case "peek": return "Look closer";
+    case "read": case "inspect": case "peek": return "Look closer"; // run, fetch, image and wallpaper say it themselves, before they begin
     case "wait": case "sleep": return "Wait";
     default: return "";
   }
@@ -85,6 +87,8 @@ class Bar {
     this.host = null;
     this.hands = createHands?.() || null; // plain Mac work, without a model (hands.js)
     this.hands?.on?.("cursor", (at) => this.send({ type: "cursor", ...at }));
+    // Something that takes a moment: say what, once the sentence is over.
+    this.hands?.on?.("work", (text) => { if (this.local) { this.send({ type: "state", state: "running", task: this.local.words || "", spoken: this.local.spoken === true }); this.send({ type: "step", text }); } });
     this.connections = connections; // apps through Composio (connect.js)
     this.suggested = new Set();
     this.reflex = null;     // what the hands make of the sentence that is being said
@@ -135,6 +139,7 @@ class Bar {
     this.host?.dispose();
     this.host = null;
     this.setupError = "";
+    this.modelName = modelName(message.model);
     try { this.host = this.createHost(message, (event) => this.#event(event)); } catch (error) { this.setupError = String(error?.message || error); }
     this.send({ type: "ready", error: this.setupError });
   }
@@ -239,12 +244,14 @@ class Bar {
   // A request is complete. The hands finish their part first, and a model is
   // asked only when something is left that needs one.
   async #go(words, { spoken = false } = {}) {
-    const said = knows(words);
+    const said = knows(words, { model: this.modelName });
     if (said) { this.reflex?.stop(); this.reflex = null; this.#quietly(); this.send({ type: "state", state: "running", task: words, spoken }); this.#ended({ status: "done", summary: said, timing: { elapsedMs: 0, actions: 0 } }); return; }
     const before = this.local;
     const reflex = this.reflex || this.#listenAlong();
     this.reflex = null;
     this.local = reflex;
+    reflex.words = words;
+    reflex.spoken = spoken;
     const begun = this.now();
     if (before) await before.chain;
     const result = await reflex.finish(words, { spoken });
@@ -410,7 +417,7 @@ class Bar {
     else if (event.type === "status" && event.status === "answered") { if (this.asking) { this.asking = false; this.send({ type: "state", state: "running" }); } }
     else if (event.type === "tasks") this.send({ type: "tasks", waiting: event.tasks.filter((task) => task.state === "queued").map((task) => task.title) });
     else if (event.type === "status" && event.status === "approval") this.send({ type: "state", state: "asking", text: event.message });
-    else if (event.type === "status" && ["review", "queued", "next_task", "recording_failed", "player"].includes(event.status)) this.send({ type: "step", text: event.message });
+    else if (event.type === "status" && ["work", "review", "queued", "next_task", "recording_failed", "player"].includes(event.status)) this.send({ type: "step", text: event.message });
   }
 
   dispose() { this.#reset(); this.local?.stop(); this.hands?.stop(); this.host?.dispose(); this.host = null; }
@@ -425,7 +432,7 @@ function realHost(message, onEvent, connections = null) {
     excludePids: () => (message.pid ? [message.pid] : []), // Glide itself is never in the picture
     capture: { agentCursor: false, tellCursor: true, maxEdge: 1280, ...(/^#[\da-f]{6}$/i.test(message.color || "") ? { cursorColor: message.color } : {}) }, // the app draws the pointer
     tasks: new LiveTasks({ file: path.join(home, "tasks.json") }),
-    getSettings: () => ({ liveInstructions: message.instructions || "", quickLaunch: true, livePointerSpeed: "fast", connections }),
+    getSettings: () => ({ liveInstructions: message.instructions || "", quickLaunch: true, livePointerSpeed: "fast", terminal: message.terminal || "ask", connections }),
   });
   host.onEvent(onEvent);
   // A synthetic blue square tests vision without sharing the desktop.

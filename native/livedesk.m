@@ -4035,6 +4035,25 @@ static void volumeWork(NSDictionary *request) {
   liveReply(request[@"id"], status == noErr, status == noErr ? nil : @"no_volume", status == noErr ? nil : @"This sound output has no volume Glide can set.", @{ @"volume": @(lroundf(now * 100)) });
 }
 
+// The desktop picture of every screen: {"path":FILE} sets it, without a path it
+// only says what is there.
+static void wallpaperWork(NSDictionary *request) {
+  id requestId = request[@"id"];
+  NSString *path = [request[@"path"] isKindOfClass:NSString.class] ? request[@"path"] : @"";
+  dispatch_async(dispatch_get_main_queue(), ^{
+    NSWorkspace *space = NSWorkspace.sharedWorkspace;
+    NSError *error = nil;
+    if (path.length) {
+      if (![[NSImage alloc] initWithContentsOfFile:path].isValid) { liveReply(requestId, NO, @"no_picture", @"That file is no picture macOS can show.", nil); return; }
+      NSDictionary *fill = @{ NSWorkspaceDesktopImageScalingKey: @(NSImageScaleProportionallyUpOrDown), NSWorkspaceDesktopImageAllowClippingKey: @YES };
+      for (NSScreen *screen in NSScreen.screens) if (![space setDesktopImageURL:[NSURL fileURLWithPath:path] forScreen:screen options:fill error:&error]) break;
+    }
+    NSMutableArray *paths = [NSMutableArray array];
+    for (NSScreen *screen in NSScreen.screens) [paths addObject:[space desktopImageURLForScreen:screen].path ?: @""];
+    liveReply(requestId, !error, error ? @"wallpaper" : nil, error.localizedDescription, @{ @"paths": paths });
+  });
+}
+
 static void handleLine(NSData *line) {
   NSDictionary *request = [NSJSONSerialization JSONObjectWithData:line options:0 error:nil];
   if (![request isKindOfClass:[NSDictionary class]] || ![request[@"op"] isKindOfClass:[NSString class]]) {
@@ -4090,6 +4109,7 @@ static void handleLine(NSData *line) {
   if ([op isEqualToString:@"address"]) { openAddress(request); return; }
   if ([op isEqualToString:@"media"]) { mediaKey(request); return; }
   if ([op isEqualToString:@"volume"]) { volumeWork(request); return; }
+  if ([op isEqualToString:@"wallpaper"]) { wallpaperWork(request); return; }
   if ([op isEqualToString:@"window"]) { dispatch_async(gAXQueue, ^{ @autoreleasepool { windowPlace(request); } }); return; }
   if ([op isEqualToString:@"captureKeys"]) { captureKeys(request[@"id"], [request[@"on"] boolValue]); return; }
   if ([op isEqualToString:@"activateLast"]) {

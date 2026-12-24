@@ -67,7 +67,7 @@ test("a summary reads like a sentence", () => {
   assert.equal(summary(["Opened Notes"]), "Opened Notes.");
   assert.equal(summary(["Opened Notes", "Made a new note"]), "Opened Notes and made a new note.");
   assert.equal(summary(["Opened A", "Opened B", "Closed the tab"]), "Opened A, opened B and closed the tab.");
-  assert.match(knows("Hey Glide, what time is it?", new Date(2026, 0, 1, 15, 4)), /3:04/);
+  assert.match(knows("Hey Glide, what time is it?", { now: new Date(2026, 0, 1, 15, 4) }), /3:04/);
 });
 
 // Hands that take as long as the real ones and write down what they did.

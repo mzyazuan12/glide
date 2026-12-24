@@ -76,8 +76,15 @@ test("grammar: the new commands", () => {
   assert.deepEqual(read("key show_desktop"), { kind: "action", op: "system", name: "show_desktop" });
   assert.match(read("system make coffee").error, /Unknown system shortcut/);
   assert.deepEqual(read("open Visual Studio Code"), { kind: "action", op: "open", name: "Visual Studio Code" });
-  assert.match(read("open https://example.com").error, /address bar/);
-  assert.match(read("open ../../bin/sh").error, /name of an app/);
+  assert.deepEqual(read("open https://example.com/a?b=1"), { kind: "action", op: "open", name: "https://example.com/a?b=1", url: "https://example.com/a?b=1" });
+  assert.deepEqual(read("open example.com in Google Chrome"), { kind: "action", op: "open", name: "example.com", url: "https://example.com", with: "Google Chrome" });
+  assert.deepEqual(read("open ~/Downloads"), { kind: "action", op: "open", name: "~/Downloads", file: "~/Downloads" });
+  assert.match(read("open ../../bin/sh").error, /open takes an app/);
+  assert.match(read("open report.pdf").error, /whole path/);
+  assert.match(read("open javascript:alert(1)").error, /open takes an app/);
+  assert.deepEqual(read("run ls -la ~/Downloads | head"), { kind: "action", op: "run", command: "ls -la ~/Downloads | head" });
+  assert.deepEqual(read("wallpaper a mountain lake"), { kind: "action", op: "wallpaper", what: "a mountain lake" });
+  assert.match(read("fetch two words").error, /one web address/);
   assert.deepEqual(read("paste two\\nlines"), { kind: "action", op: "paste", text: "two\nlines" });
   assert.deepEqual(read("inspect 200,50 100,10"), { kind: "action", op: "inspect", area: { x: 100, y: 10, w: 100, h: 40 } });
   assert.deepEqual(read("inspect"), { kind: "action", op: "inspect", area: null });

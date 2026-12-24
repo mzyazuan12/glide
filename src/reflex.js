@@ -50,6 +50,8 @@ const PANES = {
   focus: "com.apple.Focus-Settings.extension", general: "com.apple.systempreferences.GeneralSettings", appearance: "com.apple.Appearance-Settings.extension", accessibility: "com.apple.Accessibility-Settings.extension", privacy: "com.apple.settings.PrivacySecurity.extension", "privacy and security": "com.apple.settings.PrivacySecurity.extension",
   keyboard: "com.apple.Keyboard-Settings.extension", trackpad: "com.apple.Trackpad-Settings.extension", mouse: "com.apple.Mouse-Settings.extension", wallpaper: "com.apple.Wallpaper-Settings.extension", storage: "com.apple.settings.Storage", "software update": "com.apple.Software-Update-Settings.extension", dock: "com.apple.Desktop-Settings.extension", "desktop and dock": "com.apple.Desktop-Settings.extension",
 };
+// "wallpaper settings" -> its address, or null.
+const paneNamed = (said) => { const name = /^(?:the |my )?(.+?) settings$/.exec(low(said))?.[1]; return name && Object.hasOwn(PANES, name) ? `x-apple.systempreferences:${PANES[name]}` : null; };
 const DOMAIN = /^(?:https?:\/\/)?((?:[a-z0-9-]+\.)+(?:com|org|net|io|ai|dev|app|co|edu|gov|tv|gg|me|us|uk|ca|de|fr|es|it|nl|in|au|jp|xyz|so|to|sh|info|tech|design|store|shop|news))(\/\S*)?$/;
 
 // The apps on this Mac, by the name somebody says.
@@ -127,7 +129,7 @@ const THINK = /\b(?:if|unless|whether|except|instead|but|or|don't|do not|doesn't
 // or Glide's name is meant for it; "we had lunch at the lake" is not. Right after a
 // task a few more words are enough ("no, the other one").
 const VERB_FIRST = new RegExp(`^(?:${VERBS}|use|keep|pick|choose|fix|try|count|compare|convert|calculate|finish|clear|empty|connect|join|restart|shut down|begin|edit|crop|replace|highlight|label|tag|mark|attach|share|post|print|export|import|install|look for|look at|get|give|let me|remember|note|dim|raise|lower|increase|decrease|don['’]?t)\\b`, "i");
-const ASKS = /^(?:what|what['’]?s|where|where['’]?s|when|who|who['’]?s|why|how|how['’]?s|which|is|are|am|do|does|did|can|could|would|will|should|has|have|let['’]?s|i (?:want|need|would like)|i['’]d like)\b/i;
+const ASKS = /^(?:what|what['’]?s|where|where['’]?s|when|who|who['’]?s|why|how|how['’]?s|which|is|are|am|do|does|did|can|could|would|will|should(?= i\b)|has|have|let['’]?s|i (?:want|need|would like)|i['’]d like)\b/i;
 const FOLLOWS = /^(?:no|nope|yes|yeah|yep|sure|allow|go ahead|do it|and|also|then|now|again|another|the other|instead|wait|actually|not|the same|same|one more|more|less|bigger|smaller|louder|quieter|back|next|previous|that one|this one|it)\b/i;
 // Questions people ask each other: "how are you", "do you want tea", "are we late".
 const PEOPLE = /^(?:\S+\s+){0,4}?(?:you|your|you're|yours|we|we're|us|our|he|he's|she|she's|they|they're|him|her|them)\b/i;
@@ -161,12 +163,44 @@ const cap = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 const NUMBERS = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90, hundred: 100 };
 const number = (word) => { const w = low(word).replace(/ ?(?:percent|%)$/, ""); if (/^\d{1,3}$/.test(w)) return Number(w); if (Object.hasOwn(NUMBERS, w)) return NUMBERS[w]; const [a, b] = w.split(/[ -]/); return NUMBERS[a] >= 20 && NUMBERS[b] < 10 ? NUMBERS[a] + NUMBERS[b] : null; };
 
-const did = (key, say, steps, early = false) => ({ key, say, steps, early });
+const did = (key, say, steps, early = false, more = {}) => ({ key, say, steps, early, ...more });
 const press = (key, say, combo, times = 1) => did(key, say, Array.from({ length: times }, () => ({ key: combo })));
+
+// What somebody wants on the desktop: { what } to look for, "" for anything nice,
+// "old" for the one before. Null when it is no such request, or one that needs
+// eyes: "this picture", "my dog", "the one I downloaded".
+const WALL = "(?:(?:desktop|screen|mac|computer) )?(?:wall ?papers?|back ?drops?|backgrounds?)(?: (?:picture|image|photo))?|desktop (?:picture|image|photo)";
+const WALLS = [
+  [new RegExp(`^(?:change|set|switch|make|turn|update|replace|swap) (?:the |my |this )?(?:current )?(?:mac'?s? |computer'?s? )?(?:${WALL})(?: (?:on|of) (?:this|my|the) (?:mac|computer|laptop|desktop))?(?: (?:in)?to(?: be)?| as| with| for)? (.+)$`), 1],
+  [new RegExp(`^(?:set|make|put|use|get|find|give|show|i want|have) (?:me )?(.+?) (?:as|for|on|to be|into)(?: (?:the|my|a))? (?:new )?(?:${WALL})$`), 1],
+  [new RegExp(`^(?:make|turn) (.+?) (?:into )?(?:my|the) (?:new )?(?:${WALL})$`), 1],
+  [new RegExp(`^(?:set|put|use|get|find|give|make|download|i want|have|choose|pick)(?: me)?(?: up)? (?:an? |some |the )?(.+?) (?:${WALL})$`), 1],
+  [new RegExp(`^(?:change|switch|update|replace|swap|refresh) (?:the |my |this )?(?:current )?(?:${WALL})(?: (?:on|of) (?:this|my|the) (?:mac|computer|laptop|desktop))?$`), 0],
+  [new RegExp(`^(?:set|put|use|get|find|give|choose|pick|i want)(?: me)? (?:an?|another|some) (?:${WALL})$`), 0],
+];
+const OLD = new RegExp(`^(?:(?:change|put|switch|set|bring|get|give|go|turn) (?:me )?(?:back )?(?:to )?(?:the |my )?(?:old|previous|last|original) (?:${WALL})(?: back)?|(?:change|put|switch|set|bring|turn) (?:the |my )?(?:old )?(?:${WALL}) back(?: to .*)?|(?:undo|restore|bring back) (?:the |my )?(?:old |previous |original )?(?:${WALL})(?: change)?|(?:put|bring|change|switch) (?:the |my )?(?:old|previous|last) one back)$`);
+function wallpaper(said, again) {
+  // "The background" alone may be the one of a slide or a photo.
+  if (!again && !/wall ?paper|desktop|\b(?:screen|mac|computer)(?:'?s)? (?:background|backdrop)/.test(said)) return null;
+  if (OLD.test(said) && (/wall|back ?ground|desktop|drop/.test(said) || again)) return { what: "old" };
+  if (again && /^(?:(?:show|give|get|find|try|pick|do)(?: me)? )?(?:another|a different|a new|the next|a better)(?: (?:one|picture|image|photo|wall ?paper))?$|^(?:change|switch) it(?: again)?$|^(?:next|again)(?: one)?$/.test(said)) return { what: "" , more: true };
+  for (const [rule, at] of WALLS) {
+    const m = rule.exec(said);
+    if (!m) continue;
+    let what = (at ? m[at] : "").replace(/^(?:(?:something|anything) (?:with |like |of )?|(?:an?|the|some) )/, "")
+      .replace(/^(?:(?:really |very )?(?:nice|cool|beautiful|good|pretty|random|different|new|other|great|awesome|better|hd|4k|high quality|high resolution)[ ,]*)+/, "")
+      .replace(/^(?:picture|photo|image|photograph|pic|wall ?paper|one)s?(?: (?:of|with|showing|from)(?: (?:an?|the|some))?|$) ?/, "").replace(/ (?:picture|photo|image|pic|one)s?$/, "").trim();
+    if (!at && /another|different/.test(said)) return { what: "", more: true };
+    if (/^(?:else|other|different|it|something|anything|whatever|random)?$/.test(what)) return { what: "" };
+    if (/\b(?:this|that|these|those|my|your|his|her|their|our|it|here|latest|last|newest|same|same one|first|second|downloaded|saved|selected|screenshot|file|folder|from|if|every|each|when|generate|draw|video|live|dynamic|settings?|or|not)\b/.test(what) || what.length > 60 || what.split(" ").length > 8 || /^(?:where|how|why|what)\b/.test(what)) return null;
+    return { what };
+  }
+  return null;
+}
 
 // One part, or null when it is not plain Mac work. `front`: the app the part
 // before leaves in front, or the one that is there.
-function readPart(raw, { apps, front = "", spoken = false }) {
+function readPart(raw, { apps, front = "", spoken = false, site = "", again = false }) {
   const text = strip(raw), said = low(text);
   if (!said || said.length > 160) return null;
   let m;
@@ -179,11 +213,19 @@ function readPart(raw, { apps, front = "", spoken = false }) {
   }
   if ((m = /^(?:type|enter) (?:in |out )?(?:the (?:words?|text) )?["“]?(.+?)["”]?$/i.exec(text)) && !/\b(?:my|his|her|their|password|about|essay|something|e-?mail|address)\b/i.test(m[1])) return did(`type ${low(m[1])}`, `Typed “${m[1]}”`, [{ text: m[1] }]);
 
+  const wall = wallpaper(said, again);
+  if (wall) {
+    const { what, more } = wall, at = low(text).indexOf(what), article = /\b(an?|the) $/.exec(said.slice(0, Math.max(0, said.indexOf(what))))?.[0] || "";
+    const shown = `${article}${at < 0 ? what : text.slice(at, at + what.length)}`;
+    return did(`wallpaper ${what}${more ? " more" : ""}`, what === "old" ? "Put your old wallpaper back" : what ? `Changed your wallpaper to ${shown}` : "Changed your wallpaper", [{ wallpaper: what, more: Boolean(more), shown }]);
+  }
+
   // Searching: everything after it is what is searched.
   if ((m = /^(?:search|look up|google|find)(?: (?:on |in |the )?(google|youtube|you tube|amazon|wikipedia|github|reddit|twitter|google maps|maps|google images|spotify|ebay|web|internet)(?= for ))? (?:for )?(.+?)(?: (?:on|in) (?:the )?(google|youtube|you tube|amazon|wikipedia|github|reddit|twitter|x|google maps|maps|google images|spotify|ebay|web|internet))?$/i.exec(text)) && (/^(?:search|google|look up)/i.test(text) || m[1] || m[3])) {
-    const place = low(m[1] || m[3] || "google"), where = Object.hasOwn(SEARCHES, place) ? place : "google", what = m[2].replace(/^for /i, "");
-    if (!m[1] && !m[3] && (front && !BROWSERS.test(front) && !/^google/i.test(text) || /^(?:this|it|here|that|my|for my)\b/i.test(what))) return null; // maybe a search inside this app
-    return did(`search ${where} ${low(what)}`, `Searched ${where === "google" ? "Google" : cap(where)} for “${what}”`, [{ url: SEARCHES[where] + encodeURIComponent(what) }]);
+    const onSite = !m[1] && !m[3] && Object.keys(SEARCHES).find((name) => SITES[name] && site === `https://${SITES[name]}`);
+    const place = low(m[1] || m[3] || onSite || "google"), where = Object.hasOwn(SEARCHES, place) ? place : "google", what = m[2].replace(/^for /i, "");
+    if (!m[1] && !m[3] && !onSite && (front && !BROWSERS.test(front) && !/^google/i.test(text) || /^(?:this|it|here|that|my|for my)\b/i.test(what))) return null; // maybe a search inside this app
+    return did(`search ${where} ${low(what)}`, `Searched ${where === "google" ? "Google" : cap(where)} for “${what}”`, [{ url: SEARCHES[where] + encodeURIComponent(what) }], false, onSite ? { on: site } : {});
   }
 
   if (THINK.test(said.replace(/\b(?:select all|close all|all the way)\b/g, ""))) return null;
@@ -228,7 +270,10 @@ function readPart(raw, { apps, front = "", spoken = false }) {
   for (const [rule, make] of plain) if ((m = rule.exec(said))) return make(m);
 
   if ((m = /^(?:open|launch|start|bring up|pull up|go (?:back )?to|switch (?:back )?to|show(?: me)?|visit|navigate to)(?: up)? (.+)$/.exec(said))) {
-    const [, target, inside] = /^(.+?)(?: (?:in|on|with|using) (?:the |my )?(.+))?$/.exec(m[1]);
+    let [, target, inside] = /^(.+?)(?: (?:in|on|with|using) (?:the |my )?(.+))?$/.exec(m[1]);
+    // "Instagram and Chrome": that is how "in Chrome" is often heard.
+    const heard = !inside && /^(.+?) (?:and|an|end) (?:the |my )?(.+)$/.exec(target);
+    if (heard && siteNamed(heard[1]) && !appNamed(heard[1], apps) && BROWSERS.test(appNamed(heard[2], apps) || "")) [target, inside] = [heard[1], heard[2]];
     const verb = said.slice(0, 5), pane = /^(.+?) settings$/.exec(target) || (low(inside || "") === "settings" || low(inside || "") === "system settings" ? [0, target] : null);
     const paneName = pane && low(pane[1]).replace(/^(?:the|my) /, "");
     if (pane && Object.hasOwn(PANES, paneName)) return did(`pane ${paneName}`, `Opened ${cap(paneName)} settings`, [{ url: `x-apple.systempreferences:${PANES[paneName]}`, front: "System Settings" }], true);
@@ -241,7 +286,7 @@ function readPart(raw, { apps, front = "", spoken = false }) {
     const app = !inside && appNamed(target, apps);
     if (app) return { ...did(`open ${app}`, `Opened ${app}`, [{ open: app }], true), front: app, grows: couldGrow(target, apps) };
     const named = siteNamed(target), site = named && spoken ? heardSite(named) : named;
-    if (site && !/^start|^show/.test(verb)) return { ...did(`site ${site}`, `Opened ${site.replace("https://", "")}`, [{ url: site, ...(browser ? { in: browser } : {}) }], true), front: browser || "browser", grows: !inside && couldGrow(target, apps) };
+    if (site && !/^start|^show/.test(verb)) return { ...did(`site ${site}`, `Opened ${site.replace("https://", "")}`, [{ url: site, ...(browser ? { in: browser } : {}) }], true), site, in: browser || "", front: browser || "browser", grows: !inside && couldGrow(target, apps) };
     return null;
   }
 
@@ -267,26 +312,30 @@ function readPart(raw, { apps, front = "", spoken = false }) {
 }
 
 // Something short that this Mac knows itself.
-function knows(words, now = new Date()) {
+function knows(words, { now = new Date(), model = "" } = {}) {
   const said = low(strip(words));
+  if (/^(?:(?:who|what) are you|what(?:'?s| is) your name|(?:which|what) (?:ai |language )?(?:model|ai|llm)(?: (?:are you|is this|do you (?:use|run on)|are you (?:using|running)|am i using)(?: on| right now)?)?)$/.test(said)) return `I'm Glide. I work on this Mac for you${model ? `, and ${model} does the thinking` : ""}.`;
   if (/^(?:what time is it|what'?s the time|what is the time|(?:do you )?(?:know|have) the time)$/.test(said)) return `It's ${now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`;
   if (/^(?:what(?:'?s| is) (?:the |today'?s )?date(?: today)?|what day is (?:it|today)(?: today)?)$/.test(said)) return `It's ${now.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric", year: "numeric" })}.`;
   return null;
 }
 
-function readRequest(words, { apps, front = "", final = false, spoken = false } = {}) {
+function readRequest(words, { apps, front = "", final = false, spoken = false, again = false } = {}) {
   // "Open Notes and": the first part is over, and the next has not begun.
   const hanging = final ? null : /[\s,]+(?:and then|and also|and|then|also)$/i.exec(squeeze(words));
   const { text, parts: pieces } = cut(hanging ? squeeze(words).slice(0, hanging.index) : words);
   if (hanging && pieces.length) pieces.at(-1).closed = true;
   const parts = [];
-  let at = front;
+  let at = front, site = "";
   for (const [index, piece] of pieces.entries()) {
     if (FILLED.test(piece.text)) continue; // "Actually," or "Okay." on its own
-    const part = readPart(piece.text, { apps, front: at, spoken });
+    const part = readPart(piece.text, { apps, front: at, spoken, site, again });
     // "Open Chrome" does not say which tab; "a new tab" without a browser does not either.
     if (!part || (part.needs === "browser" && at && !BROWSERS.test(at) && at !== "browser")) return { parts, rest: text.slice(piece.at), text };
     const last = index === pieces.length - 1;
+    // "Go to YouTube and search for lofi" is one page, not two.
+    if (part.on && parts.at(-1)?.site === part.on) { const { in: browser } = parts.pop(); if (browser) part.steps[0].in = browser; }
+    site = part.site || "";
     parts.push({ ...part, text: piece.text, closed: final || !last || piece.closed });
     if (part.front) at = part.front;
     else if (part.steps[0]?.open) at = part.steps[0].open;
@@ -298,4 +347,4 @@ function readRequest(words, { apps, front = "", final = false, spoken = false } 
 
 const summary = (says) => (says.length ? `${says.map((say, index) => (index ? say.charAt(0).toLowerCase() + say.slice(1) : say)).join(says.length > 2 ? ", " : " and ").replace(/, ([^,]*)$/, says.length > 2 ? " and $1" : ", $1")}.` : "");
 
-module.exports = { meant, readRequest, readPart, installedApps, appNamed, siteNamed, knows, summary, BROWSERS, cut };
+module.exports = { paneNamed, wallpaper, meant, readRequest, readPart, installedApps, appNamed, siteNamed, knows, summary, BROWSERS, cut };

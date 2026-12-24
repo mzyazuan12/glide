@@ -13,6 +13,10 @@
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <key>NSAppleEventsUsageDescription</key><string>So Glide can do things in this app for you when you ask it to.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>So Glide can find and sort files on your desktop when you ask it to.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>So Glide can find and open your documents when you ask it to.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>So Glide can find and open your downloads when you ask it to.</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>So you can tell Glide what to do by talking. The sound is turned into words on this Mac.</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>So you can tell Glide what to do by talking. The sound is turned into words on this Mac.</string>

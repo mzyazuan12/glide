@@ -11,6 +11,7 @@ const { spawn } = require("node:child_process");
 const { EventEmitter } = require("node:events");
 const { readRequest, installedApps, BROWSERS } = require("./reflex");
 const { riskyWord, controlLabel } = require("./safety");
+const { Pictures, setWallpaper, oldWallpaper, anyPicture } = require("./pictures");
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const plain = (text) => String(text || "").toLowerCase().replace(/[‘’]/g, "'").replace(/[….]+$/, "").replace(/\s+/g, " ").trim();
@@ -98,8 +99,31 @@ class Hands extends EventEmitter {
     return false;
   }
 
+  // Not on the screen, so it can take a second or two; "stop" ends it.
+  async #wallpaper({ wallpaper, more, shown }) {
+    const begun = this.worker = new AbortController();
+    const change = { wallpaper: (file) => setWallpaper((op) => this.request(op, 8000), file), old: oldWallpaper, ...this.wall };
+    try {
+      if (wallpaper === "old") return await change.old();
+      this.pictures ||= new Pictures();
+      const what = wallpaper || (more && this.pictures.last) || anyPicture();
+      this.emit("work", wallpaper ? `Finding a picture of ${shown || wallpaper}` : "Finding a picture");
+      const { file } = await this.pictures.find(what, { wide: true, signal: begun.signal });
+      if (begun.signal.aborted) return { ok: false, code: "stopped", error: "Stopped." };
+      const result = await change.wallpaper(file);
+      if (result.ok) this.wallAt = this.now();
+      return result;
+    } catch (error) { return { ok: false, code: begun.signal.aborted ? "stopped" : "no_picture", error: String(error?.message || error) }; } finally { if (this.worker === begun) this.worker = null; }
+  }
+
+  // "Another one" means the wallpaper for some minutes after it changed.
+  get again() { return this.wallAt != null && this.now() - this.wallAt < 180000; }
+
+  cancel() { this.worker?.abort(); }
+
   async step(step) {
     const paths = this.apps.paths || new Map();
+    if (step.wallpaper != null) return this.#wallpaper(step);
     if (step.open) {
       const result = await this.request({ op: "app", do: "open", name: step.open, path: paths.get(step.open) || "" }, 15000);
       if (result.ok) { this.pid = result.pid; this.opened = step.open; }
@@ -157,6 +181,7 @@ class Hands extends EventEmitter {
 }
 
 const EARLY_MS = 120;   // an app name has to stay the same this long while somebody talks
+const SITE_MS = 420;    // a web page: "in Chrome" may follow
 const CLOSED_MS = 200;  // and so do words that something was said after
 
 // One request, from its first word to its end. `heard` may come as often as the
@@ -171,7 +196,11 @@ class Reflex {
     this.over = false;
   }
 
-  #read(words, final) { return readRequest(words, { apps: this.hands.apps, front: this.front, final, spoken: this.spoken }); }
+  #read(words, final) { return readRequest(words, { apps: this.hands.apps, front: this.front, final, spoken: this.spoken, again: this.hands.again }); }
+
+  // The same thing said again. A page without a browser's name is the same as
+  // with it when it opened there.
+  #same(ran, part) { return ran.key === part.key && (!part.in || ran.in === part.in || Boolean(ran.app) && ran.app.toLowerCase() === part.in.toLowerCase()); }
 
   heard(words) {
     if (this.over) return { rest: "" };
@@ -183,9 +212,9 @@ class Reflex {
     for (const [index, part] of parts.entries()) {
       const mark = `${index} ${part.key}`, now = this.now();
       if (!this.since.has(mark)) this.since.set(mark, now);
-      if (index < this.done.length) { if (this.done[index].key !== part.key) break; continue; } // said differently now: finish() sorts it out
+      if (index < this.done.length) { if (!this.#same(this.done[index], part)) break; continue; } // said differently now: finish() sorts it out
       if (this.failed || !(part.closed || (part.early && !part.grows))) break;
-      const wait = (part.closed && !part.early ? CLOSED_MS : EARLY_MS) - (now - this.since.get(mark));
+      const wait = (part.closed && !part.early ? CLOSED_MS : part.site && !part.in && !BROWSERS.test(this.front) ? SITE_MS : EARLY_MS) - (now - this.since.get(mark));
       if (wait > 0) { next = wait; break; }
       this.#run(part);
     }
@@ -200,6 +229,7 @@ class Reflex {
       const begun = this.now();
       const result = await this.hands.part(part);
       part.ms = this.now() - begun;
+      if (part.site) part.app = this.hands.opened || "";
       if (result.ok) { part.ok = true; this.onStep(part); } else { part.error = result; this.failed = part; }
     });
   }
@@ -212,7 +242,7 @@ class Reflex {
     const { parts, rest, text } = this.#read(words, true);
     const extra = [];
     let from = 0;
-    while (from < this.done.length && from < parts.length && this.done[from].key === parts[from].key) from += 1;
+    while (from < this.done.length && from < parts.length && this.#same(this.done[from], parts[from])) from += 1;
     // Something ran that the finished sentence does not say (a misheard name).
     for (const part of this.done.slice(from)) extra.push(part);
     for (const part of parts.slice(from)) this.#run(part);
@@ -228,7 +258,7 @@ class Reflex {
     return { rest: left, ran, extra: extra.filter((part) => part.ok), error: this.failed?.error || null };
   }
 
-  stop() { this.over = true; this.failed = this.failed || { key: "stopped" }; this.clearTimer(this.timer); }
+  stop() { this.over = true; this.failed = this.failed || { key: "stopped" }; this.clearTimer(this.timer); this.hands.cancel?.(); }
 }
 
 module.exports = { Hands, Reflex, oneNamed };

@@ -120,6 +120,7 @@ function createLiveHost({
         connections: settings.connections?.names().length ? settings.connections : null,
         onUserInput: args.onUserInput || "pause",
         instructions: String(settings.liveInstructions || "").trim(),
+        terminal: settings.terminal || "ask",
         saveFolder: expandHome(settings.liveSaveFolder),
         returnPointer: settings.liveReturnPointer !== false,
         capture: captureOptions(fps),
