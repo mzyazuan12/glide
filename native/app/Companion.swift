@@ -981,7 +981,8 @@ final class Companion: NSObject, NSTextFieldDelegate {
     if on && !field.stringValue.isEmpty { fold?.invalidate() }
     watchSilence()
     // Held down, only letting go ends the sentence, not a pause.
-    if !holding || on { engine.send(["type": "voice", "on": on, "always": Settings.talk && !holding]) }
+    let always = Settings.talk && !holding
+    if !holding || on { engine.send(["type": "voice", "on": on, "always": always, "busy": always && on && !Recording.others().isEmpty]) }
   }
 
   // The sentence so far, with your names put right.
@@ -1016,7 +1017,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
       if !aside && !words.isEmpty && spoken == before { field.stringValue = kept + words; spoken = kept + words; toEnd(); arrange() }
       if !aside && !spokenTask.isEmpty { learn(Words.shared.learn(from: words, after: spokenTask)) }
       kept = ""
-      engine.send(["type": "settled", "text": words])
+      engine.send(["type": "settled", "text": words, "busy": aside && !Recording.others().isEmpty])
     }
   }
 
@@ -1096,7 +1097,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
   private var did = "" // what the hands have done while the sentence goes on
   private func change(_ message: [String: Any], _ text: String) {
     switch message["state"] as? String ?? "" {
-    case "running" where !working: began = Date(); journal("task: begins \(since(called)) ms after the call")
+    case "running" where message["task"] != nil || !working: began = Date(); journal("task: begins \(since(called)) ms after the call")
     case "finished": journal("task: \(message["outcome"] as? String ?? "") after \(since(began)) ms, \(message["actions"] as? Int ?? 0) actions")
     default: break
     }

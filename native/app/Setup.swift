@@ -207,7 +207,7 @@ private struct VoiceView: View {
 
 private struct Suggestions: View {
   let pick: (String) -> Void
-  private let tasks = [("hand.point.up.left", "Point to where I change my wallpaper", "It shows you the place"), ("note.text", "Open Notes and write a packing list for a weekend by the sea", "It opens the app and types"), ("safari", "Look up how tall the Eiffel Tower is", "It uses your browser")]
+  private let tasks = [("photo", "Change my wallpaper to a mountain lake", "It finds a picture and sets it"), ("note.text", "Open Notes and write a packing list for a weekend by the sea", "It opens the app and types"), ("safari", "Look up how tall the Eiffel Tower is", "It uses your browser")]
   var body: some View {
     Box {
       ForEach(Array(tasks.enumerated()), id: \.offset) { index, task in

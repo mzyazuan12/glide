@@ -121,10 +121,10 @@ class Bar {
       case "connections_key": void this.#apps(async () => { this.connections.setKey(message.key); await this.connections.refresh(); }); break;
       case "connect": void this.#apps(() => this.connections.connect(message.app, (url) => this.hands?.request({ op: "address", url }, 15000))); break;
       case "disconnect": void this.#apps(() => this.connections.disconnect(message.app)); break;
-      case "voice": if (message.always !== undefined) this.always = message.always === true; this.#voice(message.on === true); break;
+      case "voice": if (message.always !== undefined) this.always = message.always === true; this.busy ||= message.busy === true; this.#voice(message.on === true); break;
       case "attend": this.attending = message.on !== false; break; // the shortcut was pressed in voice mode: the next words are for Glide
       case "words": this.#heard(message); break;
-      case "settled": this.#settled(message.text); break;
+      case "settled": this.busy ||= message.busy === true; this.#settled(message.text); break;
       case "quiet": this.#reset(); if (this.listening) this.host?.stop(); break; // the microphone was switched off
       case "typing": this.#reset(); this.talking = false; break; // what was heard so far is dropped
       case "submit": this.#submit(message.text, { later: message.later === true }); break;
@@ -164,7 +164,7 @@ class Bar {
     this.guess = "";
     this.nextGuess = null;
     this.closing = false;
-    this.sure = this.attending = false;
+    this.sure = this.attending = this.busy = false;
     this.reflex?.stop();
     this.reflex = null;
   }
@@ -278,6 +278,7 @@ class Bar {
   // In voice mode: is this sentence for Glide at all? Once it is, it stays so.
   #forMe(words, whole = false) {
     if (!this.always || this.asking || this.attending || this.sure || this.listening || isStop(words)) return true;
+    if (this.busy && !/\bglide\b/i.test(words)) return false; // somebody dictates to another app, or is in a call
     if (!meant(words, { whole, following: this.running || this.now() - (this.endedAt ?? -Infinity) < FOLLOW_MS })) return false;
     this.sure = true;
     this.host?.prewarm();

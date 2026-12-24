@@ -98,7 +98,7 @@ final class Engine {
 
   private func configure(model: String, endpoint: String, key: String) {
     configured = true
-    write(["type": "setup", "model": model, "baseUrl": endpoint, "key": key, "effort": Settings.effort,
+    write(["type": "setup", "model": model, "baseUrl": endpoint, "key": key, "effort": Settings.effort, "terminal": Settings.terminal,
            "helper": Self.folder + "/bin/livedesk", "pid": Int(getpid()), "color": Self.color])
   }
 

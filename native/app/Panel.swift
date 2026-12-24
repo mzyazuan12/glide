@@ -94,7 +94,7 @@ struct PanelBody: View {
         case .look: page("look") { LookPage(panel: panel) }
         case .shortcut: page("shortcut") { ShortcutPage(panel: panel, keys: panel.keys) }
         case .connections: page("connections") { ConnectionsPage(links: panel.links) }
-        case .permissions: page("permissions") { AccessView(access: panel.access) }
+        case .permissions: page("permissions") { VStack(alignment: .leading, spacing: 14) { AccessView(access: panel.access); TerminalChoice(change: panel.choice.onChange) } }
         case .about: page("about") { AboutPage(panel: panel) }
         }
       }
@@ -115,7 +115,7 @@ struct PanelBody: View {
 
 private struct Home: View {
   @ObservedObject var panel: Panel
-  private let ideas = ["Point to where I change my wallpaper", "Open Notes and write a packing list for a weekend by the sea"]
+  private let ideas = ["Change my wallpaper to a mountain lake", "Open Notes and write a packing list for a weekend by the sea", "How much space is left on this Mac?"]
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       Color.clear.frame(height: panel.composer)

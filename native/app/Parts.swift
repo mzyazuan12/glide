@@ -415,6 +415,25 @@ struct AccessView: View {
   }
 }
 
+// Work that needs no window: Glide can do it with Terminal commands (src/shell.js).
+struct TerminalChoice: View {
+  let change: () -> Void
+  @State private var mode = Settings.terminal
+  private var about: String {
+    switch mode {
+    case "always": return "Glide runs what it needs without asking. Deleted files still go to the Trash, and it never uses an administrator password."
+    case "off": return "Glide does everything through windows. Some tasks take longer or cannot be done."
+    default: return "Looking things up, sorting files and changing simple settings just happens. Glide asks before anything that could lose, send or install something."
+    }
+  }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Box { Row(name: "Terminal commands") { Segments(all: [("ask", "Ask first"), ("always", "Always run"), ("off", "Off")], value: $mode) } }
+      Hint(about).padding(.horizontal, 4)
+    }.onChange(of: mode) { value in Settings.terminal = value; change() }
+  }
+}
+
 // ── The names it knows ───────────────────────────────────────────────────
 
 final class Known: ObservableObject {

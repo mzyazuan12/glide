@@ -415,6 +415,21 @@ test("voice mode: what people say to each other is left alone, a request starts 
   assert.deepEqual(named("hear").at(-1), ["hear", "Open Mail and write to Sam", { final: true, spoken: true }]);
 });
 
+test("voice mode: while another app has the microphone only Glide's name counts", () => {
+  const dictating = { always: true, busy: true };
+  const { say, pause, sent, named, bar } = rig();
+  say(["Open the report and send it to Sam"], dictating);
+  pause();
+  assert.equal(sent.some((message) => message.type === "meant"), false);
+  say(["Glide, open the report and read it"], dictating);
+  pause();
+  assert.equal(sent.filter((message) => message.type === "meant").length, 1);
+  const later = rig();
+  later.say(["Open the report and read it"], { always: true });
+  assert.equal(later.sent.some((message) => message.type === "meant"), true, "not after the other app has let go");
+  assert.ok(named && bar);
+});
+
 test("voice mode: its name, the shortcut and the time after a task make any words count", async () => {
   const always = { always: true };
   const named = rig();

@@ -40,6 +40,7 @@ enum Settings {
   static var effort: String { get { defaults.string(forKey: "effort") ?? "low" } set { defaults.set(newValue, forKey: "effort") } }
   static var model: String { get { defaults.string(forKey: "model") ?? "" } set { defaults.set(newValue, forKey: "model") } }
   static var language: String { get { defaults.string(forKey: "language") ?? "" } set { defaults.set(newValue, forKey: "language") } } // spoken; "": the Mac's own
+  static var terminal: String { get { defaults.string(forKey: "terminal") ?? "ask" } set { defaults.set(newValue, forKey: "terminal") } } // ask, always, off (src/shell.js)
   static var talk: Bool { get { defaults.bool(forKey: "talk") } set { defaults.set(newValue, forKey: "talk") } }
   // The pointer rides beside your mouse. Off: it rests in the notch.
   static var follows: Bool { get { defaults.object(forKey: "follows") as? Bool ?? true } set { defaults.set(newValue, forKey: "follows") } }
