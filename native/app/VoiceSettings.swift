@@ -93,7 +93,7 @@ private struct ServiceKey: View {
     let text = key.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { return }
     guard testing != nil || Credentials.login.save(text, for: "speech " + id, sessionOnly: sessionOnly) else {
-      result = (false, "Couldn’t save to Keychain. Choose Use for session to continue.")
+      result = (false, "The key could not be saved on this Mac. Choose Use for session to go on.")
       return
     }
     key = ""

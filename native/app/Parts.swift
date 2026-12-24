@@ -257,7 +257,7 @@ final class Choice: ObservableObject {
     guard !pasted.isEmpty, !provider.isEmpty else { return }
     guard complete else { return }
     guard testing != nil || Credentials.login.save(pasted, for: Settings.account(provider), sessionOnly: sessionOnly) else {
-      check = (false, "Couldn’t save to Keychain. Choose Use for session to continue.")
+      check = (false, "The key could not be saved on this Mac. Choose Use for session to go on.")
       return
     }
     key = ""
