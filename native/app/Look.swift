@@ -52,6 +52,7 @@ final class BubblePanel: NSPanel {
 final class Ticker: NSObject {
   private var link: Any?, timer: Timer?, last = 0.0
   private let view: NSView, step: (CGFloat) -> Bool // true: go on
+  static let slowed = testing == nil ? 1 : Double(ProcessInfo.processInfo.environment["GLIDE_QA_SLOW"] ?? "") ?? 1 // tests look at single pictures
   init(_ view: NSView, _ step: @escaping (CGFloat) -> Bool) { self.view = view; self.step = step }
   var on: Bool { timer != nil || link != nil }
   // Half the pictures are enough when nothing travels.
@@ -82,7 +83,7 @@ final class Ticker: NSObject {
   @objc private func tick() {
     let now = CACurrentMediaTime(), time = now - last
     last = now
-    if !step(CGFloat(time)) { stop() }
+    if !step(CGFloat(time / Ticker.slowed)) { stop() }
   }
 }
 

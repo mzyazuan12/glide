@@ -169,6 +169,39 @@ final class Island: Sheet {
     ticker.start()
   }
 
+  // What is there now fades away while the next thing comes, instead of being gone at once.
+  func fade() {
+    guard !calm, panel.isVisible, tall.value > notch.header + 8, let from = canvas.layer, canvas.bounds.width > 1, canvas.bounds.height > 1 else { return }
+    let size = canvas.bounds.size, scale = panel.backingScaleFactor
+    guard let context = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return }
+    context.scaleBy(x: scale, y: scale)
+    context.translateBy(x: 0, y: size.height)
+    context.scaleBy(x: 1, y: -1)
+    from.render(in: context)
+    let ghost = CALayer()
+    ghost.contents = context.makeImage()
+    ghost.contentsScale = scale
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    ghost.anchorPoint = CGPoint(x: 0.5, y: 0)
+    ghost.bounds = CGRect(origin: .zero, size: size)
+    ghost.position = CGPoint(x: clip.bounds.midX, y: canvas.frame.minY)
+    ghost.opacity = 0
+    clip.layer?.addSublayer(ghost)
+    CATransaction.commit()
+    ghosts.append(ghost)
+    let gone = CABasicAnimation(keyPath: "opacity")
+    gone.fromValue = 1
+    gone.toValue = 0
+    gone.duration = 0.15 * Ticker.slowed
+    gone.timingFunction = CAMediaTimingFunction(name: .easeOut)
+    CATransaction.begin()
+    CATransaction.setCompletionBlock { [weak self] in ghost.removeFromSuperlayer(); self?.ghosts.removeAll { $0 === ghost } }
+    ghost.add(gone, forKey: "gone")
+    CATransaction.commit()
+  }
+  private var ghosts: [CALayer] = []
+
   func present() {
     settle()
     lay()
@@ -228,14 +261,22 @@ final class Island: Sheet {
     if depth.value > 0 { shade.shadowPath = CGPath(roundedRect: box.insetBy(dx: 4, dy: 0), cornerWidth: min(corner, w / 2 - 4, h / 2), cornerHeight: min(corner, h / 2), transform: nil) }
     CATransaction.commit()
     clip.frame = box
+    if !ghosts.isEmpty {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      for ghost in ghosts { let part = min(1, w / ghost.bounds.width); ghost.position.x = w / 2; ghost.transform = CATransform3DMakeScale(part, part, 1) }
+      CATransaction.commit()
+    }
     clip.layer?.cornerRadius = corner
     // The two sides of the camera move with the edges.
     // and stand above the lines below as soon as there are some.
     let line = notch.header, side = Notch.pocket / 2 + 1 + 8 * min(1, max(0, (h - line) / 36))
     glyph.setFrameOrigin(NSPoint(x: side - glyph.frame.width / 2, y: (line - glyph.frame.height) / 2))
     arrow.frame = NSRect(x: side - 8, y: (line - 18) / 2, width: 12, height: 18)
-    let start = side + (scene.back ? 8 : 12)
-    title.frame = NSRect(x: start, y: ((line - high) / 2).rounded(), width: max(0, min(long, (w - notch.gap) / 2 - start - 4)), height: high)
+    // The words are there as soon as there is room for all of them, never as "Lis…".
+    let start = side + (scene.back ? 8 : 12), fits = max(1, min(long, (wide.goal - notch.gap) / 2 - start - 4)), room = (w - notch.gap) / 2 - start - 4
+    title.frame = NSRect(x: start, y: ((line - high) / 2).rounded(), width: fits, height: high)
+    title.layer?.opacity = Float(min(1, max(0, (room / fits - 0.75) * 4)))
     sign.setFrameOrigin(NSPoint(x: w - side - sign.frame.width / 2, y: (line - sign.frame.height) / 2))
     // What stands below the camera has its final width from the beginning; the shape uncovers it.
     let full = size(scene).width, below = scene.row.height
@@ -246,10 +287,17 @@ final class Island: Sheet {
     let page = NSRect(x: 0, y: below, width: full, height: scene.body)
     if scene.body > 0 && body.frame != page { body.frame = page }
     if scene.rail > 0 { rail.frame = NSRect(x: 0, y: max(0, h - line - scene.rail), width: full, height: scene.rail) }
-    let open = min(1, max(0, (h - line - 4) / 40))
-    sheet.alphaValue = below > 0 ? open : scene.body > 0 ? open * front.value : 0
-    body.alphaValue = scene.body > 0 ? open : 0
-    rail.alphaValue = scene.rail > 0 ? open : 0
+    // It grows with the shape, so nothing is cut off at the sides on the way.
+    let part = min(1, w / full)
+    var way = CATransform3DMakeTranslation(full / 2, 0, 0)
+    way = CATransform3DTranslate(CATransform3DScale(way, part, part, 1), -full / 2, 0, 0)
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    canvas.layer?.sublayerTransform = part > 0.999 ? CATransform3DIdentity : way
+    CATransaction.commit()
+    let open = min(1, max(0, (h - line - 4) / 40), max(0, (part - 0.6) / 0.3))
+    canvas.alphaValue = open // all of it together, so that nothing shines through the icons
+    sheet.alphaValue = below > 0 ? 1 : scene.body > 0 ? front.value : 0
     rail.isHidden = scene.rail <= 0
     body.isHidden = scene.body <= 0
   }

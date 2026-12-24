@@ -325,8 +325,9 @@ final class Buddy {
   // ── Being alive ──
 
   private var life: Timer?
+  private static let lively = testing == nil || ProcessInfo.processInfo.environment["GLIDE_QA_MOUSE"] != nil
   private func idle() {
-    guard life == nil, !asleep, !calm, shown, Settings.shape != .arrow, testing == nil else { return }
+    guard life == nil, !asleep, !calm, shown, Settings.shape != .arrow, Buddy.lively else { return }
     let still = Date().timeIntervalSince(moved)
     // After a minute and a half it falls asleep, and then nothing runs at all.
     if still > 90 { doze(true); return }

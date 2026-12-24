@@ -149,8 +149,10 @@ final class Companion: NSObject, NSTextFieldDelegate {
   private var near = false, menuOpen = false, byHover = false
   private var dwell: Timer?, leave: Timer?
 
+  // Tests can let the parked pointer follow the real mouse, to measure what that costs.
+  private static let onlyPointer = testing != nil && ProcessInfo.processInfo.environment["GLIDE_QA_MOUSE"] != nil
   private func watchMouse() {
-    guard testing == nil, monitors.isEmpty else { return }
+    guard testing == nil || Companion.onlyPointer, monitors.isEmpty else { return }
     let moves: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
     if let one = NSEvent.addGlobalMonitorForEvents(matching: moves, handler: { [weak self] event in self?.mouseMoved(event) }) { monitors.append(one) }
     if let one = NSEvent.addLocalMonitorForEvents(matching: moves, handler: { [weak self] event in self?.mouseMoved(event); return event }) { monitors.append(one) }
@@ -160,6 +162,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
   }
 
   private func mouseMoved(_ event: NSEvent?) {
+    if Companion.onlyPointer { buddy.mouse(at: NSEvent.mouseLocation) }
     guard !closed, testing == nil else { return }
     let mouse = NSEvent.mouseLocation, agent = event?.cgEvent?.getIntegerValueField(.eventSourceUserData) == agentTag
     buddy.mouse(at: mouse)
@@ -244,6 +247,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     fold?.invalidate()
     if [.finished, .hint, .update, .suggest].contains(state) { settleDown() }
     guard !working else { arrange(); return }
+    if !paged { island.fade() }
     panel.choice.fill()
     panel.room = island.notch.room
     panel.setup = false
@@ -271,6 +275,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
   }
 
   private func shut() {
+    if paged { island.fade() }
     paged = false
     byHover = false
     panel.access.watch(false)
@@ -478,9 +483,9 @@ final class Companion: NSObject, NSTextFieldDelegate {
         scene.wide = true
         scene.words = "Glide"
         let name = Shortcut.shared.name.isEmpty ? Settings.chord.action : Shortcut.shared.spare ? "Press \(Chord.spare.name)" : Settings.chord.action
-        more.stringValue = "Rest the mouse here to open Glide. \(name) to talk."
-        let words = size(more, wide - 2 * side)
-        put(more, side, 6, wide - 2 * side, words.height)
+        line.stringValue = "Rest the mouse here to open Glide. \(name) to talk."
+        let words = size(line, wide - 2 * side)
+        put(line, side, 6, wide - 2 * side, words.height)
         scene.row = CGSize(width: wide, height: words.height + 22)
       case .finished:
         scene.wide = true
@@ -641,6 +646,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
   }
   private func settleDown() {
     fold?.invalidate()
+    if state != .resting && !paged { island.fade() }
     kept = ""
     line.stringValue = ""
     pointing = false
@@ -983,6 +989,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
   private func change(_ message: [String: Any], _ text: String) {
     fold?.invalidate()
     problem = false
+    if !paged && !(state == .listening && message["state"] as? String == "listening") { island.fade() }
     if ["running", "listening"].contains(message["state"] as? String ?? "") { forget() }
     if paged && !panel.setup && ["running", "question", "asking"].contains(message["state"] as? String ?? "") { shut() }
     switch message["state"] as? String ?? "" {
@@ -1160,6 +1167,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
   func stage(_ message: [String: Any]) {
     if let text = message["hear"] as? String { // as if somebody were talking
       pretend = true
+      if state == .finished { settleDown() }
       if !paged && !working { open = true }
       field.stringValue = text
       arrange()

@@ -193,6 +193,8 @@ struct Rail: View {
         }
       }.padding(.horizontal, 14).frame(maxHeight: .infinity)
     }
-    .frame(height: Rail.height).environment(\.colorScheme, .dark)
+    .frame(height: Rail.height)
+    .background(alignment: .bottom) { Color.black.frame(height: Rail.height + 40).offset(y: 40) } // pages end behind it
+    .environment(\.colorScheme, .dark)
   }
 }
