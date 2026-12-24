@@ -24,6 +24,8 @@ The whole control engine is here: the part that watches the screen, reads the mo
 
 You need a Mac with macOS 13 or later and an AI tool or a key.
 
+**This page describes 0.10.** Its code is here, and the ready-made app follows soon. Until then the download below is 0.9.5, which looks different and lacks some of this. To have 0.10 now, [build it yourself](#build-it-yourself).
+
 **On a Mac with Apple silicon**, paste this into Terminal:
 
 ```bash
