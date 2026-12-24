@@ -109,6 +109,14 @@ final class Companion: NSObject, NSTextFieldDelegate {
     panel.onSetup = { [weak self] in self?.setUp(.tool) }
     panel.onQuit = { [weak self] all in all ? NSApp.terminate(nil) : self?.onClose() }
     panel.onDone = { [weak self] task in self?.welcomed(task) }
+    panel.onAllowed = { [weak self] in
+      guard let self else { return }
+      self.shut()
+      Shortcut.shared.use()
+      self.ears.getReady()
+      if self.panel.steps.again == .updated { Settings.hinted = false } // the shortcut is another one now
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.hint() }
+    }
 
     update.onFound = { [weak self] in
       guard let self else { return }
@@ -312,7 +320,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
 
   // ── The first time ──
 
-  func setUp(_ step: SetupState.Step? = nil) {
+  func setUp(_ step: SetupState.Step? = nil, again: SetupState.Again = .no) {
     guard !closed else { return }
     fold?.invalidate()
     talk(false)
@@ -322,7 +330,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     engine.send(["type": "find"])
     panel.room = island.notch.room
     panel.setup = true
-    panel.steps.begin(step)
+    panel.steps.begin(step, again: again)
     paged = true
     byHover = false
     build()
@@ -564,6 +572,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     if paged && (panel.setup ? panel.steps.step == .shortcut : panel.page == .shortcut) { panel.pressed = true; panel.onHeight(); return }
     guard ready() else { return }
     called = Date()
+    firstWord = true
     if Voice.shared.talks { Voice.shared.hush() } // a press also means: I have heard enough
     // It still listens after a task, but a press then means "listen", not "go away".
     if ears.on && state == .finished && !written {
@@ -604,6 +613,8 @@ final class Companion: NSObject, NSTextFieldDelegate {
       fold?.invalidate()
       captions.dismiss()
       holding = true
+      called = Date()
+      firstWord = true
       open = true
       if !written { field.stringValue = ""; spoken = ""; kept = "" }
       talk(true)
@@ -921,8 +932,11 @@ final class Companion: NSObject, NSTextFieldDelegate {
   }
 
   // The sentence so far, with your names put right.
+  private var firstWord = false, began = Date.distantPast
+  private func since(_ date: Date) -> Int { Int(min(Date().timeIntervalSince(date), 9999) * 1000) }
   private func heard(_ text: String) {
     guard ears.on else { return }
+    if firstWord && !text.isEmpty { firstWord = false; journal("listening: first word \(since(called)) ms after it was called") }
     let sentence = Words.shared.fix(text, names: Names.known), words = kept + sentence
     if written { guard field.stringValue.isEmpty else { return }; written = false } // somebody typed: that stays
     if !words.isEmpty { fold?.invalidate(); captions.dismiss(); if state == .resting && !paged { open = true } }
@@ -1004,6 +1018,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     case "state": change(message, text)
     case "step" where message["done"] as? Bool == true && [.resting, .listening].contains(state): // done already, and you are still talking
       did = text
+      journal("while talking: a step is done \(since(called)) ms after the call")
       arrange()
     case "step": if state == .asking { state = .running }; say(text); arrange()
     case "said": if state == .asking { state = .running }; say(text); arrange()
@@ -1018,6 +1033,11 @@ final class Companion: NSObject, NSTextFieldDelegate {
 
   private var did = "" // what the hands have done while the sentence goes on
   private func change(_ message: [String: Any], _ text: String) {
+    switch message["state"] as? String ?? "" {
+    case "running" where !working: began = Date(); journal("task: begins \(since(called)) ms after the call")
+    case "finished": journal("task: \(message["outcome"] as? String ?? "") after \(since(began)) ms, \(message["actions"] as? Int ?? 0) actions")
+    default: break
+    }
     if message["state"] as? String != "listening" { did = "" }
     fold?.invalidate()
     problem = false
@@ -1149,6 +1169,17 @@ final class Companion: NSObject, NSTextFieldDelegate {
 
   // ── Starting and leaving ──
 
+  // Without these nothing works, the shortcut included, so it is said at once and
+  // stays until it is done, not only when a task has already failed.
+  private func lookForPermissions() {
+    guard testing == nil, Settings.welcomed else { return }
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      let control = AXIsProcessTrusted(), screen = Access.screen(), fine = control && screen
+      journal("permissions: accessibility \(control), screen \(screen), microphone \(Access.microphoneAllowed)")
+      DispatchQueue.main.async { if !fine, let self, !self.closed, !self.working, !self.panel.setup { self.setUp(.permissions, again: .missing) } }
+    }
+  }
+
   func start(_ reason: GlideSession.Open) {
     panel.room = island.notch.room
     island.present()
@@ -1163,7 +1194,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     }
     watch(.default, .languageChanged) { [weak self] in self?.ears.getReady() }
     update.start()
-    Update.firstSigned { [weak self] cleared in if cleared { self?.show(.permissions) } }
+    Update.firstSigned { [weak self] cleared in cleared ? self?.setUp(.permissions, again: .updated) : self?.lookForPermissions() }
     guard Settings.welcomed || testing != nil else { setUp(); return }
     if Settings.model.isEmpty && testing == nil { setUp(.tool); return }
     switch reason {
@@ -1213,7 +1244,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
       return
     }
     if let page = (message["page"] as? String).flatMap(Panel.Page.init(rawValue:)) { show(page); return }
-    if let step = (message["setup"] as? Int).flatMap(SetupState.Step.init(rawValue:)) { setUp(step); return }
+    if let step = (message["setup"] as? Int).flatMap(SetupState.Step.init(rawValue:)) { setUp(step, again: message["again"] as? String == "updated" ? .updated : message["again"] != nil ? .missing : .no); return }
     if let on = message["detail"] as? Bool { detail = on; arrange(); return }
     if message["shut"] != nil { shut(); return }
     if message["hint"] != nil { hint(); return }

@@ -337,7 +337,7 @@ final class Access: ObservableObject {
 
   // macOS tells a running app about the screen only after a restart, a new
   // program at once. The helper is started again for every task anyway.
-  private static func screen() -> Bool {
+  static func screen() -> Bool {
     if CGPreflightScreenCaptureAccess() { return true }
     let helper = Process(), out = Pipe()
     helper.executableURL = URL(fileURLWithPath: Engine.folder + "/bin/livedesk")

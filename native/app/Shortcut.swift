@@ -7,6 +7,12 @@
 
 import AppKit
 import Carbon.HIToolbox
+import os
+
+// States and times for finding faults, in the Mac's own log: never what was said, typed or seen.
+//   log stream --predicate 'subsystem == "dev.glide.app"'
+private let journal = Logger(subsystem: "dev.glide.app", category: "app")
+func journal(_ text: String) { journal.notice("\(text, privacy: .public)") }
 
 extension Settings {
   static var chord: Chord {
@@ -71,7 +77,7 @@ final class Shortcut {
     check()
   }
 
-  private var turns = 0
+  private var turns = 0, said = ""
   // Cheap, every few seconds: is the tap still on, and does a password field hide the keys? A
   // combination somebody else had is asked for again every half minute.
   private func glance() {
@@ -97,6 +103,8 @@ final class Shortcut {
     let needed = !works || (chord.kind == .modifier && secret)
     if needed { if held[2] == nil && chord != .spare { hold(2, .spare) } } else { letGo(2) }
     spare = needed && held[2] != nil
+    let now = "shortcut: accessibility \(trusted), works \(works), stand-in \(spare), password field \(secret)"
+    if now != said { said = now; journal(now) }
   }
 
   // ── Combinations ──
@@ -169,12 +177,12 @@ final class Shortcut {
     if event == .other && (combining || Settings.chord.kind == .combination) { return } // its own keys, seen by the tap
     if combination && event == .down { reader = TapReader() }
     let now = CACurrentMediaTime()
-    if let done = reader.take(event, at: now) { act(done) }
+    if let done = reader.take(event, at: now) { journal("shortcut: \(done)"); act(done) }
     if combination && event == .up { reader = TapReader(taps: Settings.chord.taps) }
     timer?.invalidate()
     timer = nil
     guard let deadline = reader.deadline else { return }
-    let made = Timer(timeInterval: max(0.001, deadline - now), repeats: false) { [weak self] _ in if let self, let done = self.reader.tick(at: CACurrentMediaTime()) { self.act(done) } }
+    let made = Timer(timeInterval: max(0.001, deadline - now), repeats: false) { [weak self] _ in if let self, let done = self.reader.tick(at: CACurrentMediaTime()) { journal("shortcut: \(done)"); self.act(done) } }
     RunLoop.main.add(made, forMode: .common)
     timer = made
   }
@@ -186,6 +194,7 @@ private final class KeyTap {
   private var port: CFMachPort?, loop: CFRunLoop?
   private weak var owner: Shortcut?
   private var last = 0.0 // belongs to the tap's thread
+  private var failed = false
   var runs: Bool { port.map { CGEvent.tapIsEnabled(tap: $0) } ?? false }
   var broken: Bool { port != nil && !runs }
 
@@ -195,7 +204,8 @@ private final class KeyTap {
       if CGEvent.tapIsEnabled(tap: port) { return }
       CGEvent.tapEnable(tap: port, enable: true)
       if CGEvent.tapIsEnabled(tap: port) { return }
-      stop() // it does not come back: a new one
+      stop() // it does not come back: a new one, of the other kind
+      failed = true
     }
     let wanted: [CGEventType] = [.flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
     let mask = wanted.reduce(CGEventMask(0)) { $0 | 1 << CGEventMask($1.rawValue) }
@@ -217,11 +227,15 @@ private final class KeyTap {
       return Unmanaged.passUnretained(event)
     }
     let me = Unmanaged.passUnretained(self).toOpaque()
-    // Only listening is enough. Where macOS wants another permission for that, a tap that could
-    // change events works with Accessibility alone; this one never does.
-    guard let made = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly, eventsOfInterest: mask, callback: call, userInfo: me)
-      ?? CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .defaultTap, eventsOfInterest: mask, callback: call, userInfo: me) else { return }
+    // Only listening is enough, but macOS wants Input Monitoring for that, and without it hands out
+    // a tap that is off and stays off. A tap that could change events works with Accessibility
+    // alone; this one passes every event on as it is.
+    let quiet = CGPreflightListenEventAccess() && !failed
+    let made = quiet ? CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly, eventsOfInterest: mask, callback: call, userInfo: me) : nil
+    guard let made = made ?? CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .defaultTap, eventsOfInterest: mask, callback: call, userInfo: me) else { journal("keys: macOS gives no tap"); return }
+    journal("keys: \(quiet ? "listening tap" : "tap with accessibility")")
     port = made
+    CGEvent.tapEnable(tap: made, enable: true)
     let thread = Thread { [weak self] in
       let source = CFMachPortCreateRunLoopSource(nil, made, 0)
       CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)

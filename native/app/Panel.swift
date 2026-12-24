@@ -36,6 +36,7 @@ final class Panel: ObservableObject {
   var onHeight: () -> Void = {}, onSave: () -> Void = {}, onLook: () -> Void = {}, onPlace: () -> Void = {}, onTalk: (Bool) -> Void = { _ in }
   var onTask: (String) -> Void = { _ in }, onGo: (Page) -> Void = { _ in }, onUpdate: () -> Void = {}, onCheck: (@escaping (String) -> Void) -> Void = { _ in }, onSetup: () -> Void = {}, onQuit: (Bool) -> Void = { _ in }
   var onDone: (String) -> Void = { _ in }
+  var onAllowed: () -> Void = {}
 
   private(set) var heights: [String: CGFloat] = [:]
   private var name: String { setup ? "setup \(steps.step.rawValue)" : page.rawValue }

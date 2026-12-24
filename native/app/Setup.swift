@@ -10,13 +10,17 @@ final class SetupState: ObservableObject {
   enum Step: Int, CaseIterable { case tool = 1, permissions, voice, shortcut, ready }
   @Published var step = Step.tool
   @Published var forward = true
+  // Only the permissions, for somebody who has been through the rest.
+  enum Again { case no, updated, missing }
+  @Published private(set) var again = Again.no
   private unowned let panel: Panel
   let voice = VoiceTry()
   private var first = FirstTask()
   init(_ panel: Panel) { self.panel = panel }
 
-  func begin(_ step: Step? = nil) {
+  func begin(_ step: Step? = nil, again: Again = .no) {
     first = FirstTask()
+    self.again = again
     self.step = step ?? Step(rawValue: Settings.defaults.integer(forKey: "setup")) ?? .tool
     entered()
   }
@@ -28,13 +32,15 @@ final class SetupState: ObservableObject {
     panel.onHeight()
   }
   private func entered() {
-    if testing == nil { Settings.defaults.set(step.rawValue, forKey: "setup") }
+    if testing == nil && again == .no { Settings.defaults.set(step.rawValue, forKey: "setup") }
     panel.access.watch(step == .permissions)
     panel.pressed = false
     if step != .voice { voice.stop() }
     if step == .shortcut { Shortcut.shared.use(); panel.keys.look() }
   }
   func leave() { panel.access.watch(false); voice.stop() }
+
+  func allowed() { leave(); panel.onAllowed() }
 
   // One click on a task is enough, and the second one of a double click does nothing.
   func finish(_ task: String) {
@@ -63,6 +69,7 @@ struct SetupView: View {
     }
   }
   private var next: String {
+    if state.again != .no { return "Done" }
     switch state.step {
     case .voice: return voice.words.isEmpty ? "Skip" : "Continue"
     case .shortcut: return panel.pressed ? "Continue" : "Skip"
@@ -76,18 +83,18 @@ struct SetupView: View {
       ZStack(alignment: .top) {
         switch state.step {
         case .tool: page("Which AI should steer it?", "Glide is a pointer that clicks, types and shows you around. The thinking is done by an AI you already use.") { ChoiceView(choice: choice) }
-        case .permissions: page("Let it see and click", "macOS asks you once. Glide looks and acts only while it works for you.") { AccessView(access: access) }
+        case .permissions: page(state.again == .updated ? "Allow Glide one last time" : state.again == .missing ? "Glide can't work yet" : "Let it see and click", state.again == .updated ? "This version has a lasting signature. macOS asks once more, and remembers it after every update from now on." : state.again == .missing ? "macOS has some of this switched off. Turn it on, and Glide goes on where it was." : "macOS asks you once. Glide looks and acts only while it works for you.") { AccessView(access: access) }
         case .voice: page("Say something", "For example “Open Notes and write down three ideas for dinner.” Is a word wrong? Click it and put it right. Glide remembers.") { VoiceView(voice: voice) }
         case .shortcut: page("Call it from anywhere", "") { ShortcutPage(panel: panel, keys: panel.keys, brief: true) }
         case .ready: page("Try it", "One click starts it. Escape twice stops it.") { Suggestions { state.finish($0) } }
         }
       }.frame(maxHeight: .infinity, alignment: .top).clipped()
       HStack(spacing: 10) {
-        Button("Back") { state.go(-1) }.buttonStyle(Push()).opacity(state.step == .tool ? 0 : 1).disabled(state.step == .tool)
+        Button("Back") { state.go(-1) }.buttonStyle(Push()).opacity(state.step == .tool || state.again != .no ? 0 : 1).disabled(state.step == .tool || state.again != .no)
         Spacer()
-        HStack(spacing: 6) { ForEach(SetupState.Step.allCases, id: \.rawValue) { step in Capsule().fill(step == state.step ? Color.first : Color.white.opacity(0.2)).frame(width: step == state.step ? 16 : 6, height: 6) } }.accessibilityElement().accessibilityLabel("Step \(state.step.rawValue) of 5")
+        HStack(spacing: 6) { ForEach(SetupState.Step.allCases, id: \.rawValue) { step in Capsule().fill(step == state.step ? Color.first : Color.white.opacity(0.2)).frame(width: step == state.step ? 16 : 6, height: 6) } }.accessibilityElement().accessibilityLabel("Step \(state.step.rawValue) of 5").opacity(state.again == .no ? 1 : 0).accessibilityHidden(state.again != .no)
         Spacer()
-        Button(next) { state.step == .ready ? state.finish("") : state.go(1) }.buttonStyle(Push(strong: ready && next == "Continue")).disabled(!ready).guided(ready && next == "Continue")
+        Button(next) { state.again != .no ? state.allowed() : state.step == .ready ? state.finish("") : state.go(1) }.buttonStyle(Push(strong: ready && ["Continue", "Done"].contains(next))).disabled(!ready).guided(ready && ["Continue", "Done"].contains(next))
       }.padding(.horizontal, 20).frame(height: Panel.foot)
     }
     .overlayPreferenceValue(Guided.self) { place in
