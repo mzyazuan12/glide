@@ -1,7 +1,7 @@
 // The app delegate owns the global shortcut for the whole login session.
 // Quit can release the entire companion without losing that registration.
 final class GlideSession {
-  enum Open { case launch, reopen, shortcut }
+  enum Open { case launch, reopen, shortcut, hold }
   enum Close { case shortcutOnly, terminate, installing }
 
   private(set) var current: Companion?
@@ -18,8 +18,11 @@ final class GlideSession {
   @discardableResult
   func open(_ reason: Open) -> Companion {
     if let current {
-      if reason == .shortcut { current.shortcut() }
-      else { current.show(typing: true) }
+      switch reason {
+      case .shortcut: current.shortcut()
+      case .hold: current.hold(true)
+      default: current.show(typing: true)
+      }
       return current
     }
     let companion = make()

@@ -1,12 +1,14 @@
 // Glide: a pointer that does things on your Mac when you type or say them.
 //
-//   Companion       what you see: the pointer and the bubble under it
+//   Companion       decides what you see and what happens with what you say
+//   NotchView       the notch, where Glide lives; Panel, Pages, Setup are in it
+//   Pointer         the pointer beside your mouse; Shapes is how it looks
+//   Captions        answers
+//   Shortcut, Keys  how you call it
 //   Ears, Words     listening, and the names it has learned from you
 //   Engine          the program that asks the model and does the work (src/bar.js)
-//   Setup           the first time you open Glide
 
 import AppKit
-import Carbon.HIToolbox
 
 final class Glide: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   private lazy var session = GlideSession { [weak self] in self?.closeGlide() }
@@ -25,11 +27,9 @@ final class Glide: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     [glide, edit].forEach(menu.addItem)
     NSApp.mainMenu = menu
     guard testing == nil else { stage(); return }
-    var kind = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-    InstallEventHandler(GetApplicationEventTarget(), { _, _, me in Unmanaged<Glide>.fromOpaque(me!).takeUnretainedValue().call(); return noErr }, 1, &kind, Unmanaged.passUnretained(self).toOpaque(), nil)
-    Shortcut.use()
-    let companion = session.open(.launch)
-    if !Shortcut.works && Settings.welcomed && !Settings.model.isEmpty { companion.tell("Another app uses \(Settings.shortcut) now. You can pick a different shortcut in Settings.") }
+    Shortcut.shared.act = { [weak self] act in self?.call(act) }
+    Shortcut.shared.start()
+    session.open(.launch)
   }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     if item.action == #selector(closeGlide) { item.title = Shortcut.quitTitle }
@@ -45,10 +45,18 @@ final class Glide: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
   }
 
-  private func call() { session.open(.shortcut) }
+  // After a normal quit only this is left, and a press brings Glide back.
+  private func call(_ act: TapReader.Act) {
+    switch act {
+    case .tap: session.open(.shortcut)
+    case .holdBegan: session.open(.hold)
+    case .holdEnded: session.current?.hold(false)
+    case .holdCancelled: session.current?.dropHold()
+    }
+  }
 
   func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
-    if session.current == nil || !hasVisibleWindows || Settings.welcomed { session.open(.reopen) }
+    session.open(.reopen)
     return false
   }
   func applicationWillTerminate(_ note: Notification) { session.current?.quit() }
@@ -58,10 +66,10 @@ final class Glide: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     let companion = session.make()
     signal(SIGUSR1, SIG_IGN)
     let press = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
-    press.setEventHandler { [weak self] in self?.call() }
+    press.setEventHandler { [weak self] in self?.call(.tap) }
     press.resume()
     signals = [press]
-    if testing == "settings" { companion.settings.show() } else if testing == "words" { companion.settings.show(.words) } else if testing == "voice" { companion.settings.show(.voice) } else if testing!.hasPrefix("setup") { companion.setup.show(SetupWindow.Step(rawValue: Int(testing!.dropFirst(5)) ?? 0) ?? .welcome) } else { companion.show(typing: false) }
+    companion.start(.launch)
     DispatchQueue.global().async { [weak self] in
       while let line = readLine() {
         guard let message = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }

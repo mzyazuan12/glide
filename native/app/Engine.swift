@@ -44,8 +44,8 @@ final class Engine {
     if process == nil && !start() { return }
     rest()
     let type = message["type"] as? String ?? ""
-    // Tool discovery and opening an empty editor don't need a model secret.
-    if type == "find" || configured { write(message); return }
+    // Tool discovery, connections and opening an empty editor don't need a model secret.
+    if ["find", "connections", "connect", "disconnect", "connections_key"].contains(type) || configured { write(message); return }
     if waitingForAccess {
       if type == "stop" { stop(); return }
       // On dismissal or switching to typing, discard earlier dictation before
