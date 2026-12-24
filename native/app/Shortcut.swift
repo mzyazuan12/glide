@@ -1,40 +1,246 @@
+// Listens for the shortcut (Keys.swift says what a press means).
+//
+// One key alone, such as the right Option key, is heard by an event tap that only
+// listens: it never holds a key back. macOS switches such a tap off now and then,
+// so it is looked after. Combinations are registered with macOS, and when another
+// app has the one you chose, Glide says who and tries again until it is free.
+
 import AppKit
 import Carbon.HIToolbox
 
-enum Shortcut {
-  static let choices: [(name: String, key: Int, modifiers: Int)] = [
-    ("Control+Space", kVK_Space, controlKey), ("Control+Shift+Space", kVK_Space, controlKey | shiftKey),
-    ("Option+Space", kVK_Space, optionKey), ("Control+Option+G", kVK_ANSI_G, controlKey | optionKey),
-  ]
-  private static var held: EventHotKeyRef?, heldName = ""
+extension Settings {
+  static var chord: Chord {
+    get { defaults.data(forKey: "chord").flatMap { try? JSONDecoder().decode(Chord.self, from: $0) } ?? .rightOption }
+    set { if let data = try? JSONEncoder().encode(newValue) { defaults.set(data, forKey: "chord") } }
+  }
+}
 
-  private static func register(_ name: String) -> EventHotKeyRef? {
-    guard let choice = choices.first(where: { $0.name == name }) else { return nil }
-    var key: EventHotKeyRef?
-    RegisterEventHotKey(UInt32(choice.key), UInt32(choice.modifiers), EventHotKeyID(signature: OSType(agentTag), id: 1), GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &key)
-    return key
+final class Shortcut {
+  static let shared = Shortcut()
+  static let changed = Notification.Name("glide.shortcut")
+
+  var act: (TapReader.Act) -> Void = { _ in }
+  var typed: () -> Void = {} // a key was pressed anywhere; which one is not looked at
+
+  // ── What you see of it ──
+
+  private(set) var works = false { didSet { if works != oldValue { tell() } } }
+  private(set) var clash = ""  { didSet { if clash != oldValue { tell() } } }  // who has it, when it does not work
+  private(set) var spare = false { didSet { if spare != oldValue { tell() } } } // Control+Option+G stands in
+  private func tell() { NotificationCenter.default.post(name: Shortcut.changed, object: nil) }
+  var name: String { works && !spare ? Settings.chord.name : spare ? Chord.spare.name : "" }
+  static var works: Bool { shared.works || shared.spare }
+  static var quitTitle: String { works ? "Quit Glide (Keep \(shared.name))" : "Quit Glide" }
+
+  // ── Starting ──
+
+  private var watch: Timer?, observers: [(NotificationCenter, NSObjectProtocol)] = []
+  private var started = false
+
+  func start() {
+    guard testing == nil, !started else { return }
+    started = true
+    var kinds = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)), EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
+    InstallEventHandler(GetApplicationEventTarget(), { _, event, me in
+      Unmanaged<Shortcut>.fromOpaque(me!).takeUnretainedValue().hot(GetEventKind(event) == UInt32(kEventHotKeyPressed))
+      return noErr
+    }, 2, &kinds, Unmanaged.passUnretained(self).toOpaque(), nil)
+    // Another app that starts or quits may take or free a combination; after sleep or a locked
+    // screen macOS may have switched the tap off.
+    let space = NSWorkspace.shared.notificationCenter, own = NotificationCenter.default, wide = DistributedNotificationCenter.default()
+    let on: (NotificationCenter, Notification.Name, Double) -> Void = { center, name, wait in
+      self.observers.append((center, center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in DispatchQueue.main.asyncAfter(deadline: .now() + wait) { self?.check() } }))
+    }
+    for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] { on(space, name, 1.5) }
+    for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] { on(space, name, 0.6) }
+    on(own, NSApplication.didChangeScreenParametersNotification, 0.6)
+    on(wide, Notification.Name("com.apple.screenIsUnlocked"), 0.6)
+    on(wide, Notification.Name("com.apple.accessibility.api"), 0.5) // a permission changed
+    let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in self?.glance() }
+    timer.tolerance = 2
+    RunLoop.main.add(timer, forMode: .common)
+    watch = timer
+    use()
   }
 
-  // Who has it already, or nil. macOS itself uses Control+Space on Macs with
-  // more than one keyboard language.
-  static func owner(of name: String) -> String? {
-    guard name != heldName, let choice = choices.first(where: { $0.name == name }) else { return nil }
+  // The shortcut was changed, or somebody wants to know that it works.
+  func use() {
+    let chord = Settings.chord
+    reader = TapReader(taps: chord.taps)
+    letGo(1)
+    check()
+  }
+
+  private var turns = 0
+  // Cheap, every few seconds: is the tap still on, and does a password field hide the keys? A
+  // combination somebody else had is asked for again every half minute.
+  private func glance() {
+    turns += 1
+    if tap.broken || (Settings.chord.kind == .modifier && AXIsProcessTrusted() != tap.runs) || IsSecureEventInputEnabled() != secret || (!works && turns % 6 == 0) { check() }
+  }
+
+  private(set) var secret = false // a password field has the keyboard: macOS shows nobody the keys
+  func check() {
+    guard testing == nil, started else { return }
+    let chord = Settings.chord, trusted = AXIsProcessTrusted()
+    secret = IsSecureEventInputEnabled()
+    if trusted { tap.start(self) } else { tap.stop() }
+    if chord.kind == .modifier {
+      works = tap.runs
+      clash = works ? "" : trusted ? "macOS does not show Glide the keys yet." : "One key alone works as soon as Accessibility is on."
+    } else {
+      if held[1] == nil { hold(1, chord) }
+      works = held[1] != nil
+      clash = works ? "" : "\(Shortcut.owner(chord) ?? "Another app") uses \(chord.name) now. Glide takes it as soon as it is free."
+    }
+    // Something always works, unless even that is taken.
+    let needed = !works || (chord.kind == .modifier && secret)
+    if needed { if held[2] == nil && chord != .spare { hold(2, .spare) } } else { letGo(2) }
+    spare = needed && held[2] != nil
+  }
+
+  // ── Combinations ──
+
+  private var held: [Int: EventHotKeyRef] = [:]
+  private func hold(_ id: Int, _ chord: Chord) {
+    var key: EventHotKeyRef?
+    if RegisterEventHotKey(UInt32(chord.key), UInt32(chord.modifiers), EventHotKeyID(signature: OSType(agentTag), id: UInt32(id)), GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &key) == noErr { held[id] = key }
+  }
+  private func letGo(_ id: Int) { if let key = held.removeValue(forKey: id) { UnregisterEventHotKey(key) } }
+
+  // The second one never disturbs the first: only one is pressed at a time.
+  private var combining = false
+  private func hot(_ down: Bool) { guard recorder == nil else { return }; combining = down; feed(down ? .down : .up, combination: true) }
+
+  // Who has a combination already, or nil. macOS itself uses Control+Space on Macs with more than
+  // one keyboard language.
+  static func owner(_ chord: Chord) -> String? {
+    guard chord.kind == .combination, testing == nil else { return nil }
+    if shared.held[1] != nil && Settings.chord == chord { return nil }
     var list: Unmanaged<CFArray>?
     if CopySymbolicHotKeys(&list) == noErr, let keys = list?.takeRetainedValue() as? [[String: Any]],
-      keys.contains(where: { ($0[kHISymbolicHotKeyEnabled] as? Bool ?? false) && $0[kHISymbolicHotKeyCode] as? Int == choice.key && $0[kHISymbolicHotKeyModifiers] as? Int == choice.modifiers }) { return "macOS" }
-    guard let key = register(name) else { return "Another app" }
+      keys.contains(where: { ($0[kHISymbolicHotKeyEnabled] as? Bool ?? false) && $0[kHISymbolicHotKeyCode] as? Int == chord.key && $0[kHISymbolicHotKeyModifiers] as? Int == chord.modifiers }) { return "macOS" }
+    var key: EventHotKeyRef?
+    guard RegisterEventHotKey(UInt32(chord.key), UInt32(chord.modifiers), EventHotKeyID(signature: OSType(agentTag), id: 9), GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &key) == noErr, let key else {
+      let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+      return Shortcuts.known.first { running.contains($0.id) && $0.takes.contains(chord) }?.name ?? "Another app"
+    }
     UnregisterEventHotKey(key)
     return nil
   }
 
-  // The first free one is kept, so it stays the same whatever runs later.
-  static func use() {
-    if !choices.contains(where: { $0.name == Settings.shortcut }) { Settings.shortcut = (choices.first { owner(of: $0.name) == nil } ?? choices[0]).name }
-    guard Settings.shortcut != heldName else { return }
-    if let held { UnregisterEventHotKey(held) }
-    held = owner(of: Settings.shortcut) == nil ? register(Settings.shortcut) : nil
-    heldName = held == nil ? "" : Settings.shortcut
+  // ── What is taken on this Mac ──
+
+  static var globeFree: Bool { (UserDefaults(suiteName: "com.apple.HIToolbox")?.object(forKey: "AppleFnUsageType") as? Int ?? 1) == 0 }
+
+  static func offers() -> [Shortcuts.Offer] {
+    if testing != nil { return Shortcuts.offers(installed: ["com.openai.codex", "com.electron.wispr-flow", "com.humansongs.clicky"], globeFree: false) }
+    let installed = Set(Shortcuts.known.map(\.id).filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil })
+    var held: [String: String] = [:]
+    for chord in Chord.offered { if let who = owner(chord) { held[chord.name] = who } }
+    // Two taps of Control can start Apple's own dictation.
+    if let all = UserDefaults(suiteName: "com.apple.symbolichotkeys")?.dictionary(forKey: "AppleSymbolicHotKeys"), let one = all["164"] as? [String: Any], one["enabled"] as? Bool == true,
+       let value = one["value"] as? [String: Any], let numbers = value["parameters"] as? [Int], numbers.first == 262144 { held[Chord.doubleControl.name] = "Dictation" }
+    return Shortcuts.offers(installed: installed, held: held, globeFree: globeFree)
   }
-  static var works: Bool { held != nil }
-  static var quitTitle: String { works ? "Quit Glide (Keep \(heldName))" : "Quit Glide" }
+
+  // ── One key alone ──
+
+  private let tap = KeyTap()
+  private var reader = TapReader(), timer: Timer?
+  // While somebody picks a shortcut by pressing it, every key goes there.
+  var recorder: ((Int, UInt64) -> Void)?
+
+  fileprivate func flags(_ code: Int, _ flags: UInt64) {
+    if let recorder { recorder(code, flags); return }
+    let chord = Settings.chord
+    guard chord.kind == .modifier else { return }
+    let twin = chord == .doubleControl && code == 62 // either Control key will do
+    if code == chord.key || twin {
+      let mask: UInt64 = twin ? 0x2000 : chord.mask, down = flags & mask != 0
+      // With another modifier it is part of a shortcut.
+      if down && flags & (Chord.anyModifier & ~mask) != 0 { feed(.other); return }
+      feed(down ? .down : .up)
+    } else { feed(.other) }
+  }
+  fileprivate func other(key: Bool) { feed(.other); if key { typed() } }
+
+  private func feed(_ event: TapReader.Event, combination: Bool = false) {
+    if event == .other && (combining || Settings.chord.kind == .combination) { return } // its own keys, seen by the tap
+    if combination && event == .down { reader = TapReader() }
+    let now = CACurrentMediaTime()
+    if let done = reader.take(event, at: now) { act(done) }
+    if combination && event == .up { reader = TapReader(taps: Settings.chord.taps) }
+    timer?.invalidate()
+    timer = nil
+    guard let deadline = reader.deadline else { return }
+    let made = Timer(timeInterval: max(0.001, deadline - now), repeats: false) { [weak self] _ in if let self, let done = self.reader.tick(at: CACurrentMediaTime()) { self.act(done) } }
+    RunLoop.main.add(made, forMode: .common)
+    timer = made
+  }
+}
+
+// The tap lives on a thread of its own, so that a busy window never makes the
+// keyboard wait and macOS has no reason to switch it off.
+private final class KeyTap {
+  private var port: CFMachPort?, loop: CFRunLoop?
+  private weak var owner: Shortcut?
+  private var last = 0.0 // belongs to the tap's thread
+  var runs: Bool { port.map { CGEvent.tapIsEnabled(tap: $0) } ?? false }
+  var broken: Bool { port != nil && !runs }
+
+  func start(_ owner: Shortcut) {
+    self.owner = owner
+    if let port {
+      if CGEvent.tapIsEnabled(tap: port) { return }
+      CGEvent.tapEnable(tap: port, enable: true)
+      if CGEvent.tapIsEnabled(tap: port) { return }
+      stop() // it does not come back: a new one
+    }
+    let wanted: [CGEventType] = [.flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+    let mask = wanted.reduce(CGEventMask(0)) { $0 | 1 << CGEventMask($1.rawValue) }
+    let call: CGEventTapCallBack = { _, type, event, me in
+      let tap = Unmanaged<KeyTap>.fromOpaque(me!).takeUnretainedValue()
+      switch type {
+      case .tapDisabledByTimeout, .tapDisabledByUserInput: if let port = tap.port { CGEvent.tapEnable(tap: port, enable: true) }
+      case .flagsChanged:
+        let code = Int(event.getIntegerValueField(.keyboardEventKeycode)), flags = event.flags.rawValue
+        tap.last = 0
+        if event.getIntegerValueField(.eventSourceUserData) != agentTag { DispatchQueue.main.async { tap.owner?.flags(code, flags) } }
+      default:
+        let key = type == .keyDown, now = CACurrentMediaTime()
+        // Somebody writes: that is worth knowing once in a while, not for every letter.
+        if key && event.flags.rawValue & (Chord.anyModifier | 0x800000) == 0 && now - tap.last < 0.5 { break }
+        tap.last = now
+        if event.getIntegerValueField(.eventSourceUserData) != agentTag { DispatchQueue.main.async { tap.owner?.other(key: key) } }
+      }
+      return Unmanaged.passUnretained(event)
+    }
+    let me = Unmanaged.passUnretained(self).toOpaque()
+    // Only listening is enough. Where macOS wants another permission for that, a tap that could
+    // change events works with Accessibility alone; this one never does.
+    guard let made = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly, eventsOfInterest: mask, callback: call, userInfo: me)
+      ?? CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .defaultTap, eventsOfInterest: mask, callback: call, userInfo: me) else { return }
+    port = made
+    let thread = Thread { [weak self] in
+      let source = CFMachPortCreateRunLoopSource(nil, made, 0)
+      CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
+      self?.loop = CFRunLoopGetCurrent()
+      CGEvent.tapEnable(tap: made, enable: true)
+      CFRunLoopRun()
+    }
+    thread.name = "glide.keys"
+    thread.qualityOfService = .userInteractive
+    thread.stackSize = 1 << 17
+    thread.start()
+  }
+
+  func stop() {
+    guard let port else { return }
+    CGEvent.tapEnable(tap: port, enable: false)
+    CFMachPortInvalidate(port)
+    if let loop { CFRunLoopStop(loop) }
+    self.port = nil
+    loop = nil
+  }
 }

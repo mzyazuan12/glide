@@ -1,42 +1,71 @@
-// How Glide looks: the yellow pointer, glass, and the few small controls on it.
+// How Glide looks: white words on the black of the notch, one colour of your own,
+// and the few small controls.
 
 import AppKit
 
 var calm: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
-// ── Motion ───────────────────────────────────────────────────────────────
-
-// A value that follows its goal like something on a spring.
-struct Spring {
-  var value: CGFloat, goal: CGFloat, speed: CGFloat = 0
-  var stiff: CGFloat, damp: CGFloat
-  init(_ value: CGFloat, stiff: CGFloat = 320, damp: CGFloat = 30) { self.value = value; goal = value; self.stiff = stiff; self.damp = damp }
-  mutating func step(_ time: CGFloat) {
-    var left = min(time, 0.05)
-    while left > 0 { // small steps keep it steady
-      let part = min(left, 1 / 240)
-      speed += ((goal - value) * stiff - speed * damp) * part
-      value += speed * part
-      left -= part
-    }
-    if still { value = goal; speed = 0 }
-  }
-  mutating func jump(_ to: CGFloat) { value = to; goal = to; speed = 0 }
-  var still: Bool { abs(goal - value) < 0.05 && abs(speed) < 0.5 }
+extension Settings {
+  static var tint: Tint { get { defaults.string(forKey: "tint").flatMap(Tint.init(hex:)) ?? Tint(hex: "FFD60A")! } set { defaults.set(newValue.hex, forKey: "tint") } }
+  static var shape: Shape { get { defaults.string(forKey: "shape").flatMap(Shape.init(rawValue:)) ?? .arrow } set { defaults.set(newValue.rawValue, forKey: "shape") } }
+  static var small: Bool { get { defaults.bool(forKey: "small") } set { defaults.set(newValue, forKey: "small") } }
 }
+
+// Words on black, from the most to the least important.
+enum Ink {
+  static let first = NSColor(white: 1, alpha: 0.96), second = NSColor(srgbRed: 0.92, green: 0.92, blue: 0.96, alpha: 0.64), third = NSColor(srgbRed: 0.92, green: 0.92, blue: 0.96, alpha: 0.42)
+  static let fill = NSColor(white: 1, alpha: 0.11), over = NSColor(white: 1, alpha: 0.19), box = NSColor(white: 1, alpha: 0.085)
+  static let alarm = NSColor(srgbRed: 1, green: 0.42, blue: 0.38, alpha: 1)
+}
+
+// A window that never takes the keyboard unless it is told to, and may hang over an edge.
+final class BubblePanel: NSPanel {
+  var mayType = false
+  override var canBecomeKey: Bool { mayType }
+  override var canBecomeMain: Bool { false }
+  override func constrainFrameRect(_ frame: NSRect, to screen: NSScreen?) -> NSRect { frame }
+
+  static func clear(_ size: NSSize) -> BubblePanel {
+    let panel = BubblePanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    panel.isOpaque = false
+    panel.backgroundColor = .clear
+    panel.hasShadow = false
+    panel.level = testing == nil ? NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1) : .normal
+    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+    panel.hidesOnDeactivate = false
+    panel.isReleasedWhenClosed = false
+    panel.animationBehavior = .none
+    panel.appearance = NSAppearance(named: .darkAqua)
+    return panel
+  }
+  // Tests keep their windows behind the others and write down which one is which.
+  func present(_ name: String) {
+    guard !isVisible else { return }
+    if testing != nil { ignoresMouseEvents = true; orderBack(nil); FileHandle.standardError.write(Data("\(name) \(windowNumber)\n".utf8)) } else { orderFrontRegardless() }
+  }
+}
+
+// ── Motion ───────────────────────────────────────────────────────────────
 
 // Calls back once per picture while there is something to move, and not at all
 // when everything is still.
 final class Ticker: NSObject {
   private var link: Any?, timer: Timer?, last = 0.0
   private let view: NSView, step: (CGFloat) -> Bool // true: go on
+  static let slowed = testing == nil ? 1 : Double(ProcessInfo.processInfo.environment["GLIDE_QA_SLOW"] ?? "") ?? 1 // tests look at single pictures
   init(_ view: NSView, _ step: @escaping (CGFloat) -> Bool) { self.view = view; self.step = step }
   var on: Bool { timer != nil || link != nil }
+  // Half the pictures are enough when nothing travels.
+  var slow = false { didSet {
+    guard slow != oldValue, #available(macOS 14.0, *), let link = link as? CADisplayLink else { return }
+    link.preferredFrameRateRange = slow ? CAFrameRateRange(minimum: 20, maximum: 40, preferred: 30) : .default
+  } }
   func start() {
     guard !on else { return }
     last = CACurrentMediaTime()
     if #available(macOS 14.0, *), testing == nil {
       let made = view.displayLink(target: self, selector: #selector(tick))
+      if slow { made.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 40, preferred: 30) }
       made.add(to: .main, forMode: .common)
       link = made
     } else {
@@ -54,7 +83,7 @@ final class Ticker: NSObject {
   @objc private func tick() {
     let now = CACurrentMediaTime(), time = now - last
     last = now
-    if !step(CGFloat(time)) { stop() }
+    if !step(CGFloat(time / Ticker.slowed)) { stop() }
   }
 }
 
@@ -71,194 +100,12 @@ extension CALayer {
   }
 }
 
-// ── The pointer ──────────────────────────────────────────────────────────
+// ── The sign to the right of the camera ──────────────────────────────────
 
-// The same pointer the helper draws (native/livedesk.m): from outside in a white
-// line, a black rim and the yellow face, so one of them stands out anywhere.
-final class Dart: NSView {
-  static let size = NSSize(width: 60, height: 60), tip = CGPoint(x: 20, y: 40) // the tip, from the lower left
-  private let body = CALayer(), halo = CAShapeLayer(), badge = CAShapeLayer()
-  var press: (NSEvent) -> Void = { _ in }, menuFor: (NSEvent) -> Void = { _ in }
-
-  static func path(_ scale: CGFloat, tip: CGPoint, up: Bool) -> CGPath {
-    let path = CGMutablePath()
-    for (index, point) in [(0.0, 0.0), (4.7, 16.4), (8.4, 10.6), (15.4, 9.6)].enumerated() {
-      let at = CGPoint(x: tip.x + point.0 * scale, y: tip.y + (up ? 1 : -1) * point.1 * scale)
-      if index == 0 { path.move(to: at) } else { path.addLine(to: at) }
-    }
-    path.closeSubpath()
-    return path
-  }
-
-  init() {
-    super.init(frame: NSRect(origin: .zero, size: Dart.size))
-    wantsLayer = true
-    let path = Dart.path(1.35, tip: Dart.tip, up: false), line = CAShapeLayer(), rim = CAShapeLayer(), shape = CAShapeLayer(), face = CAGradientLayer()
-    for layer in [line, rim, shape] { layer.frame = bounds; layer.path = path; layer.lineJoin = .round }
-    line.fillColor = .white
-    line.strokeColor = .white
-    line.lineWidth = 6
-    rim.fillColor = CGColor(gray: 0.045, alpha: 1)
-    rim.strokeColor = rim.fillColor
-    rim.lineWidth = 3.6
-    face.frame = bounds
-    face.colors = [NSColor(srgbRed: 1, green: 0.907, blue: 0.443, alpha: 1).cgColor, yellow.cgColor]
-    face.startPoint = CGPoint(x: 0.33, y: 0.67)
-    face.endPoint = CGPoint(x: 0.6, y: 0.3)
-    face.mask = shape
-    body.frame = bounds
-    body.anchorPoint = CGPoint(x: Dart.tip.x / bounds.width, y: Dart.tip.y / bounds.height)
-    body.position = Dart.tip
-    body.shadowOpacity = 0.35
-    body.shadowRadius = 3
-    body.shadowOffset = CGSize(width: 0, height: -1.5)
-    // A soft light around the tip.
-    halo.path = CGPath(ellipseIn: CGRect(x: -7, y: -7, width: 14, height: 14), transform: nil)
-    halo.fillColor = yellow.withAlphaComponent(0.55).cgColor
-    halo.shadowColor = yellow.cgColor
-    halo.shadowOpacity = 1
-    halo.shadowRadius = 7
-    halo.shadowOffset = .zero
-    halo.position = CGPoint(x: Dart.tip.x + 1, y: Dart.tip.y - 1)
-    halo.opacity = 0
-    layer?.addSublayer(halo)
-    layer?.addSublayer(body)
-    [line, rim, face].forEach { body.addSublayer($0) }
-    // A new Glide is there: a small arrow down, next to the pointer's foot.
-    badge.path = CGPath(ellipseIn: CGRect(x: -8, y: -8, width: 16, height: 16), transform: nil)
-    badge.fillColor = CGColor(gray: 0.045, alpha: 1)
-    badge.strokeColor = .white
-    badge.lineWidth = 1.6
-    badge.position = CGPoint(x: 47, y: 13)
-    badge.opacity = 0
-    let down = CAShapeLayer(), stroke = CGMutablePath()
-    stroke.addLines(between: [CGPoint(x: 0, y: 4), CGPoint(x: 0, y: -3.6)])
-    stroke.addLines(between: [CGPoint(x: -3.2, y: -0.6), CGPoint(x: 0, y: -3.8), CGPoint(x: 3.2, y: -0.6)])
-    down.path = stroke
-    down.fillColor = nil
-    down.strokeColor = yellow.cgColor
-    down.lineWidth = 2
-    down.lineCap = .round
-    down.lineJoin = .round
-    badge.addSublayer(down)
-    layer?.addSublayer(badge)
-    setAccessibilityLabel("Glide")
-    setAccessibilityHelp("Click to tell Glide what to do. Right-click for the menu.")
-    setAccessibilityRole(.button)
-    setAccessibilityElement(true)
-  }
-  required init?(coder: NSCoder) { nil }
-  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-  // The arrow is a button for the update while there is one.
-  var update = "" { didSet {
-    guard update != oldValue else { return }
-    badge.opacity = update.isEmpty ? 0 : 1
-    if !update.isEmpty { badge.pop(0.3) }
-    toolTip = update.isEmpty ? "Click to tell Glide what to do. Drag to move it, right-click for the menu." : "Click to update to Glide \(update). Right-click for the menu."
-    setAccessibilityHelp(toolTip)
-  } }
-
-  // Where it takes clicks, from the lower left of its window.
-  var reach: NSRect { update.isEmpty ? NSRect(x: 15, y: 13, width: 32, height: 33) : NSRect(x: 15, y: 4, width: 41, height: 42) }
-  // Only the arrow itself, not the clear square around it.
-  override func hitTest(_ point: NSPoint) -> NSView? { reach.contains(convert(point, from: superview)) ? self : nil }
-  override func mouseDown(with event: NSEvent) { event.modifierFlags.contains(.control) ? menuFor(event) : press(event) }
-  override func rightMouseDown(with event: NSEvent) { menuFor(event) }
-  override func accessibilityPerformPress() -> Bool { if let event = NSApp.currentEvent { press(event) }; return true }
-
-  // It clicks: a short squeeze and a ring that runs outwards.
-  func click() {
-    guard !calm else { return }
-    let squeeze = CAKeyframeAnimation(keyPath: "transform.scale")
-    squeeze.values = [1, 0.78, 1.04, 1]
-    squeeze.keyTimes = [0, 0.35, 0.75, 1]
-    squeeze.duration = 0.24
-    body.add(squeeze, forKey: "press")
-    let ring = CAShapeLayer()
-    ring.path = CGPath(ellipseIn: CGRect(x: -9, y: -9, width: 18, height: 18), transform: nil)
-    ring.position = halo.position
-    ring.fillColor = nil
-    ring.strokeColor = yellow.cgColor
-    ring.lineWidth = 2
-    ring.opacity = 0
-    layer?.insertSublayer(ring, at: 0)
-    let grow = CABasicAnimation(keyPath: "transform.scale"), fade = CABasicAnimation(keyPath: "opacity"), both = CAAnimationGroup()
-    grow.fromValue = 0.4
-    grow.toValue = 1.9
-    fade.fromValue = 0.9
-    fade.toValue = 0
-    both.animations = [grow, fade]
-    both.duration = 0.42
-    both.timingFunction = CAMediaTimingFunction(name: .easeOut)
-    CATransaction.begin()
-    CATransaction.setCompletionBlock { ring.removeFromSuperlayer() }
-    ring.add(both, forKey: "ring")
-    CATransaction.commit()
-  }
-
-  // While it listens, light around the tip follows the voice.
-  func hear(_ level: Float) {
-    CATransaction.begin()
-    CATransaction.setAnimationDuration(0.09)
-    halo.opacity = 0.35 + 0.65 * level
-    let wide = 0.8 + 1.1 * CGFloat(level)
-    halo.transform = CATransform3DMakeScale(wide, wide, 1)
-    CATransaction.commit()
-  }
-
-  enum Mood { case still, listening, thinking }
-  var mood = Mood.still { didSet {
-    guard mood != oldValue else { return }
-    body.removeAnimation(forKey: "mood")
-    if mood != .listening { halo.opacity = 0 } else { hear(0) }
-    guard mood == .thinking, !calm else { return }
-    // It sways a little while it thinks about the next step.
-    let sway = CAKeyframeAnimation(keyPath: "transform.rotation.z")
-    sway.values = [0, 0.13, 0, -0.1, 0]
-    sway.calculationMode = .cubic
-    sway.duration = 2.2
-    sway.repeatCount = .infinity
-    body.add(sway, forKey: "mood")
-  } }
-
-  // It leans into the way it flies.
-  func lean(_ speed: CGFloat) {
-    guard mood != .thinking || abs(speed) > 60 else { return }
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    body.transform = CATransform3DMakeRotation(calm ? 0 : -max(-0.28, min(0.28, speed / 5200)), 0, 0, 1)
-    CATransaction.commit()
-  }
-}
-
-// ── Glass ────────────────────────────────────────────────────────────────
-
-// Liquid Glass where macOS has it (26 and later), the frosted panel before.
-func glass(around content: NSView, radius: CGFloat) -> NSView {
-  if let Glass = NSClassFromString("NSGlassEffectView") as? NSView.Type {
-    let view = Glass.init(frame: content.frame)
-    view.setValue(radius, forKey: "cornerRadius")
-    view.setValue(content, forKey: "contentView")
-    view.setValue(NSColor.windowBackgroundColor.withAlphaComponent(0.55), forKey: "tintColor") // words stay readable on any desktop
-    return view
-  }
-  let view = NSVisualEffectView(frame: content.frame)
-  view.material = .popover
-  view.state = .active
-  view.wantsLayer = true
-  view.layer?.cornerRadius = radius
-  view.layer?.cornerCurve = .continuous
-  view.layer?.masksToBounds = true
-  view.addSubview(content)
-  return view
-}
-
-// ── The sign in front of the words ───────────────────────────────────────
-
-// One small sign says what is going on: a sound wave while it listens, three
-// dots while it works, a tick when it is done.
+// One small sign says what is going on: three quiet dots at rest, which grow into a
+// sound wave while it listens, run while it works, and end as a tick.
 final class Sign: NSView {
-  enum Kind { case none, microphone, wave, dots, tick, problem }
+  enum Kind { case none, rest, microphone, wave, dots, tick, problem, ask, news }
   private let bars = (0..<5).map { _ in CALayer() }, image = NSImageView()
   private var levels = [CGFloat](repeating: 0, count: 3)
   var press: (() -> Void)?
@@ -278,29 +125,27 @@ final class Sign: NSView {
   var kind = Kind.none { didSet { if kind != oldValue { paint() } } }
 
   private func paint() {
-    let names: [Kind: String] = [.microphone: "mic.fill", .tick: "checkmark", .problem: "exclamationmark"]
+    let names: [Kind: String] = [.microphone: "mic.fill", .tick: "checkmark", .problem: "exclamationmark", .ask: "questionmark", .news: "arrow.down"]
     if let name = names[kind] {
       image.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: kind == .microphone ? 13 : 12, weight: kind == .microphone ? .medium : .bold))
-      image.contentTintColor = kind == .microphone ? .secondaryLabelColor : .labelColor
+      image.contentTintColor = kind == .microphone ? Ink.second : kind == .problem ? Ink.alarm : kind == .news ? Settings.tint.color : Ink.first
       image.layer?.pop(0.4)
     }
     image.isHidden = names[kind] == nil
     levels = levels.map { _ in 0 }
     CATransaction.begin()
     CATransaction.setAnimationDuration(0.2)
-    effectiveAppearance.performAsCurrentDrawingAppearance {
-      for (index, bar) in bars.enumerated() {
-        bar.removeAnimation(forKey: "beat")
-        bar.backgroundColor = kind == .wave ? NSColor.labelColor.cgColor : NSColor.secondaryLabelColor.cgColor
-        bar.opacity = kind == .wave || (kind == .dots && index < 3) ? 1 : 0
-      }
+    for (index, bar) in bars.enumerated() {
+      bar.removeAnimation(forKey: "beat")
+      bar.backgroundColor = Ink.first.cgColor
+      bar.opacity = kind == .wave ? 1 : kind == .dots && (1...3).contains(index) ? 0.9 : kind == .rest && (1...3).contains(index) ? 0.36 : 0
     }
     shape()
     CATransaction.commit()
     if kind == .dots && !calm {
-      for (index, bar) in bars.prefix(3).enumerated() {
+      for (index, bar) in bars[1...3].enumerated() {
         let beat = CAKeyframeAnimation(keyPath: "transform")
-        beat.values = [CATransform3DIdentity, CATransform3DScale(CATransform3DMakeTranslation(0, 2.5, 0), 1.15, 1.15, 1), CATransform3DIdentity, CATransform3DIdentity].map { NSValue(caTransform3D: $0) }
+        beat.values = [CATransform3DIdentity, CATransform3DMakeTranslation(0, 3, 0), CATransform3DIdentity, CATransform3DIdentity].map { NSValue(caTransform3D: $0) }
         beat.keyTimes = [0, 0.2, 0.42, 1]
         beat.duration = 1.15
         beat.beginTime = CACurrentMediaTime() + Double(index) * 0.13
@@ -309,15 +154,16 @@ final class Sign: NSView {
       }
     }
     setAccessibilityRole(press == nil ? .image : .button)
-    setAccessibilityLabel(kind == .wave ? "Listening. Click to stop." : kind == .microphone ? "Talk" : kind == .dots ? "Working" : kind == .tick ? "Done" : "")
+    setAccessibilityLabel([.wave: "Listening. Click to stop.", .microphone: "Talk", .dots: "Working", .tick: "Done", .problem: "Something went wrong", .ask: "A question", .news: "An update is ready"][kind] ?? "")
     toolTip = kind == .wave ? "Stop listening" : kind == .microphone ? "Talk" : nil
   }
 
   private func shape() {
     for (index, bar) in bars.enumerated() {
-      if kind == .dots {
-        bar.cornerRadius = 2.25
-        bar.frame = NSRect(x: 2.5 + CGFloat(index) * 6.4, y: 8.75, width: 4.5, height: 4.5)
+      if kind == .dots || kind == .rest {
+        let size: CGFloat = kind == .dots ? 3.6 : 3, step: CGFloat = kind == .dots ? 5.8 : 5.4
+        bar.cornerRadius = size / 2
+        bar.frame = NSRect(x: 11 + CGFloat(index - 2) * step - size / 2, y: 11 - size / 2, width: size, height: size)
       } else {
         // A small wave even in silence; louder, the middle grows most, and every bar a little on its own.
         let away = abs(index - 2), wobble = 0.78 + 0.22 * sin(CGFloat(CACurrentMediaTime()) * 9 + CGFloat(index) * 1.7)
@@ -338,7 +184,6 @@ final class Sign: NSView {
     CATransaction.commit()
   }
 
-  override func viewDidChangeEffectiveAppearance() { paint() }
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
   override func hitTest(_ point: NSPoint) -> NSView? { press != nil && (kind == .wave || kind == .microphone) ? super.hitTest(point).map { _ in self } : nil }
   override func mouseUp(with event: NSEvent) { press?() }
@@ -348,7 +193,7 @@ final class Sign: NSView {
 
 // ── Buttons ──────────────────────────────────────────────────────────────
 
-// A round button with a symbol, or a pill with words. `strong` is the yellow one.
+// A round button with a symbol, or a pill with words. `strong` is the white one.
 final class Pill: NSView {
   var press: () -> Void = {}
   let text: String
@@ -356,23 +201,23 @@ final class Pill: NSView {
   init(_ text: String, symbol: String? = nil, strong: Bool = false, small: Bool = false) {
     self.text = text
     self.strong = strong
-    let height: CGFloat = symbol != nil ? 22 : small ? 22 : 28
+    let height: CGFloat = symbol != nil ? (small ? 24 : 28) : small ? 24 : 30
     if let symbol {
       super.init(frame: NSRect(x: 0, y: 0, width: height, height: height))
       let image = NSImageView(frame: bounds)
-      image.image = NSImage(systemSymbolName: symbol, accessibilityDescription: text)?.withSymbolConfiguration(.init(pointSize: 9.5, weight: .bold))
-      image.contentTintColor = strong ? .black : .labelColor
+      image.image = NSImage(systemSymbolName: symbol, accessibilityDescription: text)?.withSymbolConfiguration(.init(pointSize: strong ? 12.5 : small ? 9 : 12.5, weight: strong || small ? .bold : .medium))
+      image.contentTintColor = strong ? .black : Ink.first
       addSubview(image)
       toolTip = text
     } else {
       let label = NSTextField(labelWithString: text)
       label.font = .systemFont(ofSize: small ? 12 : 13, weight: .medium)
-      label.textColor = strong ? NSColor(white: 0.07, alpha: 1) : .labelColor
+      label.textColor = strong ? .black : Ink.first
       label.lineBreakMode = .byTruncatingTail
       label.sizeToFit()
-      let wide = min(label.frame.width, 230)
-      super.init(frame: NSRect(x: 0, y: 0, width: wide + (small ? 18 : 26), height: height))
-      label.frame = NSRect(x: small ? 9 : 13, y: (height - label.frame.height) / 2, width: wide, height: label.frame.height)
+      let wide = min(label.frame.width, 280)
+      super.init(frame: NSRect(x: 0, y: 0, width: wide + (small ? 20 : 28), height: height))
+      label.frame = NSRect(x: small ? 10 : 14, y: (height - label.frame.height) / 2, width: wide, height: label.frame.height)
       addSubview(label)
     }
     wantsLayer = true
@@ -391,7 +236,18 @@ final class Pill: NSView {
   override func mouseEntered(with event: NSEvent) { over = true }
   override func mouseExited(with event: NSEvent) { over = false }
   override var wantsUpdateLayer: Bool { true }
-  override func updateLayer() { effectiveAppearance.performAsCurrentDrawingAppearance { layer?.backgroundColor = strong ? yellow.withAlphaComponent(over ? 0.85 : 1).cgColor : NSColor.labelColor.withAlphaComponent(over ? 0.2 : 0.11).cgColor } }
+  var enabled = true { didSet { alphaValue = enabled ? 1 : 0.35 } }
+  var solid = false { didSet { needsDisplay = true } } // for a place that is not black
+  // Says something else for a moment.
+  func flash(_ word: String) {
+    guard let label = subviews.first as? NSTextField else { return }
+    let was = text
+    label.stringValue = word
+    label.alignment = .center
+    label.frame = NSRect(x: 2, y: label.frame.minY, width: frame.width - 4, height: label.frame.height)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { label.stringValue = was }
+  }
+  override func updateLayer() { layer?.backgroundColor = (strong ? NSColor(white: over ? 1 : 0.94, alpha: 1) : solid ? NSColor(white: over ? 0.24 : 0.1, alpha: 0.94) : over ? Ink.over : Ink.fill).cgColor }
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
   override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
   private func press(down: Bool) {
@@ -407,6 +263,6 @@ final class Pill: NSView {
     layer?.add(spring, forKey: "press")
   }
   override func mouseDown(with event: NSEvent) { press(down: true) }
-  override func mouseUp(with event: NSEvent) { press(down: false); if bounds.contains(convert(event.locationInWindow, from: nil)) { press() } }
+  override func mouseUp(with event: NSEvent) { press(down: false); if enabled && bounds.contains(convert(event.locationInWindow, from: nil)) { press() } }
   override func accessibilityPerformPress() -> Bool { press(); return true }
 }

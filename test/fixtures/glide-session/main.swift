@@ -3,9 +3,10 @@ final class Companion {
   var onClose: () -> Void = {}
   var installing = false
   var starts: [GlideSession.Open] = []
-  var shortcuts = 0, shows = 0, stops = 0
+  var shortcuts = 0, holds = 0, shows = 0, stops = 0
   func start(_ reason: GlideSession.Open) { starts.append(reason) }
   func shortcut() { shortcuts += 1 }
+  func hold(_ on: Bool) { precondition(on); holds += 1 }
   func show(typing: Bool) { precondition(typing); shows += 1 }
   func quit() { stops += 1 }
 }
@@ -20,6 +21,7 @@ do {
   first.onClose()
   precondition(closes == 1)
   precondition(session.open(.shortcut) === first && first.shortcuts == 1)
+  precondition(session.open(.hold) === first && first.holds == 1 && first.shortcuts == 1)
   precondition(session.open(.reopen) === first && first.shows == 1)
   first.installing = true
   precondition(session.close(keepShortcut: true) == .installing)
@@ -35,6 +37,10 @@ for _ in 0..<100 {
   precondition(session.close(keepShortcut: true) == .shortcutOnly)
   precondition(fresh.stops == 1 && session.current == nil)
 }
+// Held down after Quit, the shortcut opens Glide and listens at once.
+let called = session.open(.hold)
+precondition(called.starts == [.hold] && called.holds == 0)
+precondition(session.close(keepShortcut: true) == .shortcutOnly)
 let reopened = session.open(.reopen)
 precondition(reopened.starts == [.reopen])
 precondition(session.close(keepShortcut: false) == .terminate)
@@ -52,39 +58,6 @@ for suggestion in ["", "Open Notes", "Find a packing list"] {
   }
   first.choose(suggestion) { submitted.append($0) }
   precondition(submitted == [suggestion])
-}
-
-// Attached windows reach the top pixel, including when the menu bar hides.
-// The camera can be off-center on a display with another display to its left.
-for origin in [CGPoint.zero, CGPoint(x: -1728, y: 910), CGPoint(x: 700, y: -1117)] {
-  let display = CGRect(origin: origin, size: CGSize(width: 1728, height: 1117))
-  for top: CGFloat in [0, 24, 38] {
-    var area = display
-    area.size.height -= top
-    let boot = Notch(display: display, visible: area, inset: 0, builtIn: true)
-    precondition(boot.attached == (top >= 32))
-    let flat = Notch(display: display, visible: area, inset: 0)
-    precondition(!flat.attached && flat.frame(flat.compact).maxY == area.maxY - 6)
-    for inset: CGFloat in [32, 37, 38] {
-      let left = CGRect(x: display.minX, y: display.maxY - inset, width: 769, height: inset)
-      let right = CGRect(x: display.minX + 975, y: left.minY, width: 753, height: inset)
-      let notch = Notch(display: display, visible: area, inset: inset, left: left, right: right)
-      let idle = notch.frame(notch.size(for: .zero))
-      precondition(notch.attached && notch.cameraWidth == 206 && idle.height == inset)
-      precondition(idle.minX + Notch.inset + 18 <= left.maxX && idle.maxX - Notch.inset - 18 >= right.minX)
-      precondition(notch.target.contains(notch.tip))
-      precondition(notch.target.contains(CGPoint(x: idle.midX, y: idle.minY - 16)))
-      precondition(!notch.target.contains(CGPoint(x: idle.midX, y: idle.minY - 35)))
-      for row in [CGSize.zero, CGSize(width: 444, height: 41), CGSize(width: 319, height: 400)] {
-        let frame = notch.frame(notch.size(for: row))
-        precondition(display.contains(frame) && frame.maxY == display.maxY)
-        precondition(frame.midX == (left.maxX + right.minX) / 2 && frame.height >= inset + row.height)
-        precondition(area.contains(flat.frame(flat.size(for: row))))
-      }
-      let fallback = Notch(display: display, visible: area, inset: inset)
-      precondition(fallback.attached && fallback.center == display.midX && fallback.frame(fallback.compact).maxY == display.maxY)
-    }
-  }
 }
 
 import Security

@@ -1,7 +1,6 @@
 import AppKit
 
 let agentTag: Int64 = 0x474C4944 // on every event Glide sends itself (native/livedesk.m)
-let yellow = NSColor(srgbRed: 1, green: 0.839, blue: 0.039, alpha: 1)
 
 // Tests: "yes" or a scene name. Windows stay behind the others and nothing is pressed.
 let testing = ProcessInfo.processInfo.environment["GLIDE_QA"]
@@ -42,23 +41,11 @@ enum Settings {
   static var model: String { get { defaults.string(forKey: "model") ?? "" } set { defaults.set(newValue, forKey: "model") } }
   static var language: String { get { defaults.string(forKey: "language") ?? "" } set { defaults.set(newValue, forKey: "language") } } // spoken; "": the Mac's own
   static var talk: Bool { get { defaults.bool(forKey: "talk") } set { defaults.set(newValue, forKey: "talk") } }
-  static var shortcut: String { get { defaults.string(forKey: "shortcut") ?? "" } set { defaults.set(newValue, forKey: "shortcut") } }
-  // Keep a deliberately hidden or manually positioned pointer on upgrade.
-  static var defaultDock: Bool { stays && defaults.object(forKey: "spot") == nil }
-  static var docked: Bool { defaults.object(forKey: "docked") as? Bool ?? defaultDock }
-  // Where the pointer rests, as a share of the screen: 0, 0 is bottom left, 1, 1 top right.
-  static let spots: [(name: String, at: CGPoint)] = [
-    ("Top left", CGPoint(x: 0, y: 1)), ("Top", CGPoint(x: 0.5, y: 1)), ("Top right", CGPoint(x: 1, y: 1)),
-    ("Bottom left", CGPoint(x: 0, y: 0)), ("Bottom", CGPoint(x: 0.5, y: 0)), ("Bottom right", CGPoint(x: 1, y: 0)),
-  ]
-  static var spot: CGPoint {
-    get { let kept = defaults.array(forKey: "spot") as? [Double] ?? []; return kept.count == 2 ? CGPoint(x: min(max(kept[0], 0), 1), y: min(max(kept[1], 0), 1)) : spots[2].at }
-    set { defaults.set([Double(newValue.x), Double(newValue.y)], forKey: "spot") }
-  }
-  // Pressed anywhere, the shortcut opens Glide next to your mouse. Off: where it rests.
-  static var comes: Bool { get { defaults.object(forKey: "comes") as? Bool ?? true } set { defaults.set(newValue, forKey: "comes") } }
-  // The small pointer stays in its place while there is nothing to do. Off: it goes away.
-  static var stays: Bool { get { defaults.object(forKey: "stays") as? Bool ?? true } set { defaults.set(newValue, forKey: "stays") } }
+  // The pointer rides beside your mouse. Off: it rests in the notch.
+  static var follows: Bool { get { defaults.object(forKey: "follows") as? Bool ?? true } set { defaults.set(newValue, forKey: "follows") } }
+  static var hinted: Bool { get { defaults.bool(forKey: "hinted") } set { defaults.set(newValue, forKey: "hinted") } } // it was said once where Glide lives
+  // Apps Glide shall not offer to connect again.
+  static var never: [String] { get { defaults.stringArray(forKey: "never connect") ?? [] } set { defaults.set(newValue, forKey: "never connect") } }
   // Speech services (Services.swift). "": this Mac hears, and Glide does not talk.
   static var hearing: String { get { defaults.string(forKey: "hearing") ?? "" } set { defaults.set(newValue, forKey: "hearing") } }
   static var voice: String { get { defaults.string(forKey: "voice") ?? "" } set { defaults.set(newValue, forKey: "voice") } }

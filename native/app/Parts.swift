@@ -1,41 +1,23 @@
-// What the setup and the settings are made of, in the look of the bubble.
+// What the pages in the notch are made of: white words on black, quiet boxes, and
+// controls that look the same whether or not the keyboard is here. The ones of
+// macOS turn grey in a window that is not in front, and this one never is.
 
 import AppKit
 import AVFoundation
 import ServiceManagement
 import SwiftUI
 
-private let gold = yellow
-extension Color { static let glide = Color(nsColor: gold) }
-
-// The ground of a window: the desktop shines through a little, words stay clear.
-struct Ground: View { var body: some View { ZStack { Backdrop(); Color(nsColor: .windowBackgroundColor).opacity(0.62) }.ignoresSafeArea() } }
-
-final class Window: NSWindow {
-  init(_ title: String, _ size: NSSize, _ content: some View) {
-    super.init(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: true)
-    self.title = title
-    titleVisibility = .hidden
-    titlebarAppearsTransparent = true
-    isMovableByWindowBackground = true
-    isReleasedWhenClosed = false
-    contentView = NSHostingView(rootView: content)
-    center()
-  }
-  override func constrainFrameRect(_ frame: NSRect, to screen: NSScreen?) -> NSRect { testing == nil ? super.constrainFrameRect(frame, to: screen) : frame }
-
-  // Brings it to the front. In tests it stays off the screen.
-  func open(as name: String) {
-    if testing != nil { ignoresMouseEvents = true; setFrameOrigin(NSPoint(x: 2 - frame.width, y: 200)); orderBack(nil); FileHandle.standardError.write(Data("\(name) \(windowNumber)\n".utf8)); return }
-    NSApp.activate(ignoringOtherApps: true)
-    makeKeyAndOrderFront(nil)
-  }
+extension Color {
+  static var glide: Color { Color(nsColor: Settings.tint.color) }
+  static let first = Color(nsColor: Ink.first), second = Color(nsColor: Ink.second), third = Color(nsColor: Ink.third)
+  static let box = Color(nsColor: Ink.box), fill = Color(nsColor: Ink.fill), over = Color(nsColor: Ink.over), alarm = Color(nsColor: Ink.alarm)
+}
+extension Animation {
+  static var quick: Animation? { calm ? nil : .spring(response: 0.26, dampingFraction: 0.86) }
+  static var slide: Animation? { calm ? .easeOut(duration: 0.12) : .spring(response: 0.36, dampingFraction: 0.9) }
 }
 
-private struct Backdrop: NSViewRepresentable {
-  func makeNSView(context: Context) -> NSVisualEffectView { let view = NSVisualEffectView(); view.material = .underWindowBackground; view.blendingMode = .behindWindow; view.state = .active; return view }
-  func updateNSView(_ view: NSVisualEffectView, context: Context) {}
-}
+// ── Controls ─────────────────────────────────────────────────────────────
 
 struct Push: ButtonStyle {
   var strong = false, small = false
@@ -43,36 +25,156 @@ struct Push: ButtonStyle {
   @State private var over = false
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
-      .font(.system(size: small ? 12 : 13.5, weight: .medium))
-      .foregroundStyle(strong ? Color(white: 0.07) : Color.primary)
-      .padding(.horizontal, small ? 11 : 17).frame(height: small ? 24 : 32)
-      .background(Capsule().fill(strong ? Color.glide.opacity(over ? 0.86 : 1) : Color.primary.opacity(over ? 0.16 : 0.09)))
-      .opacity(enabled ? 1 : 0.4)
-      .scaleEffect(configuration.isPressed && !calm ? 0.95 : 1)
-      .animation(.spring(response: 0.22, dampingFraction: 0.7), value: configuration.isPressed)
+      .font(.system(size: small ? 12 : 13, weight: .medium)).lineLimit(1)
+      .foregroundStyle(strong ? Color.black : Color.first)
+      .padding(.horizontal, small ? 11 : 16).frame(height: small ? 24 : 30)
+      .background(Capsule().fill(strong ? Color.white.opacity(over ? 1 : 0.94) : over ? Color.over : Color.fill))
+      .contentShape(Capsule())
+      .opacity(enabled ? 1 : 0.38)
+      .scaleEffect(configuration.isPressed && !calm ? 0.96 : 1)
+      .animation(.spring(response: 0.22, dampingFraction: 0.75), value: configuration.isPressed)
       .onHover { over = $0 }
   }
 }
 
-struct Card<Content: View>: View {
-  var chosen = false
-  @ViewBuilder var content: Content
-  var body: some View {
-    content
-      .padding(.horizontal, 14).padding(.vertical, 11)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(chosen ? 0.1 : 0.055)))
-      .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.glide, lineWidth: 2).opacity(chosen ? 1 : 0))
-      .contentShape(RoundedRectangle(cornerRadius: 12))
+struct Flip: ToggleStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    Capsule().fill(configuration.isOn ? Color.glide : Color.white.opacity(0.2)).frame(width: 36, height: 22)
+      .overlay(alignment: configuration.isOn ? .trailing : .leading) { Circle().fill(.white).padding(2).shadow(color: .black.opacity(0.35), radius: 1.5, y: 0.5) }
+      .contentShape(Capsule())
+      .onTapGesture { withAnimation(.quick) { configuration.isOn.toggle() } }
+      .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label } }
   }
 }
 
-struct Line: ViewModifier { func body(content: Content) -> some View { content.textFieldStyle(.plain).font(.system(size: 13.5)).padding(.horizontal, 10).frame(height: 30).background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.08))) } }
-extension View { func line() -> some View { modifier(Line()) } }
-
-struct Tick: View {
-  var body: some View { Image(systemName: "checkmark").font(.system(size: 10.5, weight: .bold)).foregroundStyle(Color(white: 0.07)).frame(width: 21, height: 21).background(Circle().fill(Color.glide)).transition(.scale(scale: 0.3).combined(with: .opacity)) }
+// A choice from many.
+struct Pick<Value: Hashable>: View {
+  let all: [(value: Value, name: String)]
+  @Binding var value: Value
+  var line = 0 // a rule after this many
+  @State private var over = false
+  var body: some View {
+    Menu {
+      ForEach(Array(all.enumerated()), id: \.offset) { index, item in
+        if line > 0 && index == line { Divider() }
+        Button { value = item.value } label: { if item.value == value { Label(item.name, systemImage: "checkmark") } else { Text(item.name) } }
+      }
+    } label: {
+      HStack(spacing: 6) {
+        Text(all.first { $0.value == value }?.name ?? "").font(.system(size: 13)).lineLimit(1).truncationMode(.middle)
+        Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Color.second)
+      }
+      .foregroundStyle(Color.first)
+      .padding(.leading, 11).padding(.trailing, 9).frame(height: 26)
+      .background(Capsule().fill(over ? Color.over : Color.fill))
+      .contentShape(Capsule())
+    }
+    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).frame(maxWidth: 250, alignment: .trailing).fixedSize()
+    .onHover { over = $0 }
+  }
 }
+
+// A choice from two or three.
+struct Segments<Value: Hashable>: View {
+  let all: [(value: Value, name: String)]
+  @Binding var value: Value
+  @Namespace private var place
+  var body: some View {
+    HStack(spacing: 2) {
+      ForEach(Array(all.enumerated()), id: \.offset) { _, item in
+        Text(item.name).font(.system(size: 12, weight: .medium)).fixedSize().foregroundStyle(item.value == value ? Color.first : Color.second)
+          .padding(.horizontal, 11).frame(height: 22)
+          .background { if item.value == value { Capsule().fill(Color.white.opacity(0.18)).matchedGeometryEffect(id: "chosen", in: place) } }
+          .contentShape(Capsule())
+          .onTapGesture { withAnimation(.quick) { value = item.value } }
+          .accessibilityAddTraits(item.value == value ? [.isButton, .isSelected] : .isButton)
+      }
+    }
+    .padding(2).background(Capsule().fill(Color.box))
+  }
+}
+
+struct Line: ViewModifier {
+  func body(content: Content) -> some View { content.textFieldStyle(.plain).font(.system(size: 13)).foregroundStyle(Color.first).padding(.horizontal, 10).frame(height: 28).background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.09))) }
+}
+extension View { func line() -> some View { modifier(Line()) } }
+// A line to fill in. Its hint has to be readable on black, which the usual one is not.
+struct Entry: View {
+  let hint: String
+  @Binding var text: String
+  var secret = false
+  init(_ hint: String, text: Binding<String>, secret: Bool = false) { self.hint = hint; _text = text; self.secret = secret }
+  var body: some View {
+    Group { if secret { SecureField(hint, text: $text, prompt: Text(hint).foregroundColor(.third)) } else { TextField(hint, text: $text, prompt: Text(hint).foregroundColor(.third)) } }.line()
+  }
+}
+
+// ── Boxes and rows ───────────────────────────────────────────────────────
+
+struct Box<Content: View>: View {
+  var title = ""
+  @ViewBuilder var content: Content
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      if !title.isEmpty { Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(Color.second).padding(.leading, 4).accessibilityAddTraits(.isHeader) }
+      VStack(alignment: .leading, spacing: 0) { content }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.box))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+  }
+}
+struct Rule: View { var inset: CGFloat = 14; var body: some View { Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1).padding(.leading, inset) } }
+struct Row<Control: View>: View {
+  let name: String
+  var about = ""
+  @ViewBuilder var control: Control
+  var body: some View {
+    HStack(spacing: 12) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(name).font(.system(size: 13)).foregroundStyle(Color.first)
+        if !about.isEmpty { Hint(about) }
+      }
+      Spacer(minLength: 0)
+      control
+    }
+    .padding(.horizontal, 14).padding(.vertical, about.isEmpty ? 6 : 9).frame(minHeight: 40)
+  }
+}
+struct Hint: View {
+  let text: String
+  init(_ text: String) { self.text = text }
+  var body: some View { Text(text).font(.system(size: 12)).foregroundStyle(Color.second).lineSpacing(1.5).fixedSize(horizontal: false, vertical: true) }
+}
+struct Tick: View {
+  var body: some View { Image(systemName: "checkmark").font(.system(size: 9.5, weight: .bold)).foregroundStyle(Color.black).frame(width: 19, height: 19).background(Circle().fill(Color.glide)).transition(.scale(scale: 0.6).combined(with: .opacity)) }
+}
+// One of several rows that can be the chosen one.
+struct Option<Extra: View>: View {
+  let name: String, chosen: Bool
+  var about = "", dim = false
+  @ViewBuilder var extra: Extra
+  let pick: () -> Void
+  @State private var over = false
+  var body: some View {
+    Button(action: pick) {
+      HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text(name).font(.system(size: 13, weight: .medium)).foregroundStyle(dim ? Color.second : Color.first)
+          if !about.isEmpty { Hint(about).multilineTextAlignment(.leading) }
+        }
+        Spacer(minLength: 0)
+        extra
+        ZStack { if chosen { Tick() } else { Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 1.2).frame(width: 19, height: 19) } }
+      }
+      .padding(.horizontal, 14).padding(.vertical, 9).frame(minHeight: 42)
+      .background(over ? Color.white.opacity(0.05) : .clear).contentShape(Rectangle())
+    }
+    .buttonStyle(.plain).onHover { over = $0 }
+    .accessibilityAddTraits(chosen ? .isSelected : [])
+  }
+}
+extension Option where Extra == EmptyView { init(name: String, chosen: Bool, about: String = "", dim: Bool = false, pick: @escaping () -> Void) { self.init(name: name, chosen: chosen, about: about, dim: dim, extra: { EmptyView() }, pick: pick) } }
 
 // Puts views next to each other and goes on in the next line when it is full.
 struct Flow: Layout {
@@ -174,81 +276,52 @@ final class Choice: ObservableObject {
 
 struct ChoiceView: View {
   @ObservedObject var choice: Choice
-  var compact = false
-  private func says(_ id: String) -> String { ["claude-code": "Uses your Claude sign-in", "codex": "Uses your ChatGPT sign-in", "grok": "Uses your Grok sign-in", "cursor": "Uses your Cursor sign-in", "opencode": "Uses the models you set up there"][id] ?? "" }
+  private func says(_ id: String) -> String { ["claude-code": "Uses your Claude sign-in", "codex": "Uses your ChatGPT sign-in", "grok": "Uses the Grok CLI account. Charges depend on your plan", "cursor": "Uses your Cursor sign-in", "opencode": "Uses the models you set up there"][id] ?? "" }
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      ForEach(choice.tools, id: \.id) { tool in
-        row(tool.id, tool.name, tool.id == "grok" ? "Uses the Grok CLI account. Usage and charges depend on your plan and model." : says(tool.id) + ". Your plan’s limits apply.")
+    VStack(alignment: .leading, spacing: 10) {
+      Box {
+        ForEach(choice.tools, id: \.id) { tool in
+          Option(name: tool.name, chosen: choice.tool == tool.id, about: says(tool.id)) { withAnimation(.quick) { choice.tool = tool.id } }
+          Rule()
+        }
+        Option(name: "A key of my own", chosen: choice.tool == Choice.own, about: "An API provider, a local model or your own server") { withAnimation(.quick) { choice.tool = Choice.own } }
       }
-      row(Choice.own, "A key of my own", "Choose an API provider, local model or custom server.")
-      if choice.searching { Text("Looking for AI tools on this Mac…").font(.system(size: 12)).foregroundStyle(.secondary).padding(.leading, 4) }
+      if choice.searching && choice.tools.isEmpty { Hint("Looking for AI tools on this Mac…").padding(.leading, 4) }
+      if !choice.tool.isEmpty { details.transition(.opacity) }
     }
   }
 
-  private func row(_ id: String, _ name: String, _ about: String) -> some View {
-    let chosen = choice.tool == id
-    return Card(chosen: chosen) {
-      VStack(alignment: .leading, spacing: 10) {
-        HStack(spacing: 10) {
-          VStack(alignment: .leading, spacing: 1.5) {
-            Text(name).font(.system(size: 13.5, weight: .semibold))
-            Text(about).font(.system(size: 12)).foregroundStyle(.secondary)
-          }
-          Spacer(minLength: 0)
-          if chosen { Tick() }
-        }
-        if chosen {
-          if id == Choice.own {
-            Picker("Provider", selection: Binding(get: { choice.provider }, set: { id in
-              guard id != choice.provider else { return }
-              choice.model = id + ":" + (Settings.providers.first { $0.id == id }?.example ?? "")
-            })) {
-              ForEach(Settings.providers) { item in Text(item.name).tag(item.id) }
-            }
-            if choice.provider == "custom" {
-              TextField("Full HTTPS chat completions URL or local server URL", text: $choice.endpoint).line()
-            }
-            TextField("Model ID from your provider", text: Binding(
-              get: { String(choice.model.dropFirst(choice.provider.count + 1)) },
-              set: { choice.model = choice.provider + ":" + $0 }
-            )).line()
-            Text("Choose a model that accepts screenshots. Try it sends a small test image.")
-              .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if choice.provider == "xai" { Text("Uses xAI API billing. For Grok Build, select the signed-in CLI above if installed.").font(.caption).fixedSize(horizontal: false, vertical: true) }
-            if Settings.needsKey(choice.model) || choice.provider == "custom" {
-              HStack(spacing: 8) {
-                SecureField(choice.temporary ? "In memory until Glide fully quits" : choice.saved ? "Saved. Paste a new one to replace it" : choice.provider == "custom" ? "Optional key for this URL" : "Paste your key", text: $choice.key).line().onSubmit { choice.save() }
-                Button("Save") { choice.save() }.buttonStyle(Push(small: true)).disabled(!choice.complete || choice.key.isEmpty)
-              }
+  @ViewBuilder private var details: some View {
+    Box {
+      if choice.tool == Choice.own {
+        Row(name: "Provider") { Pick(all: Settings.providers.map { ($0.id, $0.name) }, value: Binding(get: { choice.provider }, set: { id in
+          guard id != choice.provider else { return }
+          choice.model = id + ":" + (Settings.providers.first { $0.id == id }?.example ?? "")
+        })) }
+        VStack(alignment: .leading, spacing: 8) {
+          if choice.provider == "custom" { Entry("https://… address for chat completions", text: $choice.endpoint) }
+          Entry("Model ID", text: Binding(get: { String(choice.model.dropFirst(choice.provider.count + 1)) }, set: { choice.model = choice.provider + ":" + $0 })).accessibilityLabel("Model ID")
+          if Settings.needsKey(choice.model) || choice.provider == "custom" {
+            HStack(spacing: 8) {
+              Entry(choice.temporary ? "In memory until Glide quits" : choice.saved ? "Key saved. Paste a new one to replace it" : choice.provider == "custom" ? "Key, if it needs one" : "Paste your key", text: $choice.key, secret: true).onSubmit { choice.save() }
               if !choice.key.isEmpty {
-                Button("Use for session") { choice.save(sessionOnly: true) }.buttonStyle(Push(small: true)).disabled(!choice.complete)
+                Button("Save") { choice.save() }.buttonStyle(Push(small: true)).disabled(!choice.complete).help("Keeps the key in your Keychain")
+                Button("Use for session") { choice.save(sessionOnly: true) }.buttonStyle(Push(small: true)).disabled(!choice.complete).help("Keeps the key in memory until Glide quits")
               }
-              Text("Save uses Keychain. Try it may ask to unlock a saved key. Use for session keeps a pasted key in memory until Glide fully quits.").font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-          } else {
-            HStack(spacing: 14) {
-              pick("Model", choice.models.contains(choice.model) ? choice.models : choice.models + [choice.model], $choice.model) { $0 == "default" ? "The one set there" : $0 }
-              pick("Thinking", Settings.efforts.map(\.value), $choice.effort) { value in Settings.efforts.first { $0.value == value }?.name ?? value }
             }
           }
-          HStack(spacing: 10) {
-            Button(choice.checking ? "Asking…" : "Try it") { choice.test() }.buttonStyle(Push(small: true)).disabled(!choice.complete || choice.checking || !choice.hasKey && choice.key.isEmpty)
-            if let check = choice.check { Text(check.text).font(.system(size: 12)).foregroundStyle(check.ok ? Color.primary : Color.red).fixedSize(horizontal: false, vertical: true) }
-          }
-        }
+          Hint(choice.provider == "xai" ? "Billed by the xAI API. The model has to accept pictures." : "The model has to accept pictures. Keys stay in your Keychain.")
+        }.padding(.horizontal, 14).padding(.bottom, 12)
+      } else {
+        Row(name: "Model") { Pick(all: (choice.models.contains(choice.model) ? choice.models : choice.models + [choice.model]).map { ($0, $0 == "default" ? "The one set there" : $0) }, value: $choice.model) }
+        Rule()
+        Row(name: "Thinking") { Segments(all: Settings.efforts.map { ($0.value, $0.name) }, value: $choice.effort) }
       }
     }
-    .onTapGesture { withAnimation(calm ? nil : .spring(response: 0.3, dampingFraction: 0.82)) { choice.tool = id } }
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel(name)
-  }
-
-  private func pick(_ name: String, _ all: [String], _ value: Binding<String>, _ shown: @escaping (String) -> String) -> some View {
-    HStack(spacing: 6) {
-      Text(name).font(.system(size: 12)).foregroundStyle(.secondary)
-      Picker("", selection: value) { ForEach(all, id: \.self) { Text(shown($0)).tag($0) } }.labelsHidden().fixedSize()
-    }
+    HStack(spacing: 10) {
+      Button(choice.checking ? "Asking…" : "Try it") { choice.test() }.buttonStyle(Push(small: true)).disabled(!choice.complete || choice.checking || !choice.hasKey && choice.key.isEmpty)
+      if let check = choice.check { Text(check.text).font(.system(size: 12)).foregroundStyle(check.ok ? Color.first : Color.alarm).fixedSize(horizontal: false, vertical: true) } else { Hint("Sends one small test picture.") }
+    }.padding(.leading, 2)
   }
 }
 
@@ -277,13 +350,13 @@ final class Access: ObservableObject {
   }
 
   func look() {
-    if let testing, testing.hasPrefix("setup") { allowed = testing.hasSuffix("+") ? [.control, .screen, .microphone] : [.control]; return }
+    if let testing { allowed = testing.hasSuffix("+") ? [.control, .screen, .microphone] : [.control]; return }
     DispatchQueue.global(qos: .userInitiated).async {
       var now: Set<Kind> = []
       if Access.screen() { now.insert(.screen) }
       if AXIsProcessTrusted() { now.insert(.control) }
       if Access.microphoneAllowed { now.insert(.microphone) }
-      DispatchQueue.main.async { if now != self.allowed { withAnimation(calm ? nil : .spring(response: 0.32, dampingFraction: 0.7)) { self.allowed = now } } }
+      DispatchQueue.main.async { if now != self.allowed { withAnimation(calm ? nil : .spring(response: 0.32, dampingFraction: 0.7)) { self.allowed = now }; Shortcut.shared.check() } }
     }
   }
   func watch(_ on: Bool) {
@@ -315,35 +388,29 @@ final class Access: ObservableObject {
 struct AccessView: View {
   @ObservedObject var access: Access
   private let rows: [(Access.Kind, String, String, String)] = [
-    (.screen, "rectangle.dashed.badge.record", "Screen Recording", "So it can see what is on your screen. Only while it works."),
-    (.control, "cursorarrow", "Accessibility", "So it can move the pointer, click and type for you."),
-    (.microphone, "mic.fill", "Microphone", "Speech stays on this Mac unless you choose a cloud service."),
+    (.screen, "rectangle.dashed.badge.record", "Screen Recording", "To see what is on your screen, only while it works"),
+    (.control, "cursorarrow", "Accessibility", "To move the pointer, click and type for you"),
+    (.microphone, "mic", "Microphone", "If you want to talk. Speech stays on this Mac"),
   ]
   static func next(_ access: Access) -> Access.Kind? { [.screen, .control, .microphone].first { !access.allowed.contains($0) } }
   var body: some View {
-    VStack(spacing: 8) {
-      ForEach(rows, id: \.0) { kind, symbol, name, about in
-        let on = access.allowed.contains(kind)
-        Card {
-          VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-              Image(systemName: symbol).font(.system(size: 16, weight: .medium)).frame(width: 24)
-              VStack(alignment: .leading, spacing: 1.5) {
-                HStack(spacing: 6) { Text(name).font(.system(size: 13.5, weight: .semibold)); if kind == .microphone { Text("if you want to talk").font(.system(size: 12)).foregroundStyle(.secondary) } }
-                Text(about).font(.system(size: 12)).foregroundStyle(.secondary)
-              }
-              Spacer(minLength: 0)
-              if on { Tick() } else { Button("Allow") { access.ask(kind) }.buttonStyle(Push(strong: AccessView.next(access) == kind, small: true)).guided(AccessView.next(access) == kind) }
+    VStack(alignment: .leading, spacing: 8) {
+      Box {
+        ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+          let (kind, symbol, name, about) = row, on = access.allowed.contains(kind)
+          if index > 0 { Rule(inset: 50) }
+          HStack(spacing: 12) {
+            Image(systemName: symbol).font(.system(size: 15, weight: .medium)).foregroundStyle(Color.first).frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+              Text(name).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.first)
+              Hint(about)
             }
-            if !on && access.asked.contains(kind) {
-              HStack(spacing: 8) {
-                Text("If Glide is already on, check again.").font(.system(size: 12)).foregroundStyle(.secondary)
-                Button("Check again") { access.look() }.buttonStyle(.plain).font(.system(size: 12)).underline()
-              }.padding(.leading, 36)
-            }
-          }
+            Spacer(minLength: 0)
+            if on { Tick().accessibilityLabel("Allowed") } else { Button("Allow") { access.ask(kind) }.buttonStyle(Push(strong: AccessView.next(access) == kind, small: true)).guided(AccessView.next(access) == kind).accessibilityLabel("Allow \(name)") }
+          }.padding(.horizontal, 14).padding(.vertical, 10)
         }
       }
+      if access.asked.contains(where: { !access.allowed.contains($0) }) { Hint("Turn on Glide in the list macOS shows. The tick appears here by itself. If it is on already, switch it off and on once.").padding(.horizontal, 4).transition(.opacity) }
     }
   }
 }
@@ -361,14 +428,14 @@ struct Chip: View {
   @State private var over = false
   var body: some View {
     HStack(spacing: 5) {
-      Text(text).font(.system(size: 13)).lineLimit(1)
-      Button(action: remove) { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary).frame(width: 14, height: 14).contentShape(Rectangle()) }.buttonStyle(.plain).opacity(over ? 1 : 0.55).accessibilityLabel("Remove \(text)")
+      Text(text).font(.system(size: 12.5)).foregroundStyle(Color.first).lineLimit(1)
+      Button(action: remove) { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Color.second).frame(width: 14, height: 14).contentShape(Rectangle()) }.buttonStyle(.plain).opacity(over ? 1 : 0.6).accessibilityLabel("Remove \(text)")
     }
     .padding(.leading, 11).padding(.trailing, 7).frame(height: 26)
-    .background(Capsule().fill(Color.primary.opacity(over ? 0.14 : 0.08)))
+    .background(Capsule().fill(over ? Color.over : Color.fill))
     .onHover { over = $0 }
     .help(learned ? "Learned from a correction" : "Added by you")
-    .transition(.scale(scale: 0.7).combined(with: .opacity))
+    .transition(.scale(scale: 0.9).combined(with: .opacity))
   }
 }
 
@@ -377,12 +444,12 @@ struct AddWord: View {
   var hint = "Add a name or a word"
   var body: some View {
     HStack(spacing: 8) {
-      TextField(hint, text: $word).line().onSubmit(add)
+      Entry(hint, text: $word).onSubmit(add)
       Button("Add", action: add).buttonStyle(Push(small: true)).disabled(word.trimmingCharacters(in: .whitespaces).count < 2)
     }
   }
   private func add() {
-    withAnimation(calm ? nil : .spring(response: 0.3, dampingFraction: 0.75)) { word.split(separator: ",").forEach { Words.shared.add(String($0)) } }
+    withAnimation(.quick) { word.split(separator: ",").forEach { Words.shared.add(String($0)) } }
     word = ""
   }
 }
@@ -395,16 +462,41 @@ struct Guided: PreferenceKey {
 }
 extension View { func guided(_ on: Bool = true) -> some View { anchorPreference(key: Guided.self, value: .bounds) { on ? $0 : nil } } }
 
-struct Pointer: View {
-  var scale: CGFloat = 1.35
-  private var shape: Path { Path(Dart.path(scale, tip: CGPoint(x: 4, y: 4), up: true)) }
-  var body: some View {
-    ZStack {
-      shape.stroke(.white, style: StrokeStyle(lineWidth: 6, lineJoin: .round))
-      shape.stroke(Color(white: 0.045), style: StrokeStyle(lineWidth: 3.6, lineJoin: .round))
-      shape.fill(LinearGradient(colors: [Color(red: 1, green: 0.907, blue: 0.443), .glide], startPoint: .topLeading, endPoint: .center))
+// The figure you chose, somewhere in a page. `run`: it moves its legs.
+struct FigureView: NSViewRepresentable {
+  var shape = Settings.shape, tint = Settings.tint, size: CGFloat = 44, run = false, point = false
+  final class Stand: Sheet {
+    var figure: Figure?, shape: Shape?, pose = Pose(), run = false, size: CGFloat = 44
+    lazy var ticker = Ticker(self) { [weak self] time in
+      guard let self, self.window != nil else { return false }
+      self.pose.pace += ((self.run ? 0.75 : 0) - self.pose.pace) * min(1, time * 7)
+      self.pose.phase += time * (1.1 + 2 * self.pose.pace)
+      self.figure?.set(self.pose)
+      return self.run || self.pose.pace > 0.01
     }
-    .frame(width: 4 + 16 * scale, height: 4 + 17 * scale)
-    .shadow(color: .black.opacity(0.3), radius: 3, y: 1.5)
+    override func viewDidMoveToWindow() { if window == nil { ticker.stop() } else if run { ticker.start() } }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
   }
+  func makeNSView(context: Context) -> Stand { let view = Stand(); view.wantsLayer = true; return view }
+  func updateNSView(_ view: Stand, context: Context) {
+    if view.shape != shape {
+      view.figure?.root.removeFromSuperlayer()
+      let made = shape.make()
+      view.figure = made
+      view.shape = shape
+      view.layer?.addSublayer(made.root)
+      made.root.isGeometryFlipped = false // the view counts downwards already
+    }
+    view.figure?.tint = tint
+    view.pose.point = point ? 1 : 0
+    view.figure?.set(view.pose)
+    if let figure = view.figure {
+      let scale = size / 44, middle = point ? CGPoint(x: 22, y: 22) : figure.middle
+      figure.root.transform = CATransform3DMakeScale(scale, scale, 1)
+      figure.root.position = CGPoint(x: size / 2 + (22 - middle.x) * scale, y: size / 2 + (22 - middle.y) * scale)
+    }
+    view.run = run && !calm
+    if view.run { view.ticker.start() }
+  }
+  func sizeThatFits(_ proposal: ProposedViewSize, nsView: Stand, context: Context) -> CGSize? { CGSize(width: size, height: size) }
 }

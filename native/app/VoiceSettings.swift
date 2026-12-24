@@ -1,4 +1,4 @@
-// Settings › Voice: who writes down what you say, and whether Glide answers aloud.
+// The Voice page: who writes down what you say, and whether Glide answers aloud.
 
 import AVFoundation
 import SwiftUI
@@ -8,32 +8,31 @@ struct VoiceSettings: View {
   @State private var languages: [String] = []
   @State private var hearing = Settings.hearing
   @State private var voice = Settings.voice
+  @State private var talk = Settings.talk
+  var onTalk: (Bool) -> Void = { _ in }
   var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      part("What you say") {
-        row("I speak") { Picker("", selection: $language) { Text("The language of this Mac").tag(""); ForEach(languages, id: \.self) { Text(Locale.current.localizedString(forIdentifier: $0) ?? $0).tag($0) } }.labelsHidden().frame(maxWidth: 230) }
-        row("Written down by") { Picker("", selection: $hearing) { Text("This Mac").tag(""); Divider(); ForEach(Service.ears) { Text($0.name).tag($0.id) } }.labelsHidden().fixedSize() }
-        if hearing.isEmpty { hint("Free and offline. The sound never leaves this Mac.") } else {
-          ServiceKey(id: hearing, ears: true).id("ears " + hearing)
-          hint("Each sentence you say goes to \(hearing == Service.own ? "that address" : Service.name(hearing)), with vocabulary hints when supported. If no answer comes in time, this Mac's own words are used.")
-        }
+    VStack(alignment: .leading, spacing: 18) {
+      Box(title: "What you say") {
+        Row(name: "I speak") { Pick(all: [("", "This Mac’s language")] + languages.map { ($0, Locale.current.localizedString(forIdentifier: $0) ?? $0) }, value: $language, line: 1) }
+        Rule()
+        Row(name: "Written down by") { Pick(all: [("", "This Mac")] + Service.ears.map { ($0.id, $0.name) }, value: $hearing, line: 1) }
+        if !hearing.isEmpty { ServiceKey(id: hearing, ears: true).id("ears " + hearing).padding(.horizontal, 14).padding(.bottom, 12) }
+        Hint(hearing.isEmpty ? "Free and offline. The sound never leaves this Mac." : "Each sentence goes to \(hearing == Service.own ? "that address" : Service.name(hearing)), with your names as hints. Without an answer in time, this Mac’s own words are used.").padding(.horizontal, 14).padding(.bottom, 12)
+        Rule()
+        Row(name: "Keep the microphone on", about: "Talk any time, without the shortcut") { Toggle("Keep the microphone on", isOn: $talk).toggleStyle(Flip()).labelsHidden() }
       }
-      part("What Glide says") {
-        row("Answers aloud with") { Picker("", selection: $voice) { Text("Nothing").tag(""); Text("This Mac's voice").tag("mac"); Divider(); ForEach(Service.voices) { Text($0.name).tag($0.id) } }.labelsHidden().fixedSize() }
-        if voice == "mac" { ServiceKey(id: voice, ears: false).id("voice mac") } else if !voice.isEmpty { ServiceKey(id: voice, ears: false).id("voice " + voice) }
-        hint(voice.isEmpty ? "Pick a voice, and Glide answers aloud when you talk to it." : "Spoken requests get spoken replies. Cloud voices receive the reply text. Press the shortcut to silence Glide.")
+      Box(title: "What Glide says") {
+        Row(name: "Answers aloud with") { Pick(all: [("", "Nothing"), ("mac", "This Mac’s voice")] + Service.voices.map { ($0.id, $0.name) }, value: $voice, line: 2) }
+        if !voice.isEmpty { ServiceKey(id: voice, ears: false).id("voice " + voice).padding(.horizontal, 14).padding(.bottom, 12) }
+        Hint(voice.isEmpty ? "With a voice, Glide answers aloud when you talk to it." : "What you ask aloud is answered aloud. Your shortcut silences it.").padding(.horizontal, 14).padding(.bottom, 12)
       }
     }
     .onChange(of: language) { Settings.language = $0 }
     .onChange(of: hearing) { Settings.hearing = $0 }
     .onChange(of: voice) { Voice.shared.hush(); Settings.voice = $0 }
+    .onChange(of: talk) { onTalk($0) }
     .task { languages = await Ears.languages() }
   }
-  private func part<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
-    VStack(alignment: .leading, spacing: 8) { Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary); Card { VStack(alignment: .leading, spacing: 11, content: content) } }.padding(.bottom, 20)
-  }
-  private func row<Control: View>(_ name: String, @ViewBuilder _ control: () -> Control) -> some View { HStack { Text(name).font(.system(size: 13.5)); Spacer(); control() }.frame(minHeight: 24) }
-  private func hint(_ text: String) -> some View { Text(text).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
 }
 
 // The key, what else the service needs, and a button to try it.
@@ -54,34 +53,31 @@ private struct ServiceKey: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       if id == Service.own {
-        TextField("Address, like http://localhost:8000/v1", text: $address).line()
-        TextField(ears ? "Model, like whisper-1" : "Model, like kokoro", text: $model).line()
+        Entry("Address, like http://localhost:8000/v1", text: $address)
+        Entry(ears ? "Model, like whisper-1" : "Model, like kokoro", text: $model)
       }
       if id == "openrouter" || (!ears && id == "groq") {
-        TextField(ears ? "Model · openai/whisper-1" : id == "groq" ? "Model · canopylabs/orpheus-v1-english" : "Model · elevenlabs/eleven-v3", text: $model).line()
+        Entry(ears ? "Model · openai/whisper-1" : id == "groq" ? "Model · canopylabs/orpheus-v1-english" : "Model · elevenlabs/eleven-v3", text: $model)
         if !ears && id == "openrouter" {
-          Picker("Output", selection: $format) {
-            Text("MP3").tag("mp3")
-            Text("PCM · 24 kHz").tag("pcm")
-          }.pickerStyle(.segmented)
+          HStack { Text("Sound as").font(.system(size: 12)).foregroundStyle(Color.second); Segments(all: [("mp3", "MP3"), ("pcm", "PCM · 24 kHz")], value: $format) }
         }
       }
-      if id == "azure" { TextField("Azure region, for example eastus", text: $region).line() }
+      if id == "azure" { Entry("Azure region, for example eastus", text: $region) }
       if id != "mac" {
         HStack(spacing: 8) {
-          SecureField(temporary ? "In memory until Glide fully quits" : saved ? "Saved. Paste a new one to replace it" : id == Service.own ? "Key, if it needs one" : "Paste your key", text: $key).line().onSubmit(keep)
+          Entry(temporary ? "In memory until Glide fully quits" : saved ? "Saved. Paste a new one to replace it" : id == Service.own ? "Key, if it needs one" : "Paste your key", text: $key, secret: true).onSubmit(keep)
           if !key.isEmpty { Button("Save", action: keep).buttonStyle(Push(small: true)) } else if !saved, let page = (Service.ears + Service.voices).first(where: { $0.id == id })?.page, let url = URL(string: page), !page.isEmpty { Button("Get a key") { NSWorkspace.shared.open(url) }.buttonStyle(Push(small: true)) }
         }
         if !key.isEmpty {
           Button("Use for session") { save(sessionOnly: true) }.buttonStyle(Push(small: true))
         } else if saved && !temporary {
-          Text("Try it may ask to unlock a saved key.").font(.caption).foregroundStyle(.secondary)
+          Hint("Try it may ask to unlock a saved key.")
         }
-        if !ears { TextField(id == Service.own ? "Voice" : id == "openrouter" ? "Voice for this model · george" : id == "groq" ? "Voice · hannah" : "Voice ID, or leave it empty for the default", text: $chosen).line() }
+        if !ears { Entry(id == Service.own ? "Voice" : id == "openrouter" ? "Voice for this model · george" : id == "groq" ? "Voice · hannah" : "Voice ID, or leave it empty for the default", text: $chosen) }
       }
       HStack(spacing: 10) {
         Button(busy ? "Trying…" : "Try it", action: attempt).buttonStyle(Push(small: true)).disabled(busy || (id == Service.own ? address.isEmpty : id != "mac" && !saved && key.isEmpty))
-        if let result { Text(result.text).font(.system(size: 12)).foregroundStyle(result.ok ? Color.primary : Color.red).fixedSize(horizontal: false, vertical: true) }
+        if let result { Text(result.text).font(.system(size: 12)).foregroundStyle(result.ok ? Color.first : Color.alarm).fixedSize(horizontal: false, vertical: true) }
       }
     }
     .onAppear { temporary = Credentials.login.sessionOnly("speech " + id); saved = id != "mac" && (testing != nil || Settings.hasSavedKey("speech " + id)); address = Settings.own(kind + " address"); model = Settings.own(modelKey); chosen = Settings.own("voice \(id)") }
