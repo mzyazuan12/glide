@@ -304,7 +304,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
   private var letGo: Timer?
 
   private func turned(to page: Panel.Page) {
-    byHover = false
+    if page != .home { byHover = false } // somebody is looking for something: it stays
     if page == .ai { panel.choice.searching = Settings.tools.isEmpty; engine.send(["type": "find"]) }
     if page != .home && field.currentEditor() != nil { island.panel.makeFirstResponder(nil) }
     if paged { arrange() }
