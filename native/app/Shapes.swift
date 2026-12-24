@@ -425,7 +425,7 @@ final class Fish: Figure {
     for (index, bubble) in bubbles.enumerated() {
       let part = (pose.beat * 1.4 + CGFloat(index) / 3).truncatingRemainder(dividingBy: 1)
       bubble.position = CGPoint(x: 5 - 1.5 * sin(part * 7 + CGFloat(index)), y: 14 - 16 * part)
-      bubble.opacity = Float(pose.think * sin(part * .pi))
+      bubble.opacity = Float(pose.think * (1 - pose.point) * sin(part * .pi))
       bubble.transform = CATransform3DMakeScale(0.55 + 0.6 * part, 0.55 + 0.6 * part, 1)
     }
   }

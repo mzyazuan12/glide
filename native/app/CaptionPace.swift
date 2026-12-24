@@ -1,6 +1,7 @@
 // An answer as captions: a few lines at a time, no faster than somebody reads.
 // Only numbers and words in here; Captions.swift draws them.
 
+import CoreGraphics
 import Foundation
 
 struct CaptionPace {

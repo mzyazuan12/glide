@@ -9,7 +9,7 @@ const { execFileSync } = require("node:child_process");
 const root = path.join(__dirname, "..");
 const app = path.join(root, "native", "app");
 
-test("Mac lifecycle, onboarding, notch geometry, Keychain retries, answers, speech gate and voice provider contracts", { skip: process.platform !== "darwin" }, () => {
+test("Mac lifecycle, onboarding, Keychain retries, answers, speech gate and voice provider contracts", { skip: process.platform !== "darwin" }, () => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "glide-session-"));
   try {
     const executable = path.join(folder, "session");

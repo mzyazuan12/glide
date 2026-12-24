@@ -1,6 +1,7 @@
 // How things move: springs, the way beside your mouse, and flights. Only
 // numbers in here, so that tests can run it without a screen.
 
+import CoreGraphics
 import Foundation
 
 // A value that follows its goal like something on a spring.

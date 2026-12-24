@@ -225,9 +225,9 @@ final class Buddy {
     if !tag.text.isEmpty {
       let word = tag.fit()
       let low = max(0, word.height - 14 * scale)
-      size = NSSize(width: size.width + word.width, height: size.height + low)
+      size = NSSize(width: size.width + word.width + 8, height: size.height + low)
       origin.y += low
-      tag.frame = NSRect(x: Buddy.pad + figure.reach.width * scale + 4, y: origin.y + 16 * scale - word.height, width: word.width, height: word.height)
+      tag.frame = NSRect(x: Buddy.pad + figure.reach.width * scale + (Settings.shape == .arrow ? 4 : 11), y: origin.y + 16 * scale - word.height, width: word.width, height: word.height)
     }
     tag.isHidden = tag.text.isEmpty
     panel.setContentSize(size)

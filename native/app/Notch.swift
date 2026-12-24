@@ -5,6 +5,7 @@
 // camera housing it is exactly as high as that and lies around it; anywhere else
 // it is as high as the menu bar and sits in the middle of it.
 
+import CoreGraphics
 import Foundation
 
 struct Notch: Equatable {
