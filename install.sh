@@ -50,7 +50,7 @@ launch_glide() {
 
 main() {
   [ "$(uname)" = Darwin ] || { echo "Glide runs on a Mac."; exit 1; }
-  [ "$(uname -m)" = arm64 ] || { echo "The ready-made app is for Macs with Apple silicon. On an Intel Mac, build it: https://github.com/mzyazuan12/glide#build-it-yourself"; exit 1; }
+  [ "$(uname -m)" = arm64 ] || { echo "The ready-made app is for Macs with Apple silicon. On an Intel Mac, build it: https://github.com/mzyazuan12/glide#development"; exit 1; }
   [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 13 ] || { echo "Glide needs macOS 13 or later."; exit 1; }
   to=/Applications
   [ -w "$to" ] || { to="$HOME/Applications"; mkdir -p "$to"; }
