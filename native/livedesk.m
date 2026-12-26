@@ -287,7 +287,7 @@ static CGEventSourceRef gSource = NULL;
 // Ink overlay (defined below).
 static void inkCursorTouch(CGPoint point, BOOL press);
 static void inkCursorHideForUser(void);
-static void inkShowReview(CGPoint point, double ms, NSString *label, BOOL approve, unsigned long long token);
+static void inkShowReview(CGPoint point, double ms, NSDictionary *card, BOOL approve, unsigned long long token);
 static void inkClearReview(unsigned long long token);
 static void reviewTapEnable(BOOL on);
 
@@ -532,9 +532,14 @@ static double numberField(NSDictionary *request, NSString *key, double fallback)
   return fallback;
 }
 
-// Shows the review prompt and waits for Tab (go), Escape (stop), the time
-// limit, or other user input (takeover). Runs on the input queue, so later
-// input waits for it.
+static NSString *cardWords(NSDictionary *request, NSString *key, NSUInteger most) {
+  NSString *words = [request[key] isKindOfClass:[NSString class]] ? [request[key] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"";
+  return words.length > most ? [[words substringToIndex:most - 1] stringByAppendingString:@"\u2026"] : words;
+}
+
+// Shows the card and waits for Tab (go), Escape (stop), a click on one of its two
+// buttons, the time limit, or other user input (takeover). Runs on the input queue,
+// so later input waits for it.
 static void liveReview(NSDictionary *request, unsigned long long generation) {
   id requestId = request[@"id"];
   CGPoint point = CGPointMake(numberField(request, @"x", NAN), numberField(request, @"y", NAN));
@@ -542,19 +547,16 @@ static void liveReview(NSDictionary *request, unsigned long long generation) {
     liveReply(requestId, NO, @"off_display", @"Review point is outside every display.", nil);
     return;
   }
-  // approve: only Tab goes on; no answer means no.
-  BOOL approve = [request[@"approve"] isKindOfClass:[NSNumber class]] && [request[@"approve"] boolValue];
-  double ms = fmax(500, fmin(approve ? 60000 : 15000, numberField(request, @"ms", 3000)));
-  NSString *label = [request[@"label"] isKindOfClass:[NSString class]]
-    ? [request[@"label"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
-  if (!label.length) label = @"About to act here";
-  if (label.length > 240) label = [[label substringToIndex:239] stringByAppendingString:@"…"];
+  // approve: only a yes goes on; no answer means no.
+  BOOL approve = [request[@"approve"] isEqual:@YES];
+  double ms = fmax(500, fmin(120000, numberField(request, @"ms", 2000)));
+  NSDictionary *card = @{ @"label": cardWords(request, @"label", 120), @"note": cardWords(request, @"note", 240), @"text": cardWords(request, @"text", 400), @"aim": @([request[@"aim"] isEqual:@YES]) };
   static unsigned long long serial = 0;
   unsigned long long token = ++serial;
   double started = liveNow(), until = started + ms / 1000.0;
   atomic_store(&gReviewState, 1);
   reviewTapEnable(YES);
-  inkShowReview(point, ms, label, approve, token);
+  inkShowReview(point, ms, card, approve, token);
   BOOL interrupted = NO;
   while (atomic_load(&gReviewState) == 1) {
     if (atomic_load(&gGeneration) != generation) { interrupted = YES; break; }
@@ -2852,19 +2854,28 @@ static void inkAnimateIn(CALayer *layer, BOOL stroke) {
   } else [layer addAnimation:inkSpring(@"transform.scale", @0.86, @1) forKey:@"grow"];
 }
 
-// The same glass as Glide's own window: Liquid Glass from macOS 26, frosted before.
-static NSView *inkGlass(NSView *content, double radius) {
+// The same glass as Glide's own window: Liquid Glass from macOS 26, frosted before. dark: like
+// the voice window (Glass in native/app/Look.swift), for white words.
+static NSView *inkGlass(NSView *content, double radius, BOOL dark) {
   Class glass = NSClassFromString(@"NSGlassEffectView");
   if (glass) {
     NSView *view = [[glass alloc] initWithFrame:content.frame];
     [view setValue:@(radius) forKey:@"cornerRadius"];
     [view setValue:content forKey:@"contentView"];
-    [view setValue:[NSColor.windowBackgroundColor colorWithAlphaComponent:0.55] forKey:@"tintColor"];
+    if (dark) [view setValue:@1 forKey:@"style"]; // clear
+    [view setValue:dark ? [NSColor colorWithWhite:0 alpha:0.55] : [NSColor.windowBackgroundColor colorWithAlphaComponent:0.55] forKey:@"tintColor"];
     view.wantsLayer = YES;
+    if (dark) {
+      view.layer.cornerRadius = radius;
+      view.layer.cornerCurve = kCACornerCurveContinuous;
+      view.layer.borderWidth = 1;
+      view.layer.borderColor = [NSColor colorWithWhite:1 alpha:0.16].CGColor;
+    }
     return view;
   }
   NSVisualEffectView *view = [[NSVisualEffectView alloc] initWithFrame:content.frame];
-  view.material = NSVisualEffectMaterialPopover;
+  if (dark) view.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+  view.material = dark ? NSVisualEffectMaterialHUDWindow : NSVisualEffectMaterialPopover;
   view.state = NSVisualEffectStateActive;
   view.wantsLayer = YES;
   view.layer.cornerRadius = radius;
@@ -2920,7 +2931,7 @@ static NSView *inkNote(NSString *text, double size, double wrap, NSInteger numbe
     if (height <= 34) badge.frameOrigin = NSMakePoint(8, (height - 18) / 2);
     [content addSubview:badge];
   }
-  return inkGlass(content, fmin(height / 2, 15));
+  return inkGlass(content, fmin(height / 2, 15), NO);
 }
 
 // Builds the layers of one drawing (not yet attached): [[overlay, layer], ...].
@@ -3499,37 +3510,71 @@ static CAShapeLayer *inkCircle(CGPoint center, double radius, double width, id s
   return layer;
 }
 
-static void inkShowReview(CGPoint point, double ms, NSString *label, BOOL approve, unsigned long long token) {
+// A button of the card, with the key that does the same: white for yes, only a shade for no.
+static NSView *inkChoice(NSString *name, NSString *key, BOOL yes) {
+  const double height = 28, pad = 12, cap = 18;
+  NSColor *ink = yes ? [NSColor colorWithWhite:0.07 alpha:1] : NSColor.whiteColor;
+  NSTextField *words = inkWords(name, [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold], ink, 240), *sign = inkWords(key, [NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium], [ink colorWithAlphaComponent:0.72], 60);
+  double keyW = sign.frame.size.width + 10;
+  NSView *button = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, pad + words.frame.size.width + 8 + keyW + 6, height)], *back = [[NSView alloc] initWithFrame:NSMakeRect(pad + words.frame.size.width + 8, (height - cap) / 2, keyW, cap)];
+  button.wantsLayer = back.wantsLayer = YES;
+  button.layer.cornerRadius = height / 2;
+  button.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:yes ? 0.94 : 0.16].CGColor;
+  back.layer.cornerRadius = cap / 2;
+  back.layer.backgroundColor = [ink colorWithAlphaComponent:0.12].CGColor;
+  words.frameOrigin = NSMakePoint(pad, (height - words.frame.size.height) / 2);
+  sign.frameOrigin = NSMakePoint((keyW - sign.frame.size.width) / 2, (cap - sign.frame.size.height) / 2);
+  [back addSubview:sign];
+  [button addSubview:words];
+  [button addSubview:back];
+  return button;
+}
+
+// The card that says what comes next, beside the place where it happens. A line that runs out
+// means that it goes by itself; without one it waits for a yes.
+static void inkShowReview(CGPoint point, double ms, NSDictionary *card, BOOL approve, unsigned long long token) {
   dispatch_async(dispatch_get_main_queue(), ^{
     inkEnsureOverlays();
     inkRemoveReviewLayers();
     gReviewShown = token;
     GlideOverlay *overlay = inkOverlayAt(point);
     if (!overlay) return;
-    InkRGBA accent = gCursorColor;
+    BOOL aim = [card[@"aim"] boolValue];
     CGRect bounds = overlay.bounds;
-    CGPoint center = inkLocal(overlay, point.x, point.y);
-    id dark = inkCG((InkRGBA){ 0, 0, 0, 1 }, 0.45), yellow = inkCG(accent, 1);
-    CAShapeLayer *pulse = inkCircle(center, 15, 2, yellow, nil, overlay.scale), *rim = inkCircle(center, 15, 5, dark, nil, overlay.scale), *ring = inkCircle(center, 15, 3, yellow, inkCG(accent, 0.16), overlay.scale);
-    pulse.opacity = 0;
-    CABasicAnimation *grow = [CABasicAnimation animationWithKeyPath:@"transform.scale"], *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
-    grow.fromValue = @1;
-    grow.toValue = @2;
-    fade.fromValue = @0.9;
-    fade.toValue = @0;
-    CAAnimationGroup *beat = [CAAnimationGroup animation];
-    beat.animations = @[ grow, fade ];
-    beat.duration = 1.2;
-    beat.repeatCount = HUGE_VALF;
-    beat.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-    [pulse addAnimation:beat forKey:@"pulse"];
+    NSMutableArray *shown = [NSMutableArray array];
+    if (aim) {
+      InkRGBA accent = gCursorColor;
+      CGPoint center = inkLocal(overlay, point.x, point.y);
+      id dark = inkCG((InkRGBA){ 0, 0, 0, 1 }, 0.45), color = inkCG(accent, 1);
+      CAShapeLayer *pulse = inkCircle(center, 15, 2, color, nil, overlay.scale), *rim = inkCircle(center, 15, 5, dark, nil, overlay.scale), *ring = inkCircle(center, 15, 3, color, inkCG(accent, 0.16), overlay.scale);
+      pulse.opacity = 0;
+      CABasicAnimation *grow = [CABasicAnimation animationWithKeyPath:@"transform.scale"], *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+      grow.fromValue = @1;
+      grow.toValue = @2;
+      fade.fromValue = @0.9;
+      fade.toValue = @0;
+      CAAnimationGroup *beat = [CAAnimationGroup animation];
+      beat.animations = @[ grow, fade ];
+      beat.duration = 1.2;
+      beat.repeatCount = HUGE_VALF;
+      beat.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+      [pulse addAnimation:beat forKey:@"pulse"];
+      [shown addObjectsFromArray:@[ pulse, rim, ring ]];
+    }
 
-    // A decision has two buttons to click; a countdown only names its keys.
-    const double buttonW = 104, buttonH = 28, between = 8, padX = 14, padTop = 12, barH = 3, padBottom = 11;
-    NSTextField *title = inkWords(label, [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold], NSColor.labelColor, 320);
-    NSTextField *hint = inkWords(@"Tab: go now  ·  Esc: stop", [NSFont systemFontOfSize:12 weight:NSFontWeightRegular], NSColor.secondaryLabelColor, 320);
-    double rowW = approve ? 2 * buttonW + between : hint.frame.size.width, rowH = approve ? buttonH : hint.frame.size.height, gap = approve ? 11 : 4;
-    double width = fmax(190, fmax(title.frame.size.width, rowW) + 2 * padX), height = padTop + title.frame.size.height + gap + rowH + 10 + barH + padBottom;
+    // From the top: a name too long for a button, why it is asked, the exact thing, the two buttons.
+    const double pad = 10, wrap = 320, between = 6;
+    NSString *name = card[@"label"], *note = card[@"note"], *text = card[@"text"];
+    NSFont *bold = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold], *mono = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
+    BOOL longName = [name sizeWithAttributes:@{ NSFontAttributeName: bold }].width > 210;
+    NSMutableArray<NSTextField *> *lines = [NSMutableArray array];
+    if (longName) [lines addObject:inkWords(name, bold, NSColor.whiteColor, wrap)];
+    if (note.length) [lines addObject:inkWords(note, [NSFont systemFontOfSize:12.5], [NSColor colorWithWhite:1 alpha:0.78], wrap)];
+    if (text.length) [lines addObject:inkWords(text, mono, NSColor.whiteColor, wrap)];
+    NSArray<NSView *> *buttons = @[ inkChoice(longName ? @"Yes" : name, @"tab \u21E5", YES), inkChoice(@"Don\u2019t", @"esc", NO) ];
+    double width = buttons[0].frame.size.width + between + buttons[1].frame.size.width, height = pad + buttons[0].frame.size.height + (approve ? pad : 13);
+    for (NSTextField *line in lines) { width = fmax(width, line.frame.size.width + 8); height += line.frame.size.height + 7; }
+    width += 2 * pad;
     double gx = point.x + 24, gy = point.y + 22;
     if (gx + width > CGRectGetMaxX(bounds) - 8) gx = point.x - 24 - width;
     if (gy + height > CGRectGetMaxY(bounds) - 8) gy = point.y - 22 - height;
@@ -3537,68 +3582,60 @@ static void inkShowReview(CGPoint point, double ms, NSString *label, BOOL approv
     gy = fmax(bounds.origin.y + 8, fmin(CGRectGetMaxY(bounds) - 8 - height, gy));
     NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
     content.wantsLayer = YES;
-    title.frameOrigin = NSMakePoint(padX, height - padTop - title.frame.size.height);
-    [content addSubview:title];
-    double rowY = height - padTop - title.frame.size.height - gap - rowH;
+    double top = height - pad;
+    for (NSTextField *line in lines) {
+      top -= line.frame.size.height;
+      line.frameOrigin = NSMakePoint(pad + 4, top);
+      [content addSubview:line];
+      top -= 7;
+    }
+    double left = pad;
+    for (NSView *button in buttons) {
+      NSSize size = button.frame.size;
+      button.frameOrigin = NSMakePoint(left, top - size.height);
+      [content addSubview:button];
+      CGRect place = CGRectMake(gx + left, gy + height - top, size.width, size.height);
+      if (button == buttons[0]) gAllowRect = place; else gDenyRect = place;
+      left += size.width + between;
+    }
+    gCardRect = CGRectMake(gx, gy, width, height);
     if (approve) {
-      NSArray<NSString *> *names = @[ @"Allow  \u21E5", @"Don\u2019t  esc" ];
-      for (NSUInteger index = 0; index < 2; index += 1) {
-        double left = padX + index * (buttonW + between);
-        NSView *button = [[NSView alloc] initWithFrame:NSMakeRect(left, rowY, buttonW, buttonH)];
-        button.wantsLayer = YES;
-        button.layer.cornerRadius = buttonH / 2;
-        [NSApp.effectiveAppearance performAsCurrentDrawingAppearance:^{
-          button.layer.backgroundColor = index == 0 ? (__bridge CGColorRef)yellow : [NSColor.labelColor colorWithAlphaComponent:0.12].CGColor;
-        }];
-        NSTextField *name = inkWords(names[index], [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold], index == 0 ? [NSColor colorWithWhite:0.07 alpha:1] : NSColor.labelColor, buttonW);
-        name.frameOrigin = NSMakePoint((buttonW - name.frame.size.width) / 2, (buttonH - name.frame.size.height) / 2);
-        [button addSubview:name];
-        [content addSubview:button];
-        CGRect place = CGRectMake(gx + left, gy + height - rowY - buttonH, buttonW, buttonH);
-        if (index == 0) gAllowRect = place; else gDenyRect = place;
-      }
       // Off the control while the user decides: a click where the pointer
       // happens to be must not do the very thing they are asked about. It waits
       // on the card's corner, where a click decides nothing.
-      gCardRect = CGRectMake(gx, gy, width, height);
       CGPoint pointer = liveCursor();
-      if (hypot(pointer.x - point.x, pointer.y - point.y) < 40) postMoveTo(CGPointMake(gx + width - 6, gy + 6), pointer);
+      if (aim && hypot(pointer.x - point.x, pointer.y - point.y) < 40) postMoveTo(CGPointMake(gx + width - 5, gy + 5), pointer);
     } else {
-      hint.frameOrigin = NSMakePoint(padX, rowY);
-      [content addSubview:hint];
+      CALayer *line = [CALayer layer], *rest = [CALayer layer];
+      line.frame = CGRectMake(pad + 6, 6, width - 2 * pad - 12, 2);
+      line.cornerRadius = rest.cornerRadius = 1;
+      line.backgroundColor = [NSColor colorWithWhite:1 alpha:0.18].CGColor;
+      rest.anchorPoint = CGPointMake(0, 0.5);
+      rest.bounds = CGRectMake(0, 0, line.bounds.size.width, 2);
+      rest.position = CGPointMake(0, 1);
+      rest.backgroundColor = NSColor.whiteColor.CGColor;
+      CABasicAnimation *countdown = [CABasicAnimation animationWithKeyPath:@"transform.scale.x"];
+      countdown.fromValue = @1;
+      countdown.toValue = @0.001;
+      countdown.duration = ms / 1000.0;
+      countdown.fillMode = kCAFillModeForwards;
+      countdown.removedOnCompletion = NO;
+      [rest addAnimation:countdown forKey:@"countdown"];
+      [line addSublayer:rest];
+      [content.layer addSublayer:line];
     }
-    NSView *line = [[NSView alloc] initWithFrame:NSMakeRect(padX, padBottom, width - 2 * padX, barH)];
-    line.wantsLayer = YES;
-    line.layer.cornerRadius = barH / 2;
-    [NSApp.effectiveAppearance performAsCurrentDrawingAppearance:^{ line.layer.backgroundColor = [NSColor.labelColor colorWithAlphaComponent:0.13].CGColor; }];
-    CALayer *bar = [CALayer layer];
-    bar.anchorPoint = CGPointMake(0, 0.5);
-    bar.bounds = CGRectMake(0, 0, width - 2 * padX, barH);
-    bar.position = CGPointMake(0, barH / 2);
-    bar.backgroundColor = (__bridge CGColorRef)yellow;
-    bar.cornerRadius = barH / 2;
-    CABasicAnimation *countdown = [CABasicAnimation animationWithKeyPath:@"transform.scale.x"];
-    countdown.fromValue = @1;
-    countdown.toValue = @0.001;
-    countdown.duration = ms / 1000.0;
-    countdown.fillMode = kCAFillModeForwards;
-    countdown.removedOnCompletion = NO;
-    [bar addAnimation:countdown forKey:@"countdown"];
-    [line.layer addSublayer:bar];
-    [content addSubview:line];
 
-    NSView *card = inkGlass(content, 18);
+    NSView *glass = inkGlass(content, 20, YES);
     CGPoint corner = inkLocal(overlay, gx, gy);
-    card.frameOrigin = NSMakePoint(corner.x, corner.y - height);
+    glass.frameOrigin = NSMakePoint(corner.x, corner.y - height);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    for (CALayer *each in @[ pulse, rim, ring ]) [overlay.root addSublayer:each];
-    [overlay.notes addSubview:card];
+    for (CALayer *each in shown) [overlay.root addSublayer:each];
+    [overlay.notes addSubview:glass];
     [CATransaction commit];
-    inkAnimateIn(rim, NO);
-    inkAnimateIn(ring, NO);
-    inkAnimateIn(card.layer, NO);
-    overlay.review = @[ pulse, rim, ring, card ];
+    for (CALayer *each in shown) if (each != shown[0]) inkAnimateIn(each, NO);
+    inkAnimateIn(glass.layer, NO);
+    overlay.review = [shown arrayByAddingObject:glass];
   });
 }
 
@@ -3905,6 +3942,56 @@ static void axWalk(AXUIElementRef element, int depth, NSString *above, NSMutable
   CFRelease(children);
 }
 
+// Chromium and Electron apps describe their pages only when asked to. YES while that is still new to them.
+static BOOL axWake(AXUIElementRef app, pid_t pid) {
+  static NSMutableDictionary<NSNumber *, NSNumber *> *asked;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ asked = [NSMutableDictionary dictionary]; });
+  @synchronized (asked) {
+    NSNumber *at = asked[@(pid)];
+    if (at) return liveNow() - at.doubleValue < 3;
+    asked[@(pid)] = @(liveNow());
+  }
+  AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+  return YES;
+}
+
+// The web page in the front window: its address, and whether it has loaded. Between two pages there is none.
+static void axPage(id requestId, pid_t wanted) {
+  if (!AXIsProcessTrusted()) { liveReply(requestId, NO, @"ax_unavailable", @"Accessibility is not allowed for the input helper.", nil); return; }
+  pid_t pid = wanted > 0 ? wanted : axFrontPid();
+  if (isPrivatePid(pid)) { privateReply(requestId, pid); return; }
+  AXUIElementRef app = AXUIElementCreateApplication(pid);
+  AXUIElementSetMessagingTimeout(app, 0.2f);
+  axWake(app, pid);
+  AXUIElementRef window = axFrontWindow(app);
+  NSMutableArray *open = [NSMutableArray array];
+  if (window) [open addObject:(__bridge_transfer id)window];
+  NSDictionary *page = nil;
+  // Level by level: a page lies a few levels down, beside the many buttons of its window.
+  double until = liveNow() + 0.1;
+  for (NSUInteger at = 0; at < open.count && liveNow() < until && !page; at += 1) {
+    AXUIElementRef element = (__bridge AXUIElementRef)open[at];
+    CFTypeRef role = axCopy(element, kAXRoleAttribute);
+    BOOL web = role && CFEqual(role, CFSTR("AXWebArea"));
+    if (role) CFRelease(role);
+    if (!web) {
+      id inside = (__bridge_transfer id)axCopy(element, kAXChildrenAttribute);
+      if ([inside isKindOfClass:NSArray.class]) [open addObjectsFromArray:inside];
+      continue;
+    }
+    CFTypeRef url = axCopy(element, CFSTR("AXURL"));
+    NSString *address = axClip(axText(url) ?: @"", 2000);
+    id loaded = (__bridge_transfer id)axCopy(element, CFSTR("AXLoaded"));
+    BOOL whole = ![loaded isKindOfClass:NSNumber.class] || [loaded boolValue];
+    // Until the first word of a page has come, the empty one before it counts as loaded, and has no address.
+    page = @{ @"pid": @(pid), @"url": address, @"loaded": @((BOOL)(address.length && whole)) };
+    if (url) CFRelease(url);
+  }
+  CFRelease(app);
+  liveReply(requestId, page != nil, page ? nil : @"no_page", page ? nil : @"There is no web page in front.", page ?: @{ @"pid": @(pid) });
+}
+
 static void axTree(id requestId, NSUInteger max, double ms, pid_t wanted, BOOL quick) {
   if (!AXIsProcessTrusted()) { liveReply(requestId, NO, @"ax_unavailable", @"Accessibility is not allowed for the input helper.", nil); return; }
   pid_t pid = wanted > 0 ? wanted : axFrontPid();
@@ -3912,13 +3999,7 @@ static void axTree(id requestId, NSUInteger max, double ms, pid_t wanted, BOOL q
   if (isPrivatePid(pid)) { privateReply(requestId, pid); return; }
   AXUIElementRef app = AXUIElementCreateApplication(pid);
   AXUIElementSetMessagingTimeout(app, 0.4f);
-  // Chromium and Electron apps describe their pages only when asked to.
-  static NSMutableSet<NSNumber *> *asked;
-  static dispatch_once_t once;
-  dispatch_once(&once, ^{ asked = [NSMutableSet set]; });
-  BOOL first = NO;
-  @synchronized (asked) { if (![asked containsObject:@(pid)]) { [asked addObject:@(pid)]; first = YES; } }
-  if (first) AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+  BOOL first = axWake(app, pid);
   AXUIElementRef window = axFrontWindow(app);
   NSRunningApplication *running = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
   if (!window) { CFRelease(app); liveReply(requestId, NO, @"ax_none", [NSString stringWithFormat:@"%@ has no window to read.", running.localizedName ?: @"The front app"], nil); return; }
@@ -4614,6 +4695,7 @@ static void handleLine(NSData *line) {
     dispatch_async(gAXQueue, ^{ @autoreleasepool { if (tree) axTree(requestId, max, ms, pid, quick); else axFocus(requestId); } });
     return;
   }
+  if ([op isEqualToString:@"page"]) { dispatch_async(gAXQueue, ^{ @autoreleasepool { axPage(request[@"id"], (pid_t)numberField(request, @"pid", 0)); } }); return; }
   if ([op isEqualToString:@"field"]) { dispatch_async(gAXQueue, ^{ @autoreleasepool { axField(request); } }); return; }
   if ([op isEqualToString:@"private"]) {
     gPrivateBundles = [request[@"apps"] isKindOfClass:[NSArray class]] ? [NSSet setWithArray:request[@"apps"]] : nil;
@@ -4727,11 +4809,12 @@ static int menusOnly(void) {
     if ([op isEqual:@"private"]) { gPrivateBundles = [NSSet setWithArray:request[@"apps"] ?: @[]]; liveReply(request[@"id"], YES, nil, nil, nil); }
     else if ([op isEqual:@"menu"] && [request[@"pid"] intValue] > 0) menuWork(request);
     else if ([op isEqual:@"field"] && [request[@"pid"] intValue] > 0) axField(request);
+    else if ([op isEqual:@"page"] && [request[@"pid"] intValue] > 0) axPage(request[@"id"], [request[@"pid"] intValue]);
     else if ([op isEqual:@"tree"] && [request[@"pid"] intValue] > 0) axTree(request[@"id"], 220, 700, [request[@"pid"] intValue], YES);
     else if ([op isEqual:@"symbolic"]) liveSymbolic(request);
     else if ([op isEqual:@"space"]) goToSpace(request, 0);
     else if ([op isEqual:@"app"] && [request[@"do"] isEqual:@"list"]) openApps(request[@"id"]);
-    else liveReply(request[@"id"], NO, @"unknown_op", @"Only menu, field and tree with a pid, symbolic, space, private and the list of open apps here.", nil);
+    else liveReply(request[@"id"], NO, @"unknown_op", @"Only menu, field, page and tree with a pid, symbolic, space, private and the list of open apps here.", nil);
   }
   dispatch_sync(gOutQueue, ^{ fflush(stdout); });
   return 0;

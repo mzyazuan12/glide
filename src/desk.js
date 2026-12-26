@@ -21,7 +21,7 @@ const { spawn } = require("node:child_process");
 const os = require("node:os");
 const path = require("node:path");
 const fs = require("node:fs");
-const { appPath } = require("./apps");
+const { findApp, severalApps } = require("./apps");
 
 const START_TIMEOUT_MS = 8000;
 const EDGE_SLACK_PX = 2;
@@ -281,16 +281,13 @@ class LiveDesk extends EventEmitter {
     return Promise.resolve(this.#send(payload));
   }
 
-  // Shows "label" with a countdown at desktop point x,y and waits (queued
+  // Shows the card {label, note, text, aim} beside desktop point x,y and waits (queued
   // behind earlier input). Resolves {ok:true, result:"continue"} on Tab,
   // {ok:true, result:"elapsed"} when the time runs out, {ok:false,
   // code:"review_cancelled"} on Escape, {ok:false, code:"cancelled"} when
   // the user takes over.
   // With `approve` only Tab goes on: no answer is {ok:false, code:"not_approved"}.
-  review({ x, y, ms = 3000, label = "", approve = false } = {}) {
-    const wait = clamp(Number(ms) || 3000, 500, approve ? 60000 : 15000);
-    return this.request({ op: "review", x, y, ms: wait, label: String(label || ""), ...(approve ? { approve: true } : {}) }, wait + 8000);
-  }
+  review({ ms, ...card }) { return this.request({ op: "review", ms, ...card }, ms + 8000); }
 
   // Answers the open question of review() with a spoken yes or no.
   decide(yes) { return this.request({ op: "decide", yes: yes === true }, 1500); }
@@ -306,6 +303,9 @@ class LiveDesk extends EventEmitter {
   tree({ max = 260, ms = 700, quick = false } = {}) {
     return this.request({ op: "tree", max, ms, ...(quick ? { quick } : {}) }, ms + (quick ? 60 : 4000));
   }
+
+  // The web page in the front window: {ok, url, loaded, pid}, or the code no_page.
+  page() { return this.request({ op: "page" }, 600); }
 
   // The app in front: {ok, app, pid}.
   front() { return this.request({ op: "app", do: "front" }, 600); }
@@ -356,11 +356,12 @@ class LiveDesk extends EventEmitter {
   activateLast() { return this.request({ op: "activateLast" }, 2500); }
 
   // Opens an app by name and brings it to the front: { ok, app, cold }. cold: it did not run before.
-  async openApp(name) {
+  async openApp(name, { find = findApp } = {}) {
     const open = (more) => this.request({ op: "app", do: "open", name, ...more }, 15000);
     const running = await open();
     if (running.code !== "app_missing") return running;
-    const file = await appPath(name);
+    const { path: file, several } = await find(name);
+    if (several) return severalApps(name, several);
     if (!file) return running;
     const called = await open({ name: path.basename(file, ".app") }); // "chrome" runs as Google Chrome
     if (called.code !== "app_missing") return called;

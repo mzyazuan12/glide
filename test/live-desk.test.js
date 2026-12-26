@@ -204,20 +204,16 @@ test("draw and erase: fire-and-forget by default, rid when a reply is wanted", a
   desk.stop();
 });
 
-test("review clamps the time and resolves with the helper's answer", async () => {
+test("a card goes to the helper as it is and resolves with its answer", async () => {
   const { desk, helper } = await startedDesk();
-  const pending = desk.review({ x: 5, y: 6, ms: 100, label: "Glide will click Send" });
-  const line = helper.last();
-  assert.equal(line.op, "review");
-  assert.equal(line.ms, 500);
-  assert.equal(line.label, "Glide will click Send");
-  helper.send({ id: line.id, ok: true, result: "elapsed", waitedMs: 502 });
-  assert.deepEqual(await pending, { id: line.id, ok: true, result: "elapsed", waitedMs: 502 });
-  const long = desk.review({ x: 1, y: 1, ms: 99999 });
-  assert.equal(helper.last().ms, 15000);
-  const longLine = helper.last();
-  helper.send({ id: longLine.id, ok: false, code: "review_cancelled" });
-  assert.equal((await long).code, "review_cancelled");
+  const pending = desk.review({ x: 5, y: 6, ms: 2000, label: "Send", note: "", text: "", aim: true });
+  const { id, ...line } = helper.last();
+  assert.deepEqual(line, { op: "review", x: 5, y: 6, ms: 2000, label: "Send", note: "", text: "", aim: true });
+  helper.send({ id, ok: true, result: "elapsed", waitedMs: 2002 });
+  assert.deepEqual(await pending, { id, ok: true, result: "elapsed", waitedMs: 2002 });
+  const asked = desk.review({ x: 1, y: 1, ms: 9000, label: "Send", approve: true });
+  helper.send({ id: helper.last().id, ok: false, code: "review_cancelled" });
+  assert.equal((await asked).code, "review_cancelled");
   desk.stop();
 });
 

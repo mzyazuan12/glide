@@ -301,7 +301,7 @@ final class Island: Sheet {
     CATransaction.setDisableActions(true)
     canvas.layer?.sublayerTransform = part > 0.999 ? CATransform3DIdentity : way
     CATransaction.commit()
-    let open = min(1, max(0, (h - line - 4) / 40), max(0, (part - 0.6) / 0.3))
+    let open = min(1, max(0, (h - line - 4) / max(1, min(40, tall.goal - line - 4))), max(0, (part - 0.6) / 0.3))
     canvas.alphaValue = open // all of it together, so that nothing shines through the icons
     sheet.alphaValue = below > 0 ? 1 : scene.body > 0 ? front.value : 0
     rail.isHidden = scene.rail <= 0

@@ -1,5 +1,5 @@
-// Voice mode: a small bar that shows what Glide hears and how far it is. The notch stays what
-// it always is. Drag the bar anywhere; the switch at its end turns voice mode off.
+// Voice mode: a small bar of glass that says that Glide listens and what it is doing. The notch
+// stays what it always is. Drag the bar anywhere; the switch at its end turns voice mode off.
 
 import AppKit
 
@@ -7,7 +7,7 @@ final class VoiceBar: Sheet {
   enum Button { case none, stop, undo }
   struct Scene: Equatable {
     var words = ""
-    var heard = false  // they are only what the microphone picked up
+    var idle = false // nothing to do yet
     var sign = Sign.Kind.wave
     var button = Button.none
   }
@@ -16,7 +16,7 @@ final class VoiceBar: Sheet {
   var menuFor: (NSEvent) -> Void = { _ in }
   private(set) var shown = false
   private(set) var scene = Scene()
-  private let panel = BubblePanel.clear(NSSize(width: 100, height: 100)), ground = Sheet(), title = NSTextField(wrappingLabelWithString: "")
+  private let panel = BubblePanel.clear(NSSize(width: 100, height: 100)), ground = Glass(), title = NSTextField(wrappingLabelWithString: "")
   private var free = CGRect.zero // the display without menu bar and Dock, and a margin
   private static let low: CGFloat = 40, words: CGFloat = 250, margin: CGFloat = 24
   private static let largest = CGSize(width: 14 + 22 + 10 + words + 10 + 56 + 8 + Lever.size.width + 12, height: 78)
@@ -28,19 +28,11 @@ final class VoiceBar: Sheet {
     panel.becomesKeyOnlyIfNeeded = true
     panel.alphaValue = 0
     wantsLayer = true
-    ground.wantsLayer = true
-    ground.layer?.backgroundColor = .black
-    ground.layer?.cornerCurve = .continuous
-    ground.layer?.cornerRadius = 14
-    ground.layer?.borderWidth = 1
-    ground.layer?.borderColor = CGColor(gray: 1, alpha: 0.14)
-    ground.shadow = NSShadow()
-    ground.layer?.shadowOpacity = 0.4
-    ground.layer?.shadowRadius = 10
-    ground.layer?.shadowOffset = CGSize(width: 0, height: -3)
+    ground.radius = VoiceBar.low / 2
     addSubview(ground)
     title.font = .systemFont(ofSize: 13, weight: .medium)
     title.isSelectable = false
+    title.maximumNumberOfLines = 3
     title.cell?.truncatesLastVisibleLine = true
     for view in [sign, title, stop, undo, lever] as [NSView] { view.wantsLayer = true; ground.addSubview(view) }
     ground.setAccessibilityElement(true)
@@ -90,16 +82,14 @@ final class VoiceBar: Sheet {
     }
     sign.setFrameOrigin(NSPoint(x: 14, y: middle - 11))
     title.frame = NSRect(x: 46, y: ((size.height - lines) / 2).rounded(), width: wide, height: lines)
-    ground.layer?.shadowPath = CGPath(roundedRect: CGRect(origin: .zero, size: size), cornerWidth: 14, cornerHeight: 14, transform: nil)
   }
 
-  private var wide: CGFloat = 0, lines: CGFloat = 16
+  private var wide: CGFloat = 0, grown: CGFloat = 0, lines: CGFloat = 16
   private func fit() -> CGSize {
-    let one = ceil(title.cell!.cellSize.width) + 2
-    // What is being said gets the whole width at once: a bar that jumps with each word is no help.
-    wide = scene.heard ? VoiceBar.words : min(VoiceBar.words, max(72, one))
-    let tall = title.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: wide, height: 1000)).height
-    lines = scene.heard ? 16 : min(3 * 16, ceil(tall))
+    // From step to step it only grows: a bar that jumps with each of them is no help.
+    wide = min(VoiceBar.words, max(scene.button == .stop ? grown : 72, ceil(title.cell!.cellSize.width) + 2))
+    if scene.sign != .ask { grown = wide }
+    lines = min(3 * 16, ceil(title.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: wide, height: 1000)).height))
     let button: CGFloat = scene.button == .none ? 0 : scene.button == .stop ? stop.frame.width + 8 : undo.frame.width + 8
     return CGSize(width: 46 + wide + 10 + button + Lever.size.width + 12, height: max(VoiceBar.low, lines + 22))
   }
@@ -108,14 +98,9 @@ final class VoiceBar: Sheet {
 
   func show(_ next: Scene) {
     guard next != scene || !shown else { return }
-    let was = scene
     scene = next
-    title.stringValue = next.words
-    title.textColor = next.heard ? Ink.second : Ink.first
-    // Of a long sentence the end is what somebody looks for.
-    title.maximumNumberOfLines = next.heard ? 1 : 3
-    title.lineBreakMode = next.heard ? .byTruncatingHead : .byWordWrapping
-    if !next.heard && next.words != was.words && shown && !calm { let change = CATransition(); change.type = .fade; change.duration = 0.16; title.layer?.add(change, forKey: "change") }
+    title.turn(to: next.words)
+    title.textColor = next.idle ? NSColor(white: 1, alpha: 0.74) : Ink.first
     sign.kind = next.sign
     place()
     guard !shown else { return }

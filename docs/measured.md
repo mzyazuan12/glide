@@ -2,6 +2,57 @@
 
 Every number says what it was measured with, and when. Back to the [front page](../README.md).
 
+## Beside Skydive
+
+One person said the same sentence to both, one after the other, on 26 December 2026. A program looked at what had really happened on the pages, in the files and in the apps. Where only a person could tell, the person did. Glide was 0.10.0, with the AI changed now and then (GPT-6.2 Sol, Claude Opus, Sonnet and Haiku), and Skydive was version 26.1222. 39 tasks were planned. The person stopped after 20 that both had done.
+
+| | Glide 0.10 | Skydive |
+|---|---|---|
+| Right | 17 of 20 | 20 of 20 |
+| Right after the last word, middle of the 17 that both got right | 3.6 s | 2.7 s |
+| The better of the two | in 5 tasks | in 14 tasks |
+
+Glide was quicker with orders of one step: 1.9 seconds against 4.1. It was much slower at searching and choosing (6.2 against 2.4), at reading and answering (7.9 against 3.5) and with files (3.7 against 0.7). On the test pages Skydive's first step came before the end of the sentence in 9 of 11 tasks. That is what Glide has been changed for since, as the next part shows.
+
+These are only 20 tasks, two or three of each kind, and the person knew which app was which.
+
+## After your last word
+
+24 new spoken tasks of two to five steps, made up by chance: search a shop with an invented name and open a result, change your mind in the middle, a word that is heard wrongly at first, copy something into a note. Glide did each of them once as it was before this change and once as it is now, taking turns. Claude Opus through Claude Code at low reasoning, on an M1 Pro, in a hidden window, 26 December 2026. There was no microphone: the words came in one by one, as late as the app's own ears bring them.
+
+| | Before | Now |
+|---|---|---|
+| Right | 24 of 24 | 24 of 24 |
+| Wrong steps in all | 1 | 0 |
+| Right after the last word, middle of the 24 | 5.2 s | 3.8 s |
+| The slowest | 12.1 s | 7.3 s |
+| First step, counted from the moment its words were complete | 1.3 s | 1.0 s |
+| Answers of the model per task | 8 | 18 |
+
+On average it gained 1.4 seconds, with 95 percent certainty between 0.5 and 2.3. Twice the new version said "done" up to 0.2 seconds before the page was there. Most of what is left is the model: it takes about 0.9 seconds to answer once it sees the results, and before that it had to answer for the search.
+
+**Words with nothing in them.** Of 12 such as "blah blah blah", "the of a" and "hm the", Claude Opus at low reasoning ignored all 12 and Claude Haiku at high 11. Neither ignored one of 12 real orders, such as "the third one" or "do that again".
+
+**Half a search.** 12 sentences that break off where they may go on, such as "search for salt and": neither Claude Opus nor Claude Haiku, both at low reasoning, sent one of them off too early.
+
+## On shops and apps nobody has seen
+
+40 tasks that were made up by chance and had not been used before: shops and apps with invented names in several languages, searches, lists, copying into a note. Eight of them were both spoken and typed, which makes 48 runs, once with 0.10 and once with the version after it, taking turns. Claude Haiku 5.5 through Claude Code at low reasoning, on an M1 Pro, in a hidden window, without a microphone, 26 December 2026. A separate judge looked at what had really happened.
+
+| | 0.10 | After it |
+|---|---|---|
+| Right | 31 of 48 | 39 of 48 |
+| Wrong steps in all | 31 | 16 |
+| Said "done" when it was not right yet | 12 | 9 |
+| Copying into a note of an app that was named | 2 of 8 | 7 of 8 |
+| When the answer to a step got lost, right after | 11.6 s | 6.1 s |
+
+The difference of 8 runs lies between 2 and 14 with 95 percent certainty. Most of it comes from copying: the old instructions had an example with Notes in it, and the model then opened Notes although another app had been named.
+
+**It is not faster at everything.** In the 22 other runs that both did right, half were done within 4.6 seconds before and 4.4 now, which is no real difference. What takes the time is the model, which is asked about eight times in a task.
+
+Still wrong in 9 of 48: five times it opened the advert above the results. One failed because "the Lamp app" was looked for as an app called "Lamp app". That has been put right since, and is not in these numbers.
+
 ## The engine of 0.10
 
 Glide's engine was rewritten on 25 December 2026: one loop and one conversation, without the parts that guessed at requests beside the model. These are its runs with Claude Haiku 5.5 through Claude Code at low reasoning, on an M1 Pro, in a hidden window with made-up mail, notes, parcel and document pages. The window is simulated, so your real screen will be somewhat slower, and a handful of runs leaves room for chance.
@@ -55,6 +106,22 @@ For tasks that need a model, speed depends mostly on how quickly it starts answe
 | Claude Haiku 5.5 through OpenRouter | 0.80 s | 6 of 6 |
 | DeepSeek Flash | 1.26 s | 6 of 6 |
 | Gemini 3.1 Flash Lite | 1.35 s | 0 of 6 |
+
+Through a plan the same model answers later than with a key. Here every model got one picture of a shop and six orders, on 26 December 2026. The time is the middle one of the six, until the first line was there:
+
+| Model and reasoning | First line after |
+|---|---|
+| Claude Opus, low | 0.95 s |
+| Claude Sonnet, low | 1.18 s |
+| Claude Haiku, low | 1.28 s |
+| GPT-6 Luna, low | 1.37 s |
+| Claude Sonnet, medium | 1.40 s |
+| GPT-6.2 Sol, low | 1.44 s |
+| GPT-6.1 Terra, low | 1.51 s, and Codex refused it now and then: too many requests |
+| Claude Haiku, high | 1.52 s |
+| GPT-6.3 Astra, low | 2.29 s |
+
+The big model is the quickest here, because the small one thinks before it answers. In spoken tasks like those above Haiku at low reasoning got 10 of 11 right and needed 5.4 to 10.2 seconds.
 
 <details>
 <summary>The test page, in real time</summary>

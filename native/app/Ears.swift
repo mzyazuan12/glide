@@ -355,7 +355,6 @@ final class Ears {
     aheads += 1
     let mine = aheads
     if let file { play(file) } else { do { try open() } catch { forgetAhead(); return } }
-    QuickEars.shared.open()
     note("microphone open")
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in if let self, self.aheads == mine { self.forgetAhead() } }
   }
@@ -385,7 +384,6 @@ final class Ears {
     on = true
     if ahead { ahead = false } else if let file { play(file) } else { do { try open() } catch { stop(); throw Problem("The microphone could not be opened.") } }
     note("microphone open")
-    if !Settings.open { QuickEars.shared.open() } // somebody pressed the key and is about to talk
     lookAfter(true)
     onOpen()
     do { try await prepare() } catch { if mine == wanted { stop() }; throw error }

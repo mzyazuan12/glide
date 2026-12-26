@@ -3,8 +3,9 @@
 // the time Apple's recogniser needs, with half the mistakes. English only.
 //
 // The model takes a sentence as a whole, so the sentence so far is read again every few
-// moments; one reading takes about 65 ms. It holds half a gigabyte while somebody talks.
-// So it is opened when a voice begins, which takes 0.2 s, and let go when it has been quiet.
+// moments; one reading takes about 65 ms. It holds half a gigabyte while somebody talks,
+// and macOS may take that back a few seconds later. So it stays open: opening it for every
+// voice made the first words half a second late.
 //
 // Weights: NVIDIA, CC BY 4.0, https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2, made
 // ready for the Neural Engine by FluidInference (CC BY 4.0). They are downloaded only
@@ -111,13 +112,12 @@ final class QuickEars: ObservableObject {
   func remove() {
     fetching?.cancel()
     Settings.quick = false
-    work.async { self.close(); try? FileManager.default.removeItem(at: QuickEars.folder); self.set(.none) }
+    work.async { self.model = nil; try? FileManager.default.removeItem(at: QuickEars.folder); self.set(.none) }
   }
   private func set(_ now: State) { DispatchQueue.main.async { self.state = now } }
 
   // Everything below belongs to `work`.
   private var model: AnyObject?
-  private var letGo: DispatchWorkItem?
   private func prepare() {
     #if arch(arm64)
     guard #available(macOS 14.0, *) else { return }
@@ -127,34 +127,15 @@ final class QuickEars: ObservableObject {
     journal("quick ears: ready after \(Int(Date().timeIntervalSince(begun) * 1000)) ms")
     model = one
     set(.ready)
-    rest()
     #endif
-  }
-  private func close() { model = nil; letGo?.cancel(); letGo = nil }
-  // Half a gigabyte is given back when nobody has talked for a while.
-  private func rest() {
-    letGo?.cancel()
-    let item = DispatchWorkItem { [weak self] in self?.model = nil }
-    letGo = item
-    work.asyncAfter(deadline: .now() + 40, execute: item)
-  }
-
-  // Somebody is about to talk.
-  func open() { guard usable else { return }; work.async { _ = self.opened() } }
-  private func opened() -> AnyObject? {
-    #if arch(arm64)
-    if #available(macOS 14.0, *), model == nil { model = try? Parakeet(QuickEars.folder) }
-    #endif
-    rest()
-    return model
   }
   func read(_ sound: [Float], _ done: @escaping ([(word: String, at: Double)]?) -> Void) {
     work.async {
       #if arch(arm64)
-      if #available(macOS 14.0, *), let model = self.opened() as? Parakeet, let words = try? model.read(sound[...]) { done(words); return }
+      if #available(macOS 14.0, *), let model = self.model as? Parakeet, let words = try? model.read(sound[...]) { done(words); return }
       #endif
       journal("quick ears: did not answer, Apple's recogniser goes on")
-      self.close()
+      self.model = nil
       self.set(.failed("It stopped answering. Glide uses Apple's recogniser."))
       done(nil)
     }
@@ -261,7 +242,8 @@ private final class Parakeet {
 final class QuickRecogniser: Recogniser {
   var onText: (String) -> Void = { _ in }
   private let lock = NSLock()
-  private var sound: [Float] = [], kept = "", read = 0, reading = false, over = false, newest = "", failed = false
+  private var sound: [Float] = [], kept = "", over = false, newest = "", failed = false
+  private var read = 0, reading = 0 // how much of the sound the last reading had, and the one under way has
   var broken: Bool { lock.lock(); defer { lock.unlock() }; return failed }
   private static let every = 2560 // new sound before it is read again: 160 ms
 
@@ -275,31 +257,30 @@ final class QuickRecogniser: Recogniser {
     var part = [Float](repeating: 0, count: count)
     if let data = buffer.floatChannelData?[0] { for index in 0..<count { part[index] = data[index * step] } } else if let data = buffer.int16ChannelData?[0] { for index in 0..<count { part[index] = Float(data[index * step]) / 32768 } } else { return }
     lock.lock()
-    let first = sound.isEmpty
     sound.append(contentsOf: part)
     lock.unlock()
-    if first { QuickEars.shared.open() }
     next()
   }
 
   // Always the newest sound, never a line of old ones.
   private func next() {
     lock.lock()
-    guard !reading, !over, sound.count - read >= QuickRecogniser.every else { lock.unlock(); return }
-    reading = true
+    guard reading == 0, !over, sound.count - read >= QuickRecogniser.every else { lock.unlock(); return }
     let now = sound
+    reading = now.count
     lock.unlock()
     QuickEars.shared.read(now) { [weak self] words in
       guard let self else { return }
       self.lock.lock()
-      self.reading = false
+      self.reading = 0
       self.read = now.count
       if words == nil { self.failed = true }
-      let text = self.join(words ?? [], of: now)
-      let news = !self.over && !text.isEmpty && text != self.newest
+      let text = self.join(words ?? [], of: now, final: self.over)
+      let news = !text.isEmpty && text != self.newest
       if news { self.newest = text }
+      let live = news && !self.over
       self.lock.unlock()
-      if news { self.onText(QuickRecogniser.live(text)) }
+      if live { self.onText(QuickRecogniser.live(text)) }
       self.next()
     }
   }
@@ -307,7 +288,7 @@ final class QuickRecogniser: Recogniser {
   // Under the lock. What is older than the model can take at once is settled at a word's beginning.
   private func join(_ words: [(word: String, at: Double)], of now: [Float], final: Bool = false) -> String {
     let seconds = Double(now.count) / 16000
-    if seconds > 13, let cut = words.lastIndex(where: { $0.at < seconds - 4 }), cut > 0 {
+    if !final, seconds > 13, let cut = words.lastIndex(where: { $0.at < seconds - 4 }), cut > 0 {
       kept = SpeechGate.join(kept, words[..<cut].map(\.word).joined(separator: " "))
       let from = max(0, Int((words[cut].at - 0.08) * 16000))
       sound.removeFirst(min(from, sound.count))
@@ -316,21 +297,30 @@ final class QuickRecogniser: Recogniser {
     }
     // The first quarter of a second of any voice sounds like "Mm-hmm" to it.
     let text = words.map(\.word).joined(separator: " ")
-    if !final, kept.isEmpty, voice(now) < 0.5, QuickRecogniser.hum.contains(text.lowercased().filter { $0.isLetter }) { return "" }
+    if !final, kept.isEmpty, QuickRecogniser.voice(now[...]) < 0.5, QuickRecogniser.hum.contains(text.lowercased().filter { $0.isLetter }) { return "" }
     return SpeechGate.join(kept, text)
   }
   private static let hum: Set<String> = ["mmhmm", "hmm", "mm", "mhm", "yeah", "ohyeah", "oh", "uh", "um", "really", "huh", "ah", "uhhuh", "ooh", "okay", "yep", "the", "i"]
-  private func voice(_ now: [Float]) -> Double {
+  private static func voice(_ now: ArraySlice<Float>, above least: Float = 0.0002) -> Double {
     var loud = 0
-    for from in stride(from: 0, to: now.count - 160, by: 160) { var sum: Float = 0; for index in from..<from + 160 { sum += now[index] * now[index] }; if sum / 160 > 0.0002 { loud += 1 } }
+    for from in stride(from: now.startIndex, to: now.endIndex - 160, by: 160) { var sum: Float = 0; for index in from..<from + 160 { sum += now[index] * now[index] }; if sum / 160 > least { loud += 1 } }
     return Double(loud) * 0.01
   }
   // While it goes on, a full stop at the end is only a guess.
   private static func live(_ text: String) -> String { var out = text; while let last = out.last, ".?!,".contains(last) { out.removeLast() }; return out }
 
+  // The last reading has all of the sentence as a rule, because the pause after it was read as well. One more
+  // would only take time, on a busy Mac a second or two.
   func finish() async -> String {
     let now: [Float] = lock.withLock { over = true; return sound }
     guard now.count > 1600 else { return newest }
+    func covers(_ count: Int) -> Bool { count > 0 && QuickRecogniser.voice(now[min(count, now.count)...], above: 0.00003) < 0.02 }
+    while true {
+      let (had, has, text) = lock.withLock { (read, reading, newest) }
+      if has == 0, covers(had), !text.isEmpty { return text }
+      guard covers(has) else { break }
+      try? await Task.sleep(nanoseconds: 4_000_000)
+    }
     return await withCheckedContinuation { done in
       QuickEars.shared.read(now) { words in
         self.lock.lock()

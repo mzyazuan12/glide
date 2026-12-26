@@ -19,7 +19,7 @@ const { createModel } = require("./model");
 const { findAgents } = require("./agents");
 const { LiveTasks } = require("./tasks");
 
-const EARLY_WORDS = 3;      // words of a spoken task before the screen is made ready for it
+const EARLY_WORDS = 2;      // words of a spoken task before the screen is made ready for it
 const PAUSE_MS = 420;       // quiet this long after a word: the sentence is over
 const NOTHING_MS = 900;     // voice mode: no word after so long, then it was a noise or a film
 const UNFINISHED_MS = 1500; // more patience when it clearly goes on
@@ -38,28 +38,35 @@ const joined = (a, b) => (a && b && !/\s$/.test(a) && !/^\s/.test(b) && /[\p{Scr
 
 const KEY_NAMES = { cmd: "⌘", command: "⌘", shift: "⇧", alt: "⌥", option: "⌥", opt: "⌥", ctrl: "⌃", control: "⌃", return: "↩", enter: "↩", tab: "⇥", escape: "esc", esc: "esc", delete: "⌫", backspace: "⌫", space: "space", up: "↑", down: "↓", left: "←", right: "→" };
 
-// What a command line does, in words a person would use. "" for lines that
-// change nothing on screen.
-function stepText(line) {
-  const text = String(line || "").trim();
-  const [, op = "", rest = ""] = /^(\S+)\s*(.*)$/s.exec(text) || [];
-  const words = rest.replace(/\s+/g, " ").trim();
-  const short = words.length > 44 ? `${words.slice(0, 43).trimEnd()}…` : words;
-  switch (op.toLowerCase()) {
-    case "click": return /\bright\b/.test(rest) ? "Right-click" : /\bx2\b/.test(rest) ? "Double-click" : "Click";
-    case "double": return "Double-click";
-    case "drag": return "Drag";
-    case "scroll": return "Scroll";
-    case "text": case "paste": return words ? `Type “${short.replace(/^" ?(.*?) ?"$/, "$1")}”` : "Type";
-    case "replace": case "select": { const [, old] = /^["“]((?:[^"“”\\]|\\.){1,40})/.exec(words) || []; return old ? `${op.toLowerCase() === "select" ? "Select" : "Change"} “${old}”` : ""; }
-    case "menu": return words ? `Choose ${short.replace(/["“”]/g, "")}` : "";
-    case "copy": return "Copy";
-    case "open": return words ? `Open ${short}` : "Open";
-    case "start": return `Start ${short}`;
-    case "file": return words ? `Find ${short}` : "";
-    case "key": case "hold": return `Press ${words.split(" ")[0].split("+").map((key) => KEY_NAMES[key.toLowerCase()] || key.toUpperCase()).join("")}`;
-    case "read": case "inspect": case "peek": return "Look closer";
-    case "wait": case "sleep": return "Wait";
+// What a command does, in words for the person who watches. "" for what they need not know.
+// name: what stands on the thing that is clicked.
+function stepText(command, name = command.words) {
+  const short = (text, most = 28) => { const words = String(text || "").replace(/\s+/g, " ").trim(); return words.length > most ? `${words.slice(0, most - 1).trimEnd()}…` : words; };
+  const quoted = (verb, text) => (short(text) ? `${verb} “${short(text)}”` : verb), site = (url) => url.replace(/^https?:\/\/(?:www\.)?/i, "").split(/[/?#]/)[0];
+  const press = [...(command.mods || []), command.key].filter(Boolean).map((key) => KEY_NAMES[key] || key.toUpperCase()).join("");
+  switch (command.op) {
+    case "click": return `${command.button === "right" ? "Right-clicking" : command.count === 2 ? "Double-clicking" : "Clicking"} ${short(name)}`.trim();
+    case "drag": return "Dragging";
+    case "stroke": return "Drawing";
+    case "scroll": return "Scrolling";
+    case "text": case "paste": return quoted("Typing", command.text);
+    case "replace": return quoted("Changing", command.old);
+    case "select": return quoted("Selecting", command.old);
+    case "menu": return `Choosing ${short(command.name.split(">").at(-1))}`;
+    case "copy": return "Copying";
+    case "open": return `Opening ${short(command.file ? path.basename(command.file) : command.url ? site(command.url) : command.name)}`;
+    case "quit": return `Quitting ${short(command.name)}`;
+    case "run": case "start": return "Running a command";
+    case "file": return `Finding ${short(command.words)}`;
+    case "fetch": return `Reading ${short(site(command.url))}`;
+    case "read": case "inspect": case "peek": return "Looking closer";
+    case "key": return press === "⌘V" ? "Pasting" : press === "⌘C" ? "Copying" : `Pressing ${press}`;
+    case "hold": return `Holding ${press}`;
+    case "window": return "Moving the window";
+    case "sound": return "Changing the sound";
+    case "waitFor": return quoted("Waiting for", command.words);
+    case "waitClick": return "Waiting for your click";
+    case "sleep": case "waitUntil": return "Waiting";
     default: return "";
   }
 }
@@ -78,6 +85,8 @@ class Bar {
     this.listening = false; // the run started before the user had finished talking
     this.spoken = false;    // the task was said, not typed
     this.typed = [];        // what the run has typed into apps
+    this.doing = null;      // the command that is being carried out
+    this.step = "";         // and how that is called
     this.kept = "";         // sentences that are closed and wait for the rest
     this.guess = "";        // the sentence that is being said
     this.talking = false;
@@ -86,7 +95,6 @@ class Bar {
     this.busy = false;      // or somebody is in a call: nothing of that is for Glide
     this.hidden = "";       // words the model has not taken on yet: nobody sees that it thinks about them
     this.asking = false;    // the model has put a question to the user
-    this.approving = false; // a card asks whether a click may go
     this.closing = false;   // the app was asked for the final words
     this.after = null;      // { text, options } or { undo }: what came when the run was over already
     this.timer = null;
@@ -176,7 +184,7 @@ class Bar {
   #early() {
     const { words } = this, quiet = !this.talking && !isUnfinished(words), how = quiet ? { quiet } : undefined;
     if (this.listening) this.host.hear(words, how);
-    else if (!this.running && !this.playing && !this.busy && !isStop(words) && (wordCount(words) >= EARLY_WORDS || quiet && !isFiller(words))) this.#run(words, { listening: true, ...how, ...this.#heardOnly });
+    else if (!this.running && !this.playing && !this.busy && !isStop(words) && !isFiller(words) && (quiet || wordCount(words) >= EARLY_WORDS)) this.#run(words, { listening: true, ...how, ...this.#heardOnly });
   }
 
   // The final words of the sentence.
@@ -199,7 +207,7 @@ class Bar {
 
   #spoken(words) {
     const how = { spoken: true, ...this.#heardOnly };
-    if (this.approving && !this.playing && this.host.allow(words)) return;
+    if (this.running && !this.playing && this.host.allow(words, how)) return;
     if (this.asking && !/^(?:stop|cancel)/i.test(words)) { this.#answer(words, how); return; }
     if (isStop(words)) { this.#stop(); this.send({ type: "clear" }); return; }
     if (this.listening) {
@@ -223,7 +231,7 @@ class Bar {
 
   #change(text, options) {
     if (this.host.steer(text, options) === false) this.#later(text, options);
-    else if (!options?.overheard) this.send({ type: "state", state: "running", change: text });
+    else if (!options?.overheard) this.send({ type: "state", state: "running", change: text, spoken: options?.spoken === true });
   }
 
   // The work is over and only being tidied up: this is the next task.
@@ -232,7 +240,7 @@ class Bar {
   #answer(text, options) {
     this.asking = false;
     this.host.steer(text, options);
-    this.send({ type: "state", state: "running", answer: text });
+    this.send({ type: "state", state: "running", answer: text, spoken: options?.spoken === true });
   }
 
   #submit(value, { later }) {
@@ -240,6 +248,7 @@ class Bar {
     if (!text) { if (this.running) this.host.compose(false); return; }
     this.#reset();
     if (this.asking) { this.#answer(text); return; }
+    if (this.running && this.host.allow(text)) return;
     if (this.running && !this.listening) {
       if (isStop(text)) this.#stop();
       else if (!later) this.#change(text);
@@ -276,7 +285,7 @@ class Bar {
     if (overheard) this.hidden = task; else this.#show(task);
     let result;
     try { result = await run; } catch (error) { result = { status: "error", summary: String(error?.message || error) }; }
-    this.running = this.listening = this.asking = this.approving = false;
+    this.running = this.listening = this.asking = false;
     const unseen = this.hidden && ["ignored", "stopped"].includes(result.status);
     this.hidden = "";
     this.send(unseen ? { type: "clear" } : {
@@ -294,24 +303,25 @@ class Bar {
   }
 
   #event(event) {
-    if (this.approving && ["action", "say", "question"].includes(event.type)) this.approving = false;
     if (event.type === "taken_on") { if (this.hidden) this.#show(this.hidden); }
     else if (event.type === "cursor") this.send(event.fly == null ? { type: "cursor", x: event.x, y: event.y, press: event.press } : { type: "cursor", x: event.x, y: event.y, fly: event.fly });
     else if (event.type === "marks_gone") this.send({ type: "marks" });
+    else if (event.type === "doing") this.#step(this.step = stepText(this.doing = event.command));
+    else if (event.type === "target") { if (this.doing?.op === "click" && !this.doing.words) this.#step(this.step = stepText(this.doing, event.name)); }
     else if (event.type === "action") {
-      const text = event.ok ? stepText(event.line) : "", typed = event.ok && /^(?:text|paste)\s+(.+)$/s.exec(event.line || "");
+      const typed = event.ok && /^(?:text|paste)\s+(.+)$/s.exec(event.line || "");
       if (typed && this.typed.length < 8) this.typed.push(typed[1].slice(0, 2000));
-      if (text) this.send({ type: "step", text });
     }
     else if (event.type === "say") this.send({ type: "said", text: event.text, ...(event.answer ? { answer: true } : {}) });
     else if (event.type === "answer") this.send({ type: "answer", text: event.text });
     else if (event.type === "self") this.send({ type: "set", name: event.name, value: event.value });
     else if (event.type === "question") { this.asking = true; this.send({ type: "state", state: "question", text: event.text, choices: event.choices }); }
-    else if (event.type === "status" && event.status === "answered") { if (this.asking) { this.asking = false; this.send({ type: "state", state: "running" }); } }
+    else if (event.type === "status" && event.status === "answered") { this.asking = false; this.send({ type: "state", state: "running" }); this.#step(this.step); }
     else if (event.type === "tasks") this.send({ type: "tasks", waiting: event.tasks.filter((task) => task.state === "queued").map((task) => task.title) });
-    else if (event.type === "status" && event.status === "approval") { this.approving = true; this.send({ type: "state", state: "asking", text: event.message }); }
-    else if (event.type === "status" && ["review", "queued", "next_task", "work", "recording_failed"].includes(event.status)) this.send({ type: "step", text: event.message });
+    else if (event.type === "status" && event.status === "approval") this.send({ type: "state", state: "asking", text: event.message });
+    else if (event.type === "status" && ["queued", "next_task", "work", "recording_failed"].includes(event.status)) this.#step(event.message);
   }
+  #step(text) { if (text) this.send({ type: "step", text }); }
 
   dispose() { this.#reset(); this.host?.dispose(); this.host = null; }
 }

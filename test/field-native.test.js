@@ -1,12 +1,12 @@
 "use strict";
 // The real helper reads and selects in the text field of a small app of its own (fixtures/field/main.m),
 // which lies off the screen and is never brought to the front. No key and no click is sent.
-const assert = require("node:assert/strict"), test = require("node:test"), fs = require("node:fs"), os = require("node:os"), path = require("node:path"), readline = require("node:readline");
+const assert = require("node:assert/strict"), test = require("node:test"), fs = require("node:fs"), http = require("node:http"), os = require("node:os"), path = require("node:path"), readline = require("node:readline");
 const { execFileSync, spawn } = require("node:child_process");
 const root = path.join(__dirname, "..");
 
 test("the helper tells all that stands in a field, and selects exactly the piece it is asked for", { skip: process.platform !== "darwin", timeout: 120000 }, async (t) => {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "glide-field-")), started = [];
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "glide-field-")), started = []; let slow = null;
   try {
     const build = fs.readFileSync(path.join(root, "build.sh"), "utf8"), libraries = /livedesk\.m" \\\n([\s\S]*?) \\\n\s+-o/.exec(build)[1].replaceAll("\\\n", " ").trim().split(/\s+/);
     execFileSync("xcrun", ["clang", "-fobjc-arc", "-fmodules", "-O2", path.join(root, "native/livedesk.m"), ...libraries, "-o", path.join(folder, "livedesk")]);
@@ -36,7 +36,20 @@ test("the helper tells all that stands in a field, and selects exactly the piece
     for (let tries = 0; tries < 100 && !(web.elements?.length >= 3); tries += 1) { await new Promise((resolve) => setTimeout(resolve, 100)); web = await raw({ op: "tree", pid: shop.pid }); }
     assert.equal(web.page?.url, "https://shop.example/a?b=1"); assert.deepEqual([web.page.frame.w, web.page.frame.h], [500, 400]);
     assert.deepEqual(web.elements.map(({ label, search }) => [label, Boolean(search)]), [["Your e-mail", false], ["", true], ["Find lamps", false]]);
+    assert.deepEqual(await raw({ op: "page", pid: shop.pid }).then(({ ok, url, loaded }) => ({ ok, url, loaded })), { ok: true, url: "https://shop.example/a?b=1", loaded: true });
+    assert.equal((await raw({ op: "page", pid: app.pid })).code, "no_page", "a window without a page");
+
+    // One that takes its time has not loaded before its first word has come, nor before its last.
+    let over = 0;
+    const begin = (answer) => { answer.writeHead(200, { "content-type": "text/html" }); answer.write(`<h1>Begun</h1>${" ".repeat(4000)}`); };
+    const end = (answer) => { over = Date.now(); answer.end("<p>Over</p>"); };
+    slow = http.createServer((_request, answer) => { setTimeout(begin, 1000, answer); setTimeout(end, 2500, answer); });
+    await new Promise((resolve) => slow.listen(0, "127.0.0.1", resolve));
+    const late = await open(`http://127.0.0.1:${slow.address().port}/late`, "page"); let page = {}, meanwhile = 0;
+    for (const end = Date.now() + 8000; Date.now() < end && !page.loaded; await new Promise((resolve) => setTimeout(resolve, 40))) { page = await raw({ op: "page", pid: late.pid }); if (!page.loaded) meanwhile += 1; }
+    assert.ok(page.loaded && over, JSON.stringify(page)); assert.match(page.url, /\/late$/); assert.ok(meanwhile > 5, `${meanwhile} times it was not there yet`);
   } finally {
+    slow?.close();
     for (const child of started) child.kill();
     fs.rmSync(folder, { recursive: true, force: true });
   }

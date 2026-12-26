@@ -34,7 +34,7 @@ const SOUND = {
 const soundOf = (name) => { const level = /^volume_(\d{1,3})%?$/.exec(name); return level ? { op: "volume", set: Math.min(100, Number(level[1])) } : SOUND[name]; };
 
 const GRAMMAR_HELP = [
-  "open NAME             an app, a web address, a file, a folder: open Notes, open youtube.com, open ~/Downloads. An address opens a new tab by itself, so no cmd+t before it; add in NAME for another browser",
+  "open NAME             an app, a web address, a file, a folder: open Calendar, open example.com/page, open ~/Downloads. An address opens a new tab by itself, so no cmd+t before it; add in NAME for another browser",
   "click X,Y [\"WORDS\"] [right|middle] [x2|x3] [shift|cmd|alt|ctrl]   WORDS are the words on it, copied from the picture, whenever it has any: the click then lands on them even when X,Y is a little off",
   "click \"WORDS\"         no place needed: Glide waits for those words and clicks them, so the next steps on a page or menu that is only just opening fit in this reply",
   "wait \"WORDS\"          goes on as soon as those words are on the screen, and comes back when nothing moves there any more. Better than sleep. Only for something slow, such as an upload, add the time: wait \"WORDS\" 15000",
@@ -55,6 +55,7 @@ const GRAMMAR_HELP = [
   "quit NAME             quits an app; quit NAME force when it hangs",
   `system NAME           a shortcut of macOS by name: ${SYSTEM_SHORTCUTS.slice(0, 9).join(", ")}…; also play, pause, next_track, previous_track, mute, unmute, volume_up, volume 30`,
   "run COMMAND           a Terminal command (zsh, home folder) without opening Terminal; what it prints comes with the next picture. The quickest way for files, folders and settings. rm moves to the Trash",
+  "offers NAME           what an app can be told by a script, without its window: for many things at once, or for what its window does not show. Then run osascript -e 'tell application \"NAME\" to …'",
   "start COMMAND         the same for a program that goes on by itself, in a Terminal window of its own: start cd ~/Desktop/shop && npm start",
   "file WORDS            finds a file by what the user calls it, and chooses it in an open window for choosing files. To give a site a file: click \"Upload\", then file holiday photo",
   "fetch ADDRESS         the words of a web page, read without opening it",
@@ -64,7 +65,7 @@ const GRAMMAR_HELP = [
   "sleep MS / wait until T   a fixed time, or until monotonic time T from the header",
   "point X,Y \"WORDS\" : TEXT   shows the user the thing at X,Y: your pointer flies there, outlines it and puts TEXT beside it. wait click goes on when they have clicked it",
   "label X,Y [COLOR] : TEXT / arrow X1,Y1 X2,Y2 / line / circle X,Y R / rect X1,Y1 X2,Y2 / arc X,Y R START END / polyline X,Y X,Y … / pen X,Y X,Y … / platter X1,Y1 X2,Y2   ink that only the user sees; with [COLOR], width N, fill COLOR, id NAME; label also size N, plain. erase [ID] takes it away",
-  "confirm MS X,Y LABEL  shows the user what you are about to do there, for MS ms, before you do it",
+  "confirm X,Y WHAT      shows the user what the next click there would do; they press Tab or Escape",
   "glide SETTING VALUE   changes Glide itself when the user asks: voice on|off (voice mode), follows, login on|off, color NAME, figure NAME, size small|medium|large, thinking low|medium|high, page NAME, update, restart, quit",
   "note TEXT             keeps something you will need later in the task: a name, a number, how far you are",
   "say TEXT              one short line to the user while you go on working",
@@ -72,7 +73,8 @@ const GRAMMAR_HELP = [
   "answer TEXT           the whole reply when only words were wanted",
   "done TEXT             everything that was asked for is finished: what you did, in one sentence",
   "fail TEXT             it cannot be done: why",
-  "ignore                what was Heard was not said to you",
+  "ignore                what was Heard was not said to you, or what was spoken holds nothing to do or to answer",
+  "rest                  only while they are STILL SPEAKING: what comes after it waits until they stop, and is dropped when they go on",
 ].join("\n").replace(/ {3,}/g, "  "); // the columns are for whoever reads this file
 
 // Only when the run has a task list behind it (tasks.js).
@@ -168,6 +170,9 @@ function tidy(line) {
 const wordsOf = (tokens) => tokens.join(" ").replace(/^(?:[:#-]|\/\/).*$/, "").replace(/^(?:(?:on|at|the|for)\s+)+/i, "").replace(/\s+(?:button|link|icon|tab|field|menu|checkbox|option)$/i, "").trim();
 
 const unknown = (verb) => ({ error: `Unknown command "${verb}". Commands: move, nudge, click, double, down, up, drag, stroke, scroll, key, hold, let, release, text, sleep, copy, paste, replace, select, open, window, menu, system, inspect, read, motion, point, label, arrow, circle, rect, arc, polyline, pen, platter, erase, look, note, say, done, fail.` });
+
+// "the Lamp app" and Lamp.app are both called Lamp.
+const appName = (text) => text.trim().replace(/^"(.*)"$/, "$1").replace(/(?<=\S)(?:\.|\s+)app$/i, "");
 
 function parseLine(line, { picture = null } = {}) {
   const text = String(line ?? "").replace(/\r$/, "");
@@ -361,10 +366,10 @@ function parseLine(line, { picture = null } = {}) {
       if (/^x-apple\.systempreferences:[\w.:?&=%-]+$/i.test(name)) return { kind: "action", op: "open", name, url: name };
       if (/^(?:~|\/)/.test(name) && name.length < 500) return { kind: "action", op: "open", name, file: name };
       if (!name || name.length > 80 || /^[-.~]|[\/:]/.test(name)) return { error: "open takes an app, a web address, a file or a settings page." };
-      return { kind: "action", op: "open", name };
+      return { kind: "action", op: "open", name: appName(name) };
     }
     case "quit": {
-      const [, name = "", force] = /^(.*?)(\s+force)?$/i.exec(restRaw.trim().replace(/^"(.*)"$/, "$1").replace(/\.app$/i, "")) || [];
+      const [, said = "", force] = /^(.*?)(\s+force)?$/i.exec(restRaw.trim()) || [], name = appName(said);
       return name && name.length < 80 && !/[\/:]/.test(name) ? { kind: "action", op: "quit", name, ...(force ? { force: true } : {}) } : { error: "quit takes the name of an app." };
     }
     case "glide": {
@@ -378,6 +383,10 @@ function parseLine(line, { picture = null } = {}) {
     case "run": case "start": {
       const command = restRaw.trim().replace(/^`+(.*?)`+$/, "$1");
       return command && command.length < 4000 ? { kind: "action", op: verb, command } : { error: `${verb} takes one command on one line.` };
+    }
+    case "offers": {
+      const name = appName(restRaw);
+      return name && name.length < 80 && !/[\/:]/.test(name) ? { kind: "action", op: "offers", name } : { error: "offers takes the name of an app." };
     }
     case "fetch":
       return /^\S{4,2000}$/.test(restRaw.trim()) ? { kind: "action", op: "fetch", url: restRaw.trim() } : { error: "fetch takes one web address." };
@@ -416,12 +425,8 @@ function parseLine(line, { picture = null } = {}) {
       return { kind: "action", op: "sleep", ms };
     }
     case "confirm": case "review": {
-      const ms = parseNumber(tokens[0]);
-      if (!(ms >= 500 && ms <= 15000)) return { error: "Use confirm MS X,Y LABEL with MS from 500 to 15000." };
-      const at = absolutePoint(tokens[1], picture, "confirm");
-      if (at.error) return at;
-      const label = restRaw.trim().replace(/^\S+\s+\S+\s*/, "").slice(0, 120);
-      return { kind: "action", op: "review", ms, point: at.point, label: label || "About to act here" };
+      const at = absolutePoint(tokens[0], picture, "confirm"), label = restRaw.trim().replace(/^\S+\s*/, "").slice(0, 120);
+      return at.error ? at : label ? { kind: "action", op: "review", point: at.point, label } : { error: "Use confirm X,Y WHAT: say what would happen." };
     }
     case "peek": {
       const index = parseNumber(tokens[0]);
@@ -455,6 +460,7 @@ function parseLine(line, { picture = null } = {}) {
       return text ? { kind: "ask", text: text.slice(0, 240), choices: choices.filter(Boolean).slice(0, 4).map((choice) => choice.slice(0, 60)) } : { error: "ask needs a question." };
     }
     case "ignore": return { kind: "ignore" };
+    case "rest": return restRaw.trim() ? unknown(verb) : { kind: "rest" };
     case "say": case "tell":
       return restRaw.trim() ? { kind: "say", text: restRaw.trim().slice(0, 400) } : { error: "say needs text." };
     case "answer":
@@ -468,7 +474,7 @@ function parseLine(line, { picture = null } = {}) {
   }
 }
 
-const VERBS = [...unknown("").error.replace(/^.*Commands: |\.$/g, "").split(", "), "type", "write", "press", "wait", "confirm", "run", "start", "file", "fetch", "quit", "copy", "ask"];
+const VERBS = [...unknown("").error.replace(/^.*Commands: |\.$/g, "").split(", "), "type", "write", "press", "wait", "confirm", "run", "start", "offers", "file", "fetch", "quit", "copy", "ask"];
 // The way of a stroke: the points themselves, or a round line through them
 // (Catmull-Rom), in steps short enough to look round.
 function strokePath(points, curve = false) {
@@ -642,6 +648,12 @@ function partialText(line) {
   return unescapeText(match[1].replace(/[\s\\]+$/, "")).slice(0, MAX_TEXT);
 }
 
+// The place of a click that is still being written, once it stands there.
+function partialPoint(line, options) {
+  const [start] = /^\s*(?:click|rightclick|double|doubleclick|dblclick)\s+\d+,\s?\d+(?=\s)/i.exec(String(line || "")) || [];
+  return start && parseLine(start, options).point || null;
+}
+
 module.exports = {
   VERBS,
   GRAMMAR_HELP,
@@ -651,4 +663,5 @@ module.exports = {
   moveDurationMs,
   strokePath,
   partialText,
+  partialPoint,
 };

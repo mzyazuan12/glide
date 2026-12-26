@@ -22,6 +22,6 @@ open Glide.app
 - **Short words, short comments.** Read the file you change first and write like it.
 - For something larger, open an issue first, so that nobody works for nothing.
 
-The pointers and the icon of the ready-made app are not in this repository. Your build shows a plain flat arrow; everything else is the same.
+The pointers of the ready-made app are not in this repository. Your build shows a plain flat arrow; everything else is the same.
 
 By sending a change you agree that it is published under the [MIT licence](LICENSE).

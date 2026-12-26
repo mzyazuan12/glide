@@ -43,7 +43,7 @@ function shell() {
   let tell;
   const note = (name, answer) => (...args) => { calls.push([name, ...args]); return answer; };
   const bar = new Bar({
-    createHost: (_message, onEvent) => { tell = onEvent; return { prewarm() {}, run: () => new Promise(() => {}), hear: note("hear"), steer: note("steer"), allow: note("allow", true), stop: note("stop"), dispose() {} }; },
+    createHost: (_message, onEvent) => { tell = onEvent; return { prewarm() {}, run: () => new Promise(() => {}), hear: note("hear"), steer: note("steer"), allow: (text) => note("allow", /^yes/i.test(text))(text), stop: note("stop"), dispose() {} }; },
     send: (message) => sent.push(message),
   });
   bar.receive({ type: "setup", model: "x:y" });
@@ -225,7 +225,7 @@ test("a yes that may come from a film allows nothing, one from the room does", a
   for (const playing of [true, false]) {
     const { bar, sent, calls, tell } = shell();
     bar.receive({ type: "submit", text: "Send the letter to Sam" });
-    tell({ type: "status", status: "approval", message: "Allow Glide to click \"Send\"?" });
+    tell({ type: "status", status: "approval", message: "Send?" });
     bar.receive({ type: "voice", on: true, open: true, playing });
     bar.receive({ type: "words", text: "Yes" });
     bar.receive({ type: "voice", on: false, open: true, playing });
@@ -274,11 +274,58 @@ test("undo works while it thinks about something it heard", async () => {
   bar.dispose();
 });
 
-test("without voice mode nothing changes: words are a task, and ignore does not end one", async () => {
-  const { bar, told, states, say, did } = room((text) => (did("click").length ? "done" : text.includes("skipped") || text.includes("left out") ? "click 1,1" : "ignore"), { listening: false });
-  say("Open the notes for me.");
+test("without voice mode words are a task, and those that hold nothing to do end without a word", async () => {
+  const { bar, sent, tasks, told, states, say, did } = room((text) => (text.includes("notes") ? "click 1,1\ndone" : "ignore"), { listening: false });
+  say("Blah blah the of a.");
   await until(() => states().includes("finished"));
-  assert.ok(!told[0].includes("Heard"));
+  assert.equal(sent.find(({ state }) => state === "finished").outcome, "ignored");
+  assert.deepEqual(tasks.list(), []);
+  assert.equal(did("click").length, 0);
+  say("Open the notes for me.");
+  await until(() => states().filter((state) => state === "finished").length === 2);
+  assert.ok(!told.some((text) => text.includes("Heard")));
+  assert.equal(did("click").length, 1);
+  bar.dispose();
+});
+
+test("words that hold nothing to do end without a word, also when the model looks once more before it says so", async () => {
+  const { bar, told, sent, states, say } = room(() => (told.filter((text) => !text.includes("STILL SPEAKING")).length > 1 ? "ignore" : "look"), { listening: false });
+  say("Blah blah the of a.");
+  await until(() => states().includes("finished"));
+  assert.equal(sent.find(({ state }) => state === "finished").outcome, "ignored");
+  bar.dispose();
+});
+
+test("what somebody else says instead of an answer does not end the task that asked", async () => {
+  const { bar, told, sent, states, say, did } = room((text) => (text.includes("The user answered") ? "ignore" : text.includes("left out") ? "click 7,7\ndone" : "ask Which Sam? | Miller | Jones"), { listening: false });
+  say("Write a letter to Sam.");
+  await until(() => states().includes("question"));
+  say("And then he was like whatever.");
+  await until(() => states().includes("finished"));
+  assert.ok(told.at(-1).includes("The task goes on"));
+  assert.equal(sent.find(({ state }) => state === "finished").outcome, "done");
+  assert.equal(did("click").length, 1);
+  bar.dispose();
+});
+
+test("an answer that finds nothing to do yet does not take on what was only heard", async () => {
+  const { bar, sent, tasks, states, say } = room((text) => (text.includes("Heard") && !text.includes("last reply") ? "rest" : "ignore"));
+  say("We should eat something before the film starts.");
+  await until(() => sent.some(({ type }) => type === "clear"));
+  assert.deepEqual(states(), []);
+  assert.deepEqual(tasks.list(), []);
+  bar.dispose();
+});
+
+test("what somebody else says while a spoken task has only begun is ignored, and the task goes on", async () => {
+  const { bar, told, sent, states, say, did } = room(async (text, signal) => { if (!text.includes("Heard just now")) await until(() => signal.aborted); return "ignore\nclick 7,7\ndone Opened."; });
+  say("Please open the notes.");
+  await until(() => told.length && !bar.listening);
+  bar.receive({ type: "submit", text: "the ones from Monday" }); // it is a task now, with nothing done yet
+  await until(() => states().includes("running"));
+  say("And then he was like whatever.");
+  await until(() => states().includes("finished"));
+  assert.equal(sent.find(({ state }) => state === "finished").outcome, "done");
   assert.equal(did("click").length, 1);
   bar.dispose();
 });

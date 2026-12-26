@@ -70,10 +70,11 @@ function toAnthropic(messages) {
 }
 
 // Live control answers from what it sees; Claude models that think by default
-// are asked not to, where they allow it. Null: leave the request as it is.
-function withoutThinking(model) {
-  if (/^claude-sonnet-5-5/.test(model)) return { type: "between_tools" };
-  return /^claude-(haiku-5-5|sonnet-5(?!-5)|opus-5(?!-5))/.test(model) ? { type: "disabled" } : null;
+// are asked not to, and those that refuse that, to think as little as they can.
+function littleThinking(model) {
+  if (/^claude-sonnet-5-5/.test(model)) return { thinking: { type: "between_tools" } };
+  if (/^claude-(haiku-5-5|(sonnet|opus)-5(?!-\d\b))/.test(model)) return { thinking: { type: "disabled" } };
+  return /^claude-[a-z]+-[5-9]/.test(model) ? { output_config: { effort: "low" } } : {};
 }
 
 // The two refusals that only the user can put right are told in plain words, the others as the service said them.
@@ -101,13 +102,11 @@ function createModel({ spec, apiKey = "", baseUrl = "", fetchImpl = globalThis.f
     if (provider === "anthropic") {
       headers = { ...headers, "x-api-key": key, "anthropic-version": "2023-06-01" };
       // Newer Claude models reject temperature; their default is fine here.
-      body = { model, max_tokens: maxTokens, stream: true, ...toAnthropic(messages) };
+      body = { model, max_tokens: maxTokens, stream: true, ...toAnthropic(messages), ...littleThinking(model) };
       // The rules and all that was said before are the same in the next reply: kept there, they are read faster and cost a tenth.
       const kept = { cache_control: { type: "ephemeral" } }, last = body.messages.at(-1);
       if (body.system) body.system = [{ type: "text", text: body.system, ...kept }];
       if (Array.isArray(last?.content) && last.content.length) Object.assign(last.content.at(-1), kept);
-      const quiet = withoutThinking(model);
-      if (quiet) body.thinking = quiet;
     } else if (provider === "xai") {
       headers.Authorization = "Bearer " + key;
       const input = messages.map(({ role, content }) => ({
@@ -146,4 +145,4 @@ function createModel({ spec, apiKey = "", baseUrl = "", fetchImpl = globalThis.f
   return { stream, warm, provider, model, pace: [] };
 }
 
-module.exports = { createModel, parseModelSpec, withoutThinking, PRESETS };
+module.exports = { createModel, parseModelSpec, PRESETS };

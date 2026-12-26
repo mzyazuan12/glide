@@ -39,6 +39,14 @@ class Desk extends EventEmitter {
   async clipboard() { return { ok: true, count: this.board.count, text: this.board.text, length: this.board.text.length, types: ["text"] }; }
   async openApp(name) { this.requests.push({ op: "open", name }); return this.onOpen?.(name) || { ok: true, app: name }; }
   async paste(text) { this.requests.push({ op: "paste", text }); return { ok: true, t: ++this.clock }; }
+  // The card, as the helper shows it: it waits for a yes or a no, and what comes of nobody answering depends on what it is.
+  review(card) {
+    this.requests.push({ op: "review", ...card });
+    return new Promise((done) => {
+      this.decide = async (yes) => done(yes ? { ok: true, result: "continue" } : { ok: false, code: "review_cancelled" });
+      setTimeout(done, card.ms, card.approve ? { ok: false, code: "not_approved" } : { ok: true, result: "elapsed" });
+    });
+  }
   toPoint(x, y) { return { x, y }; } toPicture(point) { return point; } pointsPerPixel() { return 1; }
   did(...ops) { return this.requests.filter(({ op }) => ops.includes(op)); }
 }
@@ -104,6 +112,12 @@ test("words before the first command are a thought: the commands run, and nothin
   assert.equal((await session(desk, model).run({ task: "copy the code" })).summary, "copied");
   assert.equal(desk.did("click").length, 1);
   assert.equal(model.calls.length, 1);
+});
+
+test("an answer that begins with the word rest is an answer", async () => {
+  const said = "Rest is the most important thing.";
+  const result = await session(new Desk(), brain([said, said])).run({ task: "how do I get over a cold" });
+  assert.equal(result.summary, said);
 });
 
 test("a question in the middle of the work is answered, and the work goes on", async () => {
@@ -184,9 +198,9 @@ test("what is finished in a sentence is done while the sentence goes on", async 
     "text neural networks\ndone there",
   ]);
   const live = session(desk, model, { tasks });
-  const run = live.run({ task: "open YouTube", listening: true });
+  const run = live.run({ task: "open", listening: true });
   await wait(40);
-  assert.equal(model.calls.length, 0, "nothing in there is finished yet");
+  assert.equal(model.calls.length, 0, "one word is no order yet");
   live.hear("open YouTube and then go to");
   await until(() => desk.did("address").length === 1);
   await until(() => model.calls.length === 2);
@@ -215,6 +229,196 @@ test("the next question goes off as soon as the screen has reacted, not after th
   assert.ok(asked - clicked < 400, `${asked - clicked} ms after the click`);
 });
 
+test("a page that still loads is waited for, and the model is asked once it is there", async () => {
+  // What a browser says about itself, one answer after the other; the last one stays.
+  const none = { ok: false, code: "no_page", pid: 7 }, at = (url, loaded = true) => ({ ok: true, url, loaded, pid: 7 });
+  const run = async (says, { reply = "open site.test/a\nlook", options = {}, before = at("https://old.test/") } = {}) => {
+    const desk = new Desk(), left = [...says];
+    let asked = 0, acted = false;
+    const { request } = desk;
+    desk.request = async function (payload) { if (["address", "click"].includes(payload.op)) acted = true; return request.call(this, payload); };
+    desk.page = async () => { if (!acted) return before; asked += 1; return left.length > 1 ? left.shift() : left[0]; };
+    const model = brain([reply, () => (async function* () { done = left.length; yield { text: "done there\n" }; })()]);
+    let done = -1;
+    const begun = Date.now();
+    await session(desk, model, { options }).run({ task: "open it" });
+    return { left: done, asked, ms: Date.now() - begun };
+  };
+  // The old page, then none, then one that loads, then the new one.
+  assert.equal((await run([at("https://old.test/"), none, at("https://site.test/a", false), at("https://site.test/a")])).left, 1);
+  // A new window: until the first word of its page has come, it has one without an address.
+  assert.equal((await run([at("", false), at("", false), at("https://site.test/a", false), at("https://site.test/a")])).left, 1);
+  // The same address once more: it has been away in between.
+  assert.equal((await run([at("https://old.test/"), none, at("https://old.test/")])).left, 1);
+  // A link that is clicked; and a click that leads nowhere costs one look.
+  assert.equal((await run([none, at("https://site.test/b", false), at("https://site.test/b")], { reply: "click 5,5\nlook" })).left, 1);
+  assert.equal((await run([at("https://old.test/")], { reply: "click 5,5\nlook" })).asked, 2, "after the click, and with the picture for the next question");
+  // Another app came to the front, and a page that never ends: nobody waits for long.
+  assert.ok((await run([{ ...none, pid: 8 }], { reply: "click 5,5\nlook" })).ms < 400);
+  assert.ok((await run([at("https://site.test/a", false)], { options: { loadMs: 200 } })).ms < 900);
+  // An app without pages, and a helper that knows nothing of them.
+  assert.ok((await run([none], { reply: "click 5,5\nlook", before: none })).ms < 400);
+  assert.ok((await run([{ ok: false, code: "unknown_op" }], { before: { ok: false, code: "unknown_op" } })).ms < 400);
+  // The very page that is in front, back again before anybody could see it gone.
+  const same = await run([at("https://www.site.test/a/")], { before: at("https://www.site.test/a/") });
+  assert.ok(same.ms > 400 && same.ms < 1200, `${same.ms} ms`);
+});
+
+test("a page that never finishes loading is waited for once, not before every question", async () => {
+  for (const url of ["https://site.test/a", ""]) {
+    const desk = new Desk(), model = brain(["open site.test/a", "click 5,5", "click 6,6", "click 7,7", "done there"]), begun = Date.now();
+    desk.page = async () => ({ ok: true, url, loaded: false, pid: 7 });
+    await session(desk, model, { options: { loadMs: 400 } }).run({ task: "open it" });
+    assert.ok(Date.now() - begun < 1100, `${Date.now() - begun} ms`);
+  }
+});
+
+test("a command whose answer got lost may have been carried out: it is not simply done again", async () => {
+  for (const code of ["timeout", "helper_exited"]) {
+    const desk = new Desk(), model = brain(["key cmd+w\nkey cmd+w", "key cmd+w", "done closed"]);
+    desk.onRequest = async ({ op }) => (op === "key" ? { ok: false, code, error: "key did not finish in time." } : null);
+    assert.equal((await session(desk, model).run({ task: "close this tab" })).summary, "closed");
+    assert.equal(desk.did("key").length, 1, "the screen has changed since: it did go through");
+    assert.match(model.told[1], /nobody knows whether it went through/);
+    assert.match(model.told[2], /has changed since/);
+  }
+  // The screen shows that nothing came of it, or the model insists: then it goes.
+  for (const still of [true, false]) {
+    const desk = new Desk(), model = brain(["key cmd+w", ...(still ? [] : ["key cmd+w"]), "key cmd+w", "done closed"]);
+    if (still) desk.changedBetween = () => null;
+    desk.onRequest = async ({ op }) => (op === "key" && desk.did("key").length === 1 ? { ok: false, code: "timeout", error: "late" } : null);
+    await session(desk, model).run({ task: "close this tab" });
+    assert.equal(desk.did("key").length, 2);
+  }
+  // What only looks can be asked again at once.
+  const desk = new Desk(), model = brain(["run ls", "done"]);
+  desk.onRequest = async ({ op }) => (op === "sleep" ? { ok: false, code: "timeout", error: "late" } : null);
+  await session(desk, model, { options: { terminal: "off" } }).run({ task: "look" });
+  assert.doesNotMatch(model.told[1], /nobody knows/);
+});
+
+// A window with a field to search in and a list under it.
+const searching = () => {
+  const desk = new Desk(), box = { x: 100, y: 20, w: 300, h: 30 }, shop = { list: ["old lamp", "red lamp"], typed: "" };
+  desk.focus = async () => ({ ok: true, app: "Shop", window: "w", focused: { role: "AXTextField", frame: box } });
+  desk.tree = async () => ({ ok: true, app: "Shop", elements: [{ role: "TextField", label: "Search", value: shop.typed, frame: box }, ...shop.list.map((label, index) => ({ role: "Link", label, frame: { x: 100, y: 100 + index * 40, w: 200, h: 20 } }))] });
+  let spots = [];
+  desk.show = (spot) => { spots.push({ seq: desk.frame.seq + 1, spot }); desk.frame = { ...desk.frame, seq: desk.frame.seq + 1, t: ++desk.clock, receivedAt: Date.now() }; };
+  desk.changedBetween = (from, to) => spots.filter(({ seq }) => seq > from && seq <= to).reduce((all, { spot }) => (all ? { x: Math.min(all.x, spot.x), y: Math.min(all.y, spot.y), w: Math.max(all.x + all.w, spot.x + spot.w) - Math.min(all.x, spot.x), h: Math.max(all.y + all.h, spot.y + spot.h) - Math.min(all.y, spot.y) } : spot), null);
+  desk.moves = false;
+  return Object.assign(desk, { box, shop });
+};
+
+test("words that Glide has typed into a search are no sign that something was found", async () => {
+  const desk = searching(), model = brain(["text blue lamp\\n\nwait \"blue lamp\" 3000\nclick \"blue lamp\"\ndone opened"]);
+  desk.onRequest = async ({ op, text }) => {
+    if (op !== "text") return null;
+    desk.shop.typed = text.trim();
+    desk.show(desk.box);
+    setTimeout(() => { desk.shop.list = ["big blue lamp"]; desk.show({ x: 100, y: 100, w: 200, h: 60 }); }, 500);
+    return null;
+  };
+  await session(desk, model).run({ task: "open the blue lamp" });
+  assert.deepEqual(desk.did("move").slice(0, 1).map(({ y }) => y), [110], "the first of the new list, not the field");
+});
+
+test("after a search the model gets the picture with the new list, or is told that it may still be the old one", async () => {
+  const run = async (after) => {
+    const desk = searching(), model = brain(["text blue lamp\nkey enter\nlook", "done"]);
+    let listed = false;
+    desk.onRequest = async ({ op }) => {
+      if (op === "text") desk.show(desk.box);
+      if (op !== "key") return null;
+      setTimeout(() => desk.show({ ...desk.box, x: 90, w: 330 }), 20); // the field itself lights up
+      if (after) setTimeout(() => { listed = true; desk.show({ x: 100, y: 100, w: 200, h: 60 }); }, after);
+      return null;
+    };
+    let seen = null;
+    const { stream } = model;
+    model.stream = async function* (args) { if (model.calls.length === 1) seen = listed; yield* stream.call(model, args); };
+    await session(desk, model).run({ task: "find the blue lamp" });
+    return { seen, told: model.told[1] };
+  };
+  const found = await run(600);
+  assert.equal(found.seen, true);
+  assert.doesNotMatch(found.told, /from before/);
+  assert.match((await run(0)).told, /still be from before/);
+});
+
+test("a Return that ends a name or a cell is no search: nobody waits for a list", async () => {
+  for (const after of [{ role: "AXOutline", frame: { x: 90, y: 10, w: 320, h: 400 } }, { role: "AXTextField", frame: { x: 100, y: 50, w: 300, h: 30 } }]) {
+    const desk = searching(), model = brain(["text blue lamp\nkey enter\nlook", "done"]), { focus } = desk;
+    let ended = 0, asked = 0;
+    desk.focus = async () => (ended ? { ok: true, app: "Shop", focused: after } : focus());
+    desk.onRequest = async ({ op }) => { if (op === "key") { ended = Date.now(); desk.show(desk.box); } return null; };
+    const { stream } = model;
+    model.stream = async function* (args) { if (model.calls.length === 1) asked = Date.now(); yield* stream.call(model, args); };
+    await session(desk, model).run({ task: "call it blue lamp" });
+    assert.ok(asked - ended < 500, `${asked - ended} ms`);
+    assert.doesNotMatch(model.told[1], /from before/);
+  }
+});
+
+test("a Return in another field than the one that was typed into last sends off nothing", async () => {
+  const desk = searching(), model = brain(["text blue lamp\nclick 120,300\nkey enter\nclick 120,150", "done"]), { focus } = desk;
+  desk.focus = async () => (desk.did("click").length ? { ok: true, app: "Shop", focused: { role: "AXTextArea", frame: { x: 100, y: 200, w: 300, h: 300 } } } : focus());
+  await session(desk, model).run({ task: "write it" });
+  assert.equal(desk.did("click").length, 2);
+});
+
+test("a field is clicked by its name, also when Glide has typed that word before", async () => {
+  const desk = searching(), model = brain(["text search the shop\nclick \"Search\"\ndone"]);
+  desk.onRequest = async ({ op, text }) => { if (op === "text") desk.shop.typed = text; return null; };
+  await session(desk, model).run({ task: "search" });
+  assert.deepEqual(desk.did("move").slice(0, 1).map(({ y }) => y), [35]);
+});
+
+test("a place from the old picture is not clicked once a search or an address has replaced what was there", async () => {
+  for (const [lead, says] of [["open site.test/a", /place is from before/], ["text blue lamp\nkey enter", /place is from before/]]) {
+    const desk = searching(), model = brain([`${lead}\nclick 120,110\nclick 120,150`, "done"]);
+    await session(desk, model).run({ task: "open the second one" });
+    assert.equal(desk.did("click").length, 0, lead);
+    assert.match(model.told[1], says);
+  }
+  // With its words it is looked for on the new one.
+  const desk = searching(), model = brain(["open site.test/a\nclick 120,500 \"red lamp\"\ndone"]);
+  await session(desk, model).run({ task: "open the red lamp" });
+  assert.deepEqual(desk.did("move").slice(0, 1).map(({ y }) => y), [150]);
+});
+
+test("while somebody speaks no page is waited for", async () => {
+  const desk = new Desk(), model = brain(["open site.test/a", "look", "done"]), live = session(desk, model, { options: { loadMs: 5000 } });
+  desk.page = async () => ({ ok: false, code: "no_page", pid: 7 });
+  const run = live.run({ task: "open the site and then", listening: true });
+  await until(() => desk.did("address").length === 1 && model.calls.length >= 2, 1000);
+  live.stop("stopped");
+  await run;
+});
+
+test("a look at a screen that stands still waits for something to happen, not for nothing", async () => {
+  const desk = new Desk(), model = brain(["look", "done seen"]), live = session(desk, model);
+  desk.moves = false;
+  const begun = Date.now();
+  setTimeout(() => { desk.moves = true; void desk.waitForFrame(); }, 250);
+  await live.run({ task: "wait for the parcel" });
+  const ms = Date.now() - begun;
+  assert.ok(ms > 200 && ms < 650, `${ms} ms`);
+});
+
+test("the result of a slow command ends that wait too", async () => {
+  const desk = new Desk(), model = brain(["look", "look", "done seen"]), live = session(desk, model);
+  desk.moves = false;
+  let came = 0, asked = 0;
+  const { stream } = model;
+  model.stream = async function* (args) {
+    if (model.calls.length === 1)setTimeout(() => { came = Date.now(); live.answer("run make: It worked."); }, 100);
+    if (came && !asked) asked = Date.now();
+    yield* stream.call(model, args);
+  };
+  await live.run({ task: "make it" });
+  assert.ok(came && asked - came < 1000, `${asked - came} ms`);
+});
+
 test("a pause that may be the end is used: the reply is written meanwhile and runs when the words are sure", async () => {
   const desk = new Desk(), model = brain(["click 7,7\ntext hello\ndone pressed"]);
   const live = session(desk, model);
@@ -241,7 +445,6 @@ test("somebody who goes on after a pause: nothing of what was written meanwhile 
   await wait(30);
   live.hear("press the button over there on the right");
   await until(() => model.calls.length === 2);
-  assert.match(model.told[1], /went on speaking.*nothing of/is);
   assert.match(model.told[1], /STILL SPEAKING/);
   live.hear("press the button over there on the right", { quiet: true });
   live.hear("press the button over there on the right", { final: true, spoken: true });
@@ -307,24 +510,95 @@ test("nothing is searched for with a word that may go on", async () => {
     ["text neural\\n", (desk) => desk.did("text").length],
     ["text neural\nkey enter", (desk) => desk.did("key").length],
   ]) {
-    const whole = reply.replace("neural", reply.startsWith("open") ? "neural+networks" : "neural networks");
-    const says = async function* (told) { for (const line of (/finished speaking: /.test(told) ? "done there" : /neural networks and/.test(told) ? sent(desk) ? "look" : whole : reply).split("\n")) yield { text: `${line}\n` }; };
+    const whole = reply.replace("neural", reply.startsWith("open") ? "neural+network+basics" : "neural network basics");
+    const says = async function* (told) { for (const line of (/finished speaking: /.test(told) ? "done there" : /neural network basics/.test(told) ? sent(desk) ? "look" : whole : reply).split("\n")) yield { text: `${line}\n` }; };
     const desk = new Desk(), model = brain([says]);
     const live = session(desk, model), run = live.run({ task: "open YouTube and search for neural", listening: true });
     await until(() => model.calls.length === 1);
     await wait(60);
     assert.equal(sent(desk), 0, reply);
-    // One word more may still belong to it: "networks for beginners".
-    live.hear("open YouTube and search for neural networks and");
+    // More may still belong to it: "basics for beginners".
+    live.hear("open YouTube and search for neural network basics");
     await until(() => model.calls.length === 2);
     await wait(60);
     assert.equal(sent(desk), 0, reply);
-    live.hear("open YouTube and search for neural networks and then open the");
-    await until(() => sent(desk) === 1);
     assert.match(model.told[1], /waits until the user has finished speaking/, reply);
-    live.hear("open YouTube and search for neural networks and then open the first one", { final: true });
+    // After another word the model knows, and nobody waits any longer.
+    live.hear("open YouTube and search for neural network basics and open the");
+    await until(() => sent(desk) === 1);
+    assert.equal(model.calls.length, 3, reply);
+    live.hear("open YouTube and search for neural network basics and open the first one", { final: true });
     await run;
   }
+});
+
+test("a word that was heard wrongly at first: what was written for it is not done", async () => {
+  // Recognisers guess, and take guesses back: "the third" is "the first" a moment later.
+  const says = async function* (told) { await wait(10); yield { text: /finished speaking: |New task: /.test(told) ? "click 9,1\ndone opened\n" : /open the third/.test(told) ? "click 9,3\n" : "look\n" }; };
+  for (const guesses of [["open the first"], ["open the third name", "open the first"], ["open their", "open the first"]]) {
+    const desk = new Desk(), model = brain([says]), live = session(desk, model);
+    const run = live.run({ task: "go to my mail and open the third", listening: true });
+    await until(() => model.calls.length === 1);
+    for (const guess of guesses) live.hear(`go to my mail and ${guess}`);
+    await wait(60);
+    assert.deepEqual(desk.did("move").map(({ y }) => y), [], guesses.join());
+    live.hear("go to my mail and open the first video", { final: true, spoken: true });
+    assert.equal((await run).summary, "opened");
+    assert.deepEqual(desk.did("move").map(({ y }) => y).slice(0, 1), [1], guesses.join());
+    assert.equal(desk.did("click").length, 1, guesses.join());
+  }
+});
+
+test("a click waits for the next word, or until the last one has stood for a moment, and goes without another question", async () => {
+  for (const next of ["Go to my mail, and open the third mail", ""]) {
+    const desk = new Desk(), model = brain(["click 9,3", "look", "done"]), live = session(desk, model, { options: { sureMs: next ? 60000 : 150 } });
+    const run = live.run({ task: "go to my mail and open the third", listening: true });
+    await until(() => model.calls.length === 1);
+    await wait(60);
+    assert.equal(desk.did("click").length, 0, "nobody knows yet whether that was the word");
+    if (next) live.hear(next);
+    await until(() => desk.did("click").length === 1);
+    live.hear("go to my mail and open the third mail", { final: true, spoken: true });
+    await run;
+    assert.equal(desk.did("click").length, 1);
+  }
+});
+
+test("what waits for the end of the sentence is done at its end, without asking again", async () => {
+  for (const [reply, op] of [["open site.test/find?q=neural+networks\nlook", "address"], ["text neural networks\\n\nlook", "text"], ["click 9,3\nlook", "click"]]) {
+    const desk = new Desk(), model = brain([reply, "done found"]), live = session(desk, model);
+    const run = live.run({ task: "search for neural networks", listening: true });
+    await until(() => model.calls.length === 1);
+    await wait(40);
+    assert.equal(desk.did(op).length, 0, reply);
+    live.hear("search for neural networks", { quiet: true });
+    await wait(20);
+    assert.equal(desk.did(op).length, 0, "a pause may be one in the middle");
+    live.hear("Search for neural networks.", { final: true, spoken: true });
+    assert.equal((await run).summary, "found");
+    assert.equal(desk.did(op).length, 1, reply);
+    assert.equal(model.calls.length, 2, "the second question is only whether anything is left");
+    assert.match(model.told[1], /1 command in/, reply);
+  }
+});
+
+test("half a search is not sent when the rest of it is the end of the sentence", async () => {
+  const desk = new Desk(), model = brain(["open site.test/find?q=neural\nlook", "open site.test/find?q=neural+networks\ndone found"]), live = session(desk, model);
+  const run = live.run({ task: "search for neural", listening: true });
+  await until(() => model.calls.length === 1);
+  live.hear("search for neural networks", { final: true, spoken: true });
+  await run;
+  assert.deepEqual(desk.did("address").map(({ url }) => url), ["https://site.test/find?q=neural+networks"]);
+});
+
+test("what was done for words that were heard wrongly is told, so that it can be put right", async () => {
+  const desk = new Desk(), model = brain(["open Numbers", "look", "open Notes\ndone"]), live = session(desk, model);
+  const run = live.run({ task: "please open Numbers and", listening: true });
+  await until(() => desk.did("open").length === 1 && model.calls.length >= 1);
+  live.hear("please open Notes and write");
+  live.hear("please open Notes and write", { final: true, spoken: true });
+  await run;
+  assert.ok(model.told.some((told) => /heard wrongly[^\n]*"please open Numbers and"/.test(told)));
 });
 
 test("the words it was told count, also those that came while the picture was on its way", async () => {
@@ -343,16 +617,16 @@ test("the words it was told count, also those that came while the picture was on
 });
 
 test("what was left out as talk in the room is no permission for a risky click", async () => {
-  const desk = new Desk(), shown = [];
+  const desk = new Desk();
   desk.axAt = async () => ({ ok: true, element: { role: "AXButton", title: "Send", frame: { x: 0, y: 0, w: 60, h: 20 }, appName: "Mail" } });
-  desk.review = async (what) => { shown.push(what.ms); return { ok: true }; };
   let live;
   desk.onRequest = async ({ op }) => { if (op === "text") live.steer("oh just send it", { spoken: true, overheard: "room" }); };
   const model = brain(["text Dear Sam", "ignore\nclick 5,5", "done"]);
-  live = session(desk, model, { options: { permission: "auto", reviewMs: 40, reviewAskedMs: 15 } });
+  live = session(desk, model, { options: { permission: "auto", approveMs: 20 } });
   await live.run({ task: "write to Sam" });
   assert.match(model.told[1], /Heard just now: "oh just send it"/);
-  assert.deepEqual(shown, [40], "the longer countdown, as for something nobody asked for");
+  assert.deepEqual(desk.did("review").map(({ approve }) => approve), [true], "their yes, as for something nobody asked for");
+  assert.equal(desk.did("click").length, 0);
 });
 
 test("nothing is sent before the sentence is over", async () => {
@@ -521,14 +795,62 @@ test("a request that fails loses nothing of what the model was to be told", asyn
   assert.equal(model.told[3].split("the code is 4411").length, 2, "and nothing comes twice");
 });
 
-test("a spoken yes to a question of Glide counts, a typed ok too, and a spoken ok does not", async () => {
-  for (const [reply, spoken, opened] of [["Yes.", true, 1], ["ok", false, 1], ["okay", true, 0], ["no", true, 0]]) {
-    const desk = new Desk(), long = `example.com/?q=${"secret".repeat(60)}`;
+test("a spoken yes to the card counts, a typed ok too, and a spoken ok does not", async () => {
+  for (const [reply, spoken, opened, taken = true] of [["Yes.", true, 1], ["ok", false, 1], ["okay", true, 0, false], ["no", true, 0]]) {
+    const desk = new Desk(), long = `example.com/?q=${"secret".repeat(60)}`, heard = [];
     let live;
-    live = session(desk, brain([`open ${long}\ndone`, "done"]), { options: { permission: "auto" }, onEvent: ({ type }) => { if (type === "question") setTimeout(() => live.steer(reply, { spoken }), 5); } });
+    live = session(desk, brain([`open ${long}\ndone`, "done"]), { options: { permission: "auto", approveMs: 200 }, onEvent: ({ status }) => { if (status === "approval") setTimeout(() => heard.push(live.allow(reply, { spoken })), 5); } });
     await live.run({ task: "open it" });
-    assert.equal(desk.did("address").length, opened, reply);
+    assert.deepEqual([heard, desk.did("address").length], [[taken], opened], reply);
+    assert.equal(live.allow("yes"), false, "nothing is asked any more");
   }
+});
+
+test("Ask waits for a yes each time, Auto only where nobody asked for it, Bypass never", async () => {
+  const button = { role: "AXButton", title: "Send", frame: { x: 0, y: 0, w: 60, h: 20 }, appName: "Mail" };
+  for (const [permission, task, card] of [["ask", "send it", true], ["auto", "send it", false], ["auto", "read it", true], ["bypass", "read it", null]]) {
+    const desk = new Desk();
+    desk.axAt = async () => ({ ok: true, element: button });
+    await session(desk, brain(["click 5,5\ndone", "done"]), { options: { permission, reviewMs: 20, approveMs: 20 } }).run({ task });
+    assert.deepEqual(desk.did("review").map(({ label, approve = false }) => [label, approve]), card == null ? [] : [["Send", card]], `${permission}: ${task}`);
+    assert.equal(desk.did("click").length, card ? 0 : 1, `${permission}: ${task}`);
+  }
+});
+
+test("a command that cannot be taken back is asked about like its button, by its name, its shortcut and its place", async () => {
+  for (const [line, op] of [["menu Message > Send", "menu"], ["key cmd+shift+d", "key"], ["confirm 5,5 Send it to everybody\nclick 5,5", "click"]]) for (const yes of [true, false]) {
+    const desk = new Desk(), { request } = desk, asked = [];
+    desk.request = async function (payload) { return payload.op === "menu" && payload.do === "list" ? { ok: true, app: "Mail", pid: 7, items: [{ u: -1, t: "Message" }, { u: 0, t: "Send", c: "D", m: 1 }] } : request.call(this, payload); };
+    const live = session(desk, brain([`${line}\ndone`, "done"]), { options: { permission: "ask" }, onEvent: ({ status, message }) => { if (status === "approval") { asked.push(message); setTimeout(() => live.allow(yes ? "yes" : "no"), 5); } } });
+    await live.run({ task: "send it" });
+    assert.equal(asked.length, 1, line);
+    assert.equal(desk.did(op).length, yes ? 1 : 0, `${line}: ${yes}`);
+  }
+});
+
+test("a yes counts only for what is still there", async () => {
+  for (const [later, clicked] of [["Send", 1], ["Send to all", 0]]) {
+    const desk = new Desk();
+    let title = "Send";
+    desk.axAt = async () => ({ ok: true, element: { role: "AXButton", title } });
+    const live = session(desk, brain(["click 5,5\ndone", "done"]), { options: { permission: "ask" }, onEvent: ({ status }) => { if (status === "approval") setTimeout(() => { title = later; live.allow("yes"); }, 5); } });
+    await live.run({ task: "send it" });
+    assert.equal(desk.did("click").length, clicked, later);
+  }
+});
+
+test("something else said to the card takes it away and changes the task", async () => {
+  const desk = new Desk();
+  desk.axAt = async (x) => ({ ok: true, element: { role: "AXButton", title: x < 50 ? "Send" : "Subject" } });
+  desk.cancel = () => desk.closeCard?.();
+  const { review } = desk;
+  desk.review = function (card) { return Promise.race([review.call(desk, card), new Promise((done) => { desk.closeCard = () => done({ ok: false, code: "cancelled" }); })]); };
+  const model = brain(["click 5,5\ndone sent", "click 90,5\ndone changed"]);
+  const live = session(desk, model, { options: { permission: "ask" }, onEvent: ({ status }) => { if (status === "approval") setTimeout(() => { assert.equal(live.allow("change the subject first", { spoken: true }), false); live.steer("change the subject first", { spoken: true }); }, 5); } });
+  const result = await live.run({ task: "send it" });
+  assert.equal(result.summary, "changed");
+  assert.match(model.told[1], /change the subject first/);
+  assert.deepEqual(desk.did("click").length, 1);
 });
 
 test("a shortcut that sends waits for the end of the sentence like the button does", async () => {
@@ -619,6 +941,11 @@ test("copy takes exactly the part between two places, says how the page goes on,
   assert.match(said.told[1], /goes on after "Ada": "how are you[\s\S]*Bo Lind/);
   assert.equal(early.did("open").length, 1);
   assert.equal(early.board.text, "Dear Ada,");
+  // A piece of a line is what was wanted, however much comes after it.
+  const piece = letter("AXWebArea");
+  await session(piece, brain(["copy \"how are\" to \"you?\"\nopen Notes\ndone"])).run({ task: "copy the question" });
+  assert.equal(piece.board.text, "how are you?");
+  assert.equal(piece.did("open").length, 1);
   assert.deepEqual(desk.did("key").map(({ key }) => key), ["a", "c"]);
   // Where one can write, nothing stays marked for the next key to replace.
   const field = letter("AXTextArea");

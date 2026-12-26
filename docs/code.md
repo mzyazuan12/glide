@@ -12,6 +12,7 @@ Which file does what. Back to the [front page](../README.md).
 | `native/app/QuickEars.swift` | hearing with NVIDIA's Parakeet: the download, the model, one sentence with it |
 | `native/app/TwoEars.swift` | one sentence from two recognisers |
 | `native/app/VoiceBar.swift` | the small bar of voice mode, and its switch |
+| `native/app/Look.swift` | what the windows are made of: colours, glass, signs and buttons |
 | `native/app/Echo.swift`, `Speakers.swift` | tells a voice in the room from what this Mac plays, by comparing how loud both are |
 | `native/app/Recording.swift` | which other apps use the microphone right now, such as a call |
 | `native/app/Leftovers.swift` | removes what an interrupted start left in the cache folder |
@@ -19,9 +20,9 @@ Which file does what. Back to the [front page](../README.md).
 | `native/app/Services.swift`, `VoiceSettings.swift` | speech services of your own, and answering aloud |
 | `src/bar.js` | connects the app to the engine |
 | `src/menus.js` | the menu bar of the app in front: its shortcuts for the model, its commands by name |
-| `src/shell.js`, `src/page.js`, `src/files.js`, `src/apps.js` | Terminal commands and what they may do, web pages, files and apps by their names |
+| `src/shell.js`, `src/page.js`, `src/files.js`, `src/apps.js`, `src/offers.js` | Terminal commands and what they may do, web pages, files and apps by their names, and what an app can be told by a script |
 | `native/livedesk.m` | the helper: watches the screen, reads what is written on it, moves the mouse, types, draws the marks |
-| `src/loop.js` | the one loop: a picture goes out, the model's lines come in, each runs as soon as it is complete |
+| `src/loop.js` | the one loop: a picture goes out, the model's lines come in, each runs as soon as it is complete, and what is new goes out again meanwhile |
 | `src/talk.js` | the conversation with the model, and the list of steps a fresh one starts from |
 | `src/rules.js`, `src/grammar.js`, `src/line-stream.js` | what the model is told once, and how its lines are read while they arrive |
 | `src/acts.js` | carries out one line: clicking, typing, copying, waiting, showing, asking first |

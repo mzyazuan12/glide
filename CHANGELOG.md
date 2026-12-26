@@ -1,5 +1,23 @@
 # What changed
 
+## 0.11.0
+
+26 December 2026.
+
+- **It is done sooner after your last word**: 3.8 seconds instead of 5.2, the middle of [24 spoken tasks](docs/measured.md#after-your-last-word). While you speak, up to three answers are written at once, and each also says what would be left if you stopped there.
+- **What you say is no longer written down.** One line on glass says what Glide is doing.
+- **One small card asks before what cannot be taken back.** Tab does it, Esc doesn't, and a spoken yes counts.
+- **Words that hold nothing to do are ignored**, also when you called Glide with the key.
+- **The first words after a pause come at once.** The speech model stays ready.
+- **The newest Claude models work with a key of your own.**
+- **A word that was heard wrongly at first does no harm.** Recognisers take words back while you speak. What Glide planned for the wrong word is dropped instead of carried out.
+- **No click into an old list.** After a search or a new page, "the second one" waits for the new list.
+- **Nothing twice when an answer gets lost.** When macOS does not say whether a step worked, Glide looks before it repeats it.
+- **It waits for a page that still loads**, instead of asking the model about half a page.
+- **Apps are found however their name is written**, and when two fit, Glide asks which one you mean.
+- **The app you name is the app it uses.** It no longer puts a note into Notes when you asked for another app, and it tries a name it does not know before it asks.
+- **It can ask any app what scripts it takes**, for many things at once without the window.
+
 ## 0.10.0
 
 25 December 2026.

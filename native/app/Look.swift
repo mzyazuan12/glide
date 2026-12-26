@@ -137,6 +137,62 @@ extension CALayer {
   }
 }
 
+extension NSTextField {
+  // A new line pushes the old one out, all at once.
+  func turn(to text: String) {
+    guard stringValue != text else { return }
+    if !stringValue.isEmpty && !text.isEmpty && !calm && !isHidden {
+      let change = CATransition()
+      change.type = .push
+      change.subtype = .fromTop
+      change.duration = 0.22
+      change.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1)
+      layer?.add(change, forKey: "change")
+    }
+    stringValue = text
+  }
+}
+
+// ── Glass ────────────────────────────────────────────────────────────────
+
+// Liquid Glass from macOS 26 on and frosted glass before, dark enough for white words over any page.
+final class Glass: Sheet {
+  private let pane: NSView
+  var radius: CGFloat = 20 { didSet { shape() } }
+  init() {
+    // An Xcode from before macOS 26 does not know the class, the system does.
+    if let liquid = NSClassFromString("NSGlassEffectView") as? NSView.Type {
+      pane = liquid.init(frame: .zero)
+      pane.setValue(1, forKey: "style") // the clear one
+      pane.setValue(NSColor(white: 0, alpha: 0.55), forKey: "tintColor")
+    } else {
+      let frosted = NSVisualEffectView()
+      frosted.material = .hudWindow
+      frosted.state = .active
+      frosted.wantsLayer = true
+      frosted.layer?.masksToBounds = true
+      pane = frosted
+    }
+    super.init(frame: .zero)
+    wantsLayer = true
+    layer?.cornerCurve = .continuous
+    layer?.borderWidth = 1
+    layer?.borderColor = CGColor(gray: 1, alpha: 0.16)
+    addSubview(pane)
+    shape()
+  }
+  // Its own size each time: growing with the view, it stays short of the end after an animation.
+  override func setFrameSize(_ size: NSSize) {
+    super.setFrameSize(size)
+    pane.frame = bounds
+  }
+  required init?(coder: NSCoder) { nil }
+  private func shape() {
+    layer?.cornerRadius = radius
+    if pane is NSVisualEffectView { pane.layer?.cornerRadius = radius } else { pane.setValue(radius, forKey: "cornerRadius") }
+  }
+}
+
 // ── The sign to the right of the camera ──────────────────────────────────
 
 // One small sign says what is going on: three quiet dots at rest, which grow into a

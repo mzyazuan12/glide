@@ -40,14 +40,14 @@ sdk="$(xcrun --sdk macosx --show-sdk-path)"
 sdk_version="$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1)"
 system="$(sw_vers -productVersion | cut -d. -f1)"
 arch="$(uname -m)"
-# The pointers and the icon of the ready-made app are not in this repository. With them in
+# The pointers of the ready-made app are not in this repository. With them in
 # looks/ (or in the folder GLIDE_LOOKS names) they are built in; without them the pointer is
 # the flat arrow of native/plain.
 looks="${GLIDE_LOOKS:-$root/looks}"
 sources=("$root"/native/app/*.swift)
-if [ -d "$looks/app" ]; then sources+=("$looks"/app/*.swift -D LOOKS); figures="$looks/figures" icon="$looks/Glide.icns"
+if [ -d "$looks/app" ]; then sources+=("$looks"/app/*.swift -D LOOKS); figures="$looks/figures"
 elif [ "${1:-}" = release ]; then echo "A release needs the looks of the ready-made app in $looks." >&2; exit 1
-else sources+=("$root"/native/plain/*.swift); figures="$root/native/plain" icon="$root/native/Glide.icns"; fi
+else sources+=("$root"/native/plain/*.swift); figures="$root/native/plain"; fi
 swift=(xcrun swiftc -O -swift-version 5 -target "$arch-apple-macos$minimum" "${sources[@]}")
 built=""
 if [ "$sdk_version" -ge 26 ]; then
@@ -80,7 +80,7 @@ build=$(git -C "$root" rev-list --count HEAD 2>/dev/null) && /usr/libexec/PlistB
 cp -R "$root/src" "$engine/src"
 cp "$root/package.json" "$root/LICENSE" "$engine/"
 cp "$root/bin/livedesk" "$engine/bin/"
-cp "$icon" "$app/Resources/Glide.icns"
+cp "$root/native/Glide.icns" "$app/Resources/Glide.icns"
 # The figures: their models, and how they are drawn. Without Xcode's Metal compiler the
 # app compiles that itself when it first draws one.
 mkdir -p "$app/Resources/figures"

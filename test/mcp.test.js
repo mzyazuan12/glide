@@ -135,7 +135,7 @@ test("a risky button nobody asked for needs the user's yes", async () => {
   const refused = world({ element });
   await refused.tools.call("start", { task: "Write to Sam" });
   const answer = await refused.tools.call("act", { commands: "click 5,5\nlook" });
-  assert.match(words(answer), /did not allow it/);
+  assert.match(words(answer), /did not say yes to "Send"/);
   assert.ok(refused.desks[0].reviews.some((review) => review.approve));
   assert.ok(!refused.desks[0].ops().includes("click"));
   await refused.tools.stop();

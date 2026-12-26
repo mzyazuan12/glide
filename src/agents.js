@@ -9,7 +9,7 @@
 // off where that is possible, they work in an empty folder, every request to
 // do something is refused, and one that starts anyway is shut down.
 //
-// The tool stays open during a task, so each answer starts quickly and only
+// The tool stays open from task to task, so each answer starts quickly and only
 // the newest picture has to be sent.
 
 const { spawn, execFileSync } = require("node:child_process");
@@ -18,17 +18,24 @@ const os = require("node:os");
 const path = require("node:path");
 const readline = require("node:readline");
 const { version } = require("../package.json");
+const { FULL, tokensOf } = require("./talk");
 
 const ROLE = "You operate a Mac for the person who uses it. The first message holds the rules and the task. For a plain text question answer directly. For computer control use only the commands the first message describes, one per line. Use no tools of your own.";
 const START_MS = 20000; // from its start until it takes a question
 const GREET_MS = 4000;  // a question waits so long at most for the greeting before it
 const END_MS = 4000;    // a cut-off answer has this long to end
+const LINGER_MS = 1000; // and one that nobody reads any more this long to end by itself
 const HALF_FULL = 0.5;
+const SAYS_NOTHING = /^(?:\s*(?:look|ignore|rest)\s*)*$/i; // an answer without anything to do
 
-// models: the first one is used unless the user picks another.
+// models: the first one is used unless the user picks another. lanes: so many answers are written at once,
+// each by a program of its own. Three took no longer than one (opus: 0.84 to 1.05 s to the first line); they hold
+// about 165 MB each, Codex 115. The others have not been measured. cuts: an answer can be cut off while it is written and
+// the next one is as quick as ever. Before its first word that cost 0.6 s of the next one, in Codex any cut 1.1 s.
 const AGENTS = {
-  "claude-code": { name: "Claude Code", bins: ["claude"], models: ["haiku", "sonnet", "opus"], signIn: "Open Terminal, type claude and sign in there.", connect: claudeCode },
+  "claude-code": { name: "Claude Code", bins: ["claude"], models: ["haiku", "sonnet", "opus"], lanes: 3, cuts: true, signIn: "Open Terminal, type claude and sign in there.", connect: claudeCode },
   codex: {
+    lanes: 3,
     hello: true, // it starts for two seconds, and its first answer in a conversation is slower than the next ones
     name: "Codex", bins: ["codex"], models: ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"], signIn: "Open Codex or ChatGPT and sign in there.", connect: codex,
     more: ["/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin", "/Applications/Codex.app/Contents/Resources"],
@@ -297,89 +304,116 @@ function toParts(content) {
   }).filter(Boolean);
 }
 
+const saidIn = ({ content }) => toParts(content).map((part) => part.text || "").join("\n");
+const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
 // The same face as createModel in model.js: stream() yields { text } pieces. A tool that does not get
 // through ends the answer at once: it would write it from its beginning later, and commands would run twice.
+//
+// An answer takes about a second, whatever was asked. So up to `lanes` of them are written at once, each
+// in a conversation of its own. A question goes to a free one that has missed the least of the talk, and
+// is told what it has missed. conversation: anything that stays the same while the talk goes on. Without it
+// every question begins a talk of its own.
 function createAgentModel({ id, model = "", effort = "low", file = findAgent(id), agent = AGENTS[id], startMs = START_MS, greetMs = GREET_MS, endMs = END_MS } = {}) {
   if (!file) throw new Error(`${agent.name} isn't on this Mac.`);
-  const chosen = model || agent.models[0];
-  let line = null; // the open tool: { link, used, system, ready, greeting, since, up, ending, gone }; system: the rules it has
+  const chosen = model || agent.models[0], lanes = agent.lanes || 1;
+  // The open tools: { link, asked, conversation, heard, weight, system, last, ready, greeting, since, up, ending, gone }.
+  // system: the rules it has; last: its last question, and what it has answered so far.
+  let open = [];
 
   // greets: nobody waits yet, so a first answer is had now; the ones after it are quicker.
   // system: the rules, which it reads then too.
-  function open(greets, system) {
-    const mine = { link: null, gone: null };
-    mine.link = agent.connect(agent, file, { model: chosen, effort: effort || "low", onClose: (error) => { mine.gone = error; if (line === mine) line = null; } });
+  function add(greets, system) {
+    const mine = { link: null, gone: null, asked: false };
+    open.push(mine);
+    mine.link = agent.connect(agent, file, { model: chosen, effort: effort || "low", onClose: (error) => { mine.gone = error; open = open.filter((one) => one !== mine); } });
     start(mine, mine.link.ready, greets, system);
     return mine;
   }
+  function shut(mine) { open = open.filter((one) => one !== mine); mine.link.close(); }
 
   // A new conversation. Greeted, its first word came after 1.35 s, not greeted after 1.7 (gpt-6.2-sol, medians of four).
   function start(mine, ready, greets, system = "") {
     mine.greeting = Boolean(greets && agent.hello);
-    Object.assign(mine, { used: false, system: "", ending: null, since: Date.now(), up: false });
+    Object.assign(mine, { used: false, conversation: null, heard: new Set(), weight: 0, system: "", last: null, ending: null, since: Date.now(), up: false });
     const leave = () => mine.link.cut(); // it does not get through: the question tries for itself
     mine.ready = ready.then(() => (mine.greeting && !mine.gone ? mine.link.ask([{ text: `${system}\n\nThe first task comes next. Write only: look`.trim() }], () => { mine.system = system; }, leave).catch((error) => { if (!mine.link.full?.()) throw error; }) : null)).then(() => { mine.up = true; mine.greeting = false; });
     mine.ready.catch(() => {}); // told by the first question
   }
-  // In the same program, once its last answer has ended.
-  function renew(mine, greets, system) { start(mine, Promise.resolve(mine.ending).then(() => (mine.gone ? null : mine.link.renew())), greets, system); }
+  // An empty conversation in its place: in the same program where it can do that, once its last answer has ended.
+  function renew(mine, greets, system) {
+    if (mine.link.renew) start(mine, Promise.resolve(mine.ending).then(() => (mine.gone ? null : mine.link.renew())), greets, system);
+    else { shut(mine); add(greets, system); }
+  }
 
-  // The conversation is over: the next task finds a fresh one that is warm already.
-  function rest(system) { if (agent.hello && line?.used && line.link.renew) renew(line, true, system); }
+  // The conversation is over: the next task finds fresh ones that are warm already.
+  function rest(system) { for (const mine of open.filter(({ used, asked }) => used && !asked)) renew(mine, true, system); }
 
-  function dispose() { const mine = line; line = null; mine?.link.close(); }
+  function dispose() { for (const mine of open) shut(mine); }
 
-  // The tool, once it takes a question: it has started, and its last answer has ended. One that
-  // was closed on the way, because its answer did not end, is replaced. Null: nobody waits any more.
-  async function free(signal) {
-    for (;;) {
-      if (line && !line.up && Date.now() > line.since + startMs) dispose(); // it hangs since before anybody asked
-      const mine = line ||= open(false);
+  // The fuller a conversation, the slower each answer, and at the end the tool shortens
+  // it in its own way. A fresh one is told the rules and what happened so far.
+  const isOver = (mine, conversation) => mine.used && (conversation == null || mine.conversation !== conversation || mine.link.full?.() >= HALF_FULL || mine.weight > FULL);
+  const missedBy = (mine, talk) => talk.slice(0, -1).filter((message) => message.role === "user" && !mine.heard.has(saidIn(message)));
+
+  // A tool that takes this question now: it has started, and its last answer has ended. One that
+  // was closed because its answer did not end is replaced. Null: nobody waits any more.
+  async function free(talk, conversation, signal) {
+    for (; !signal?.aborted; await pause(10)) {
+      for (const one of open.filter(({ asked }) => !asked)) {
+        if (!one.up && Date.now() > one.since + startMs) shut(one); // it hangs since before anybody asked
+        else if (isOver(one, conversation)) renew(one, false);
+      }
+      const idle = open.filter(({ asked, ending }) => !asked && !ending), now = idle.filter(({ up }) => up);
+      const mine = (now.length ? now : idle).sort((a, b) => missedBy(a, talk).length - missedBy(b, talk).length)[0] || (open.length < lanes ? add(false) : null);
+      if (!mine) continue;
+      mine.asked = true;
       let timer, stop;
       const hurry = mine.greeting && setTimeout(() => { mine.greeting = false; mine.link.cut(); }, greetMs); // the greeting itself hangs, or has not even begun
       try {
         await Promise.race([
-          Promise.all([mine.ending, Promise.race([
-            mine.ready,
-            new Promise((_, reject) => { timer = setTimeout(() => reject(problem(`${agent.name} did not start.`)), Math.max(0, mine.since + startMs - Date.now())); }),
-          ])]),
+          mine.ready,
+          new Promise((_, reject) => { timer = setTimeout(() => reject(problem(`${agent.name} did not start.`)), Math.max(0, mine.since + startMs - Date.now())); }),
           new Promise((resolve) => { stop = resolve; signal?.addEventListener?.("abort", stop, { once: true }); if (signal?.aborted) resolve(); }),
         ]);
       } catch (error) {
-        if (line === mine) dispose(); else mine.link.close();
+        shut(mine);
         throw error;
       } finally { clearTimeout(timer); clearTimeout(hurry); signal?.removeEventListener?.("abort", stop); }
-      if (signal?.aborted) return null;
-      if (!mine.gone) return mine;
+      if (!signal?.aborted && !mine.gone) return mine;
+      mine.asked = false;
     }
+    return null;
   }
 
-  async function* stream({ messages, signal } = {}) {
+  async function* stream({ messages, conversation = null, signal } = {}) {
     const system = messages.filter((message) => message.role === "system").map((message) => message.content).join("\n\n");
-    const talk = messages.filter((message) => message.role !== "system");
-    // A conversation that begins knows nothing of the last one.
-    if (line?.used && talk.length === 1) { if (line.link.renew) renew(line, false); else dispose(); }
-    let mine = await free(signal);
-    // The fuller a conversation, the slower each answer, and at the end the tool shortens
-    // it in its own way. A fresh one is told the rules and what happened so far.
-    if (mine?.link.full?.() >= HALF_FULL) { renew(mine, false); mine = await free(signal); }
+    const talk = messages.filter((message) => message.role !== "system"), last = talk.at(-1);
+    const mine = await free(talk, conversation, signal);
     if (!mine) return;
     const parts = [];
     if (mine.link.shortened?.()) mine.system = "";
     if (system !== mine.system) parts.push({ text: `${mine.system ? "The rules have changed. These replace the earlier ones:\n\n" : ""}${system}` });
-    // Opened again in the middle of a task: tell it what happened so far.
-    if (!mine.used) for (const message of talk.slice(0, -1)) parts.push(...toParts(message.content).filter((part) => part.text).map((part) => ({ text: message.role === "assistant" ? `You wrote:\n${part.text}` : part.text })));
-    parts.push(...toParts(talk.at(-1).content));
+    if (mine.last && !SAYS_NOTHING.test(mine.last.answer()) && !talk.some((message) => saidIn(message) === mine.last.question)) parts.push({ text: "Your last answer here was not carried out: another one of yours came first, or things had changed. Go by what follows." });
+    // What was said while another one was asked, or before this one was opened. With the newest picture of it: who has
+    // not seen what was chosen from thinks for three seconds, and then goes back to look.
+    const missed = missedBy(mine, talk);
+    for (const message of missed) {
+      parts.push(...toParts(message.content).filter((part) => part.text || message === missed.at(-1)), { text: `You wrote:\n${talk[talk.indexOf(message) + 1].content}` });
+      mine.heard.add(saidIn(message));
+    }
+    parts.push(...toParts(last.content));
+    mine.heard.add(saidIn(last));
     // The tool sets the pieces end to end: "rename it to passport" and "Picture 1" became "passportPicture 1".
     for (const part of parts) if (part.text) part.text = `${part.text.trimEnd()}\n\n`;
-    mine.used = true;
-    mine.system = system;
+    Object.assign(mine, { used: true, conversation, system, weight: mine.weight + tokensOf(parts) });
 
     const pieces = [];
+    let wrote = "";
     let wake = () => {};
     let over = false;
     let failure = null;
-    const answer = mine.link.ask(parts, (text) => { pieces.push({ text }); wake(); }, (trouble) => { pieces.push({ trouble }); wake(); }).catch((error) => { failure = error; }).then(() => { over = true; wake(); });
+    const answer = mine.link.ask(parts, (text) => { wrote += text; pieces.push({ text }); wake(); }, (trouble) => { pieces.push({ trouble }); wake(); }).catch((error) => { failure = error; }).then(() => { over = true; wake(); });
     const onAbort = () => wake();
     signal?.addEventListener?.("abort", onAbort, { once: true });
     try {
@@ -392,19 +426,21 @@ function createAgentModel({ id, model = "", effort = "low", file = findAgent(id)
     } finally {
       signal?.removeEventListener?.("abort", onAbort);
       if (!over) {
-        // Nobody reads the rest. The next question waits until it has ended.
-        mine.link.cut();
+        // Nobody reads the rest. Its next question waits until it has ended; meanwhile there are others.
+        const wait = lanes > 1 && !(agent.cuts && wrote) ? LINGER_MS : 0, cut = setTimeout(mine.link.cut, wait);
         let late;
-        mine.ending = Promise.race([answer, new Promise((resolve) => { late = setTimeout(() => { mine.link.close(); resolve(); }, endMs); })]).finally(() => clearTimeout(late));
+        mine.ending = Promise.race([answer, new Promise((resolve) => { late = setTimeout(() => { mine.link.close(); resolve(); }, wait + endMs); })]).finally(() => { clearTimeout(cut); clearTimeout(late); mine.ending = null; });
       }
+      mine.last = { question: saidIn(last), answer: () => wrote }; // it may write on
+      mine.asked = false;
     }
   }
 
   return {
-    stream, dispose, rest, keeps: true, provider: id, model: chosen, pace: [], early: Boolean(agent.hello),
+    stream, dispose, rest, lanes, keeps: true, provider: id, model: chosen,
     replyTimeoutMs: 30000, // the first answer includes starting the tool
-    apart: () => createAgentModel({ id, model, effort, file, agent }), // a second conversation that this one knows nothing of
-    async warm({ greets = true, system = "" } = {}) { line ||= open(greets, system); },
+    apart: () => createAgentModel({ id, model, effort, file, agent: { ...agent, lanes: 1 } }), // a second conversation that this one knows nothing of
+    async warm({ greets = true, system = "" } = {}) { while (open.length < lanes) add(greets, system); },
   };
 }
 

@@ -15,7 +15,7 @@ const LOG_CHARS = 14000;
 const TASKS_KEPT = 12;
 
 const isPicture = (part) => part.type === "image_url";
-const tokensOf = (content) => [].concat(content).reduce((sum, part) => sum + (isPicture(part) ? PICTURE_TOKENS : (part.text ?? part).length / 3.5), 0);
+const tokensOf = (content) => [].concat(content).reduce((sum, part) => sum + (isPicture(part) || part.data ? PICTURE_TOKENS : (part.text ?? part).length / 3.5), 0);
 
 class Talk {
   // keeps: the tool on the other side holds the conversation, pictures and all.
@@ -25,6 +25,7 @@ class Talk {
     this.log = [];         // { task, kind, text }; kind: user, did, not, note, say, end
     this.told = new Set(); // the apps whose shortcuts it has been told
     this.before = "";
+    this.conversation = Symbol("conversation"); // stays the same until it begins afresh
   }
 
   // What was done before this program started, from the task list on disk.
@@ -52,6 +53,7 @@ class Talk {
   // A new conversation that knows what happened.
   afresh() {
     this.turns = [];
+    this.conversation = Symbol("conversation");
     this.told.clear();
     const history = this.#history();
     this.before = history ? `Your work with this user so far, oldest first, from your own log. Words like "it", "that one", "the same" or "again" may mean something from here. Nothing of it is to be done again unless asked.\n${history}\n\n` : "";
@@ -67,12 +69,12 @@ class Talk {
     return lines.filter(({ task, kind, line }) => { if (length <= LOG_CHARS || task === now && kind === "user") return true; length -= line.length + 1; return false; }).map(({ line }) => line).join("\n");
   }
 
-  // What is sent for this message. Older pictures go in one step, not one with every
-  // message: whatever is changed has to be read again by the service.
-  messages(content) {
-    const user = { role: "user", content: this.turns.length || !this.before ? content : [{ type: "text", text: this.before }, ...content] };
+  // What is sent for this message. now: { user, reply }, the one that is still being carried out. Older pictures
+  // go in one step, not one with every message: whatever is changed has to be read again by the service.
+  messages(content, now = null) {
+    const turns = [...this.#before(now?.user), ...(now ? [now] : [])], user = { role: "user", content: this.turns.length || !this.before ? content : [{ type: "text", text: this.before }, ...content] };
     if (!this.keeps) this.#thin(user);
-    return [{ role: "system", content: this.system }, ...this.turns.flatMap((turn) => [turn.user, { role: "assistant", content: turn.reply || "look" }]), user];
+    return [{ role: "system", content: this.system }, ...turns.flatMap((turn) => [turn.user, { role: "assistant", content: turn.reply || "look" }]), user];
   }
 
   #thin(user) {
@@ -86,11 +88,15 @@ class Talk {
     }
   }
 
+  // Of an answer to half a sentence the first part may stand there already.
+  #before(user) { return user && this.turns.at(-1)?.of === user ? this.turns.slice(0, -1) : this.turns; }
+
   push(user, reply) {
-    this.turns.push({ user, reply, size: tokensOf(user.content) + reply.length / 3.5 });
-    // The tool has the pictures; here they would only take up memory.
-    if (this.keeps) this.turns.at(-1).user = { role: "user", content: user.content.filter((part) => !isPicture(part)) };
+    this.turns = [...this.#before(user), { user, reply, size: tokensOf(user.content) + reply.length / 3.5, of: user }];
+    // The tool has the pictures, and here they would only take up memory. The newest may be news to one of its conversations.
+    const old = this.turns.at(-2);
+    if (old) Object.assign(old, { of: null, ...(this.keeps ? { user: { role: "user", content: old.user.content.filter((part) => !isPicture(part)) } } : {}) });
   }
 }
 
-module.exports = { Talk };
+module.exports = { Talk, FULL, tokensOf };

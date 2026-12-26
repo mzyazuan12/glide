@@ -37,6 +37,7 @@ function match(candidate, words) {
   if (!wanted) return 0;
   const fields = [candidate.label, candidate.value].map(plain).filter(Boolean);
   if (fields.includes(wanted)) return 1000;
+  if (candidate.above) return 0; // "Search" on a page never means the browser's "Address and Search"
   const whole = fields.filter((field) => ` ${field} `.includes(` ${wanted} `));
   if (whole.length) return 820 - Math.min(220, Math.min(...whole.map((field) => field.length)) - wanted.length);
   // Its words are most of what was asked for ("Save" for "Save draft").
@@ -104,4 +105,4 @@ const fromTree = (element) => ({ frame: element.frame, label: element.label || e
 const stands = (text, found) => { const at = String(text || "").toLowerCase().indexOf(String(found || "").toLowerCase()), joined = (a, b) => /[a-z0-9\u00c0-\u024f]/i.test(a || "") && /[a-z0-9\u00c0-\u024f]/i.test(b || ""); return at < 0 || !joined(text[at - 1], text[at]) && !joined(text[at + found.length - 1], text[at + found.length]); };
 const fromWords = (line) => { const hit = line.hit && stands(line.text, line.found || "") ? line.hit : null; return { frame: hit || line.frame, label: hit ? line.found || line.text : line.text, value: "", control: false, source: "words" }; };
 
-module.exports = { aim, match, fromTree, fromWords };
+module.exports = { aim, match, plain, fromTree, fromWords };

@@ -5,7 +5,7 @@
 // Here the model in the chat is the one that steers. The live loop asks for a
 // reply as always; the "model" behind it hands the newest picture to the chat
 // and waits for the commands that come back with the next tool call. So the
-// countdown before risky clicks, the pauses when the user takes over and Esc
+// card before risky clicks, the pauses when the user takes over and Esc
 // twice all work as they do in the app, and no separate model key is needed.
 
 const fs = require("node:fs");
@@ -194,7 +194,7 @@ function createGlideTools({
       model: createChatModel(state),
       // Nobody but the user can say yes to a risky click their words did not ask for.
       judge: wordsJudge,
-      options: { maxSeconds: 3600, maxReplies: 400, replyTimeoutMs: LONG_MS, stallMs: LONG_MS, askMs: 0, extraRules: RULES, capture, ...options },
+      options: { maxSeconds: 3600, maxReplies: 400, replyTimeoutMs: LONG_MS, stallMs: LONG_MS, askMs: 0, approveMs: 30000, extraRules: RULES, capture, ...options },
     });
     desk.on("user", (event) => { if (!event?.own) state.inputs.push({ kind: event?.kind, at: Date.now() }); });
     state.finished = state.session.run({ task: wanted })

@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const test = require("node:test");
 const { Bar, stepText, isStop, isFiller, isUnfinished } = require("../src/bar");
+const { parseLine } = require("../src/grammar");
 const { createLiveHost } = require("../src/host");
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -21,6 +22,7 @@ function rig() {
     run: (args) => { calls.push(["run", args]); return new Promise((resolve) => { end = resolve; }); },
     hear: (text, options) => calls.push(["hear", text, options]),
     steer: (text, options) => calls.push(["steer", text, options]),
+    allow: () => false, // no card is open
     queue: (text) => calls.push(["queue", text]),
     compose: (on) => calls.push(["compose", on]),
     stop: () => { calls.push(["stop"]); end?.({ status: "stopped", summary: "Stopped." }); },
@@ -44,7 +46,7 @@ function rig() {
 test("a task is made ready while it is said, and starts when the words are in", async () => {
   const { bar, named, sent, say, pause } = rig();
   say(["Open", "Open Mail", "Open Mail and write", "Open Mail and write to Sam."]);
-  assert.deepEqual(named("run")[0][1], { task: "Open Mail and write", listening: true, spoken: false, maxSeconds: 3600 });
+  assert.deepEqual(named("run")[0][1], { task: "Open Mail", listening: true, spoken: false, maxSeconds: 3600 });
   assert.deepEqual(named("hear").at(-1), ["hear", "Open Mail and write to Sam.", { quiet: true }], "perhaps all of it, but not sure yet");
   pause();
   assert.deepEqual(named("hear").at(-1), ["hear", "Open Mail and write to Sam.", { final: true, spoken: true }]);
@@ -108,6 +110,13 @@ test("what is said during a task changes it; thanks and hums do not", () => {
   for (const words of ["Okay, thanks.", "Mm-hmm.", "Um"]) { say([words]); pause(); }
   assert.equal(named("steer").length, 1);
   assert.equal(named("run").length, 1);
+});
+
+test("thanks after a task start nothing, however many words they are", () => {
+  const { named, sent, say, pause } = rig();
+  for (const words of [["Okay", "Okay thanks", "Okay, thanks."], ["Oh nice", "Oh nice thanks", "Oh nice, thanks."]]) { say(words); pause(); }
+  assert.equal(named("run").length, 0);
+  assert.equal(sent.at(-1).type, "clear");
 });
 
 test("a noise that was no speech starts nothing", () => {
@@ -174,7 +183,7 @@ test("a question from the model is answered by typing or talking, even with one 
   for (const reply of ["typed", "spoken"]) {
     let tell;
     const sent = [], steered = [], timers = [];
-    const bar = new Bar({ createHost: (_message, onEvent) => { tell = onEvent; return { prewarm() {}, run: () => new Promise(() => {}), steer: (text, options) => steered.push([text, options]), compose() {}, dispose() {} }; }, send: (message) => sent.push(message), setTimer: (run) => { timers.push(run); return run; }, clearTimer() {}, now: () => 1e6 * timers.length });
+    const bar = new Bar({ createHost: (_message, onEvent) => { tell = onEvent; return { prewarm() {}, run: () => new Promise(() => {}), steer: (text, options) => steered.push([text, options]), allow: () => false, compose() {}, dispose() {} }; }, send: (message) => sent.push(message), setTimer: (run) => { timers.push(run); return run; }, clearTimer() {}, now: () => 1e6 * timers.length });
     bar.receive({ type: "setup", model: "x:y" });
     bar.receive({ type: "submit", text: "Tell Sam" });
     tell({ type: "question", text: "Should I add the photos?", choices: ["Yes", "No"] });
@@ -240,9 +249,14 @@ test("without a usable model it asks for one", () => {
 });
 
 test("command lines are shown in plain words", () => {
-  assert.equal(stepText('text " and bread"'), "Type “and bread”");
-  const shown = ["click 412,233", "click right", "click 5,5 x2", "text Hi Sam", "open Mail", "key cmd+shift+n", "scroll -400 at 5,5", "look", "move 5,5"].map(stepText);
-  assert.deepEqual(shown, ["Click", "Right-click", "Double-click", "Type “Hi Sam”", "Open Mail", "Press ⌘⇧N", "Scroll", "", ""]);
+  const shown = (line, name) => stepText(parseLine(line, { picture: { w: 1000, h: 600 } }), name);
+  for (const [line, text] of [
+    ["click 412,233", "Clicking"], ["click 412,233 \"Send\"", "Clicking Send"], ["click right", "Right-clicking"], ["click 5,5 x2", "Double-clicking"], ["scroll -400 at 5,5", "Scrolling"],
+    ["text Hi Sam", "Typing “Hi Sam”"], ["text \" and bread\"", "Typing “and bread”"], ["text lamps\\n", "Typing “lamps”"], ["text \\n", "Typing"], [`text ${"long ".repeat(30)}`, "Typing “long long long long long lo…”"],
+    ["open Mail", "Opening Mail"], ["open https://www.example.com/search?q=lamps", "Opening example.com"], ["open ~/Documents/Plan B.pdf", "Opening Plan B.pdf"], ["menu File > Export as PDF", "Choosing Export as PDF"],
+    ["key cmd+shift+n", "Pressing ⌘⇧N"], ["paste", "Pasting"], ["wait \"Results\"", "Waiting for “Results”"], ["move 5,5", ""], ["look", ""],
+  ]) assert.equal(shown(line), text, line);
+  assert.equal(shown("click 412,233", "Reply all"), "Clicking Reply all");
   assert.equal(isFiller("Okay, thanks."), true);
   assert.equal(isFiller("Okay, open Mail"), false);
   assert.equal(isUnfinished("Rename it to"), true);
@@ -283,7 +297,7 @@ test("with the real engine: words, task, change and end, on a pretend screen", a
   await until(() => Desk.last.requests.some((request) => request.op === "click")); // the user is still speaking
   bar.receive({ type: "words", text: said = "Open Mail and pick a colour." });
   bar.receive({ type: "voice", on: false });
-  await until(() => sent.some((message) => message.type === "step" && message.text === "Click"));
+  await until(() => sent.some((message) => message.type === "step" && message.text === "Clicking"));
   await until(() => told.some((text) => text.includes("finished speaking")));
   assert.match(told.find((text) => text.includes("finished speaking")), /may be misheard/);
   Desk.last.emit("cursor", { x: 10, y: 12, press: true });

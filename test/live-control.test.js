@@ -278,12 +278,12 @@ test("a click on a Send button waits for a review, and Escape stops it", async (
   const result = await session.run({ task: "write a reply to Sam" });
   assert.equal(result.status, "done");
   assert.equal(reviews.length, 1);
-  assert.equal(reviews[0].ms, 4000, "the task never asked to send, so the review is long");
+  assert.equal(reviews[0].approve, true, "the task never asked to send, so it takes a yes");
   assert.ok(!desk.requests.some((request) => request.op === "click"), "the cancelled click never ran");
-  assert.match(model.calls[1].at(-1).content[0].text, /user stopped the click on "Send"/);
+  assert.match(model.calls[1].at(-1).content[0].text, /user said no to "Send"/);
 });
 
-test("a send the task asked for gets a short review and then clicks", async () => {
+test("a send the task asked for can be stopped for a moment and then goes by itself", async () => {
   const desk = new FakeDesk();
   desk.axAt = async () => ({ ok: true, element: { role: "AXButton", title: "Send" } });
   const reviews = [];
@@ -291,7 +291,7 @@ test("a send the task asked for gets a short review and then clicks", async () =
   const model = scriptedModel(["click 100,100\ndone sent"], { lineDelayMs: 1 });
   const session = new LiveControlSession({ desk, model, options: { maxSeconds: 10 } });
   await session.run({ task: "send Sam the file" });
-  assert.equal(reviews[0].ms, 1500);
+  assert.deepEqual([reviews.length, reviews[0].ms, reviews[0].approve], [1, 2000, undefined]);
   assert.ok(desk.requests.some((request) => request.op === "click"));
 });
 

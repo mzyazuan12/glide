@@ -6,7 +6,7 @@ import AppKit
 
 final class Captions {
   private let panel = BubblePanel.clear(NSSize(width: 100, height: 100))
-  private let root = Sheet(), glass = NSVisualEffectView(), lines = Sheet()
+  private let root = Sheet(), glass = Glass(), lines = Sheet()
   private let bar = Sheet(), copy = Pill("Copy", small: true), keep = Pill("Keep", small: true), shut = Pill("Close", small: true)
   private var layers: [[CATextLayer]] = []
   private var pace = CaptionPace(), text = "", timer: Timer?, last = 0.0
@@ -24,18 +24,7 @@ final class Captions {
     panel.alphaValue = 0
     panel.contentView = root
     root.wantsLayer = true
-    glass.material = .hudWindow
-    glass.blendingMode = .behindWindow
-    glass.state = .active
-    glass.wantsLayer = true
-    glass.layer?.cornerCurve = .continuous
-    glass.layer?.masksToBounds = true
     root.addSubview(glass)
-    let ground = Sheet()
-    ground.wantsLayer = true
-    ground.autoresizingMask = [.width, .height]
-    ground.layer?.backgroundColor = CGColor(gray: 0.03, alpha: 0.62)
-    glass.addSubview(ground)
     lines.wantsLayer = true
     lines.layer?.masksToBounds = true
     root.addSubview(lines)
@@ -124,7 +113,7 @@ final class Captions {
       self.lines.frame = self.box.insetBy(dx: 0, dy: Captions.edge - 5)
     }
     if old == .zero || calm { set() } else if old != box { NSAnimationContext.runAnimationGroup { $0.duration = 0.28; $0.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1); $0.allowsImplicitAnimation = true; set() } }
-    glass.layer?.cornerRadius = min(26, box.height / 2)
+    glass.radius = min(26, box.height / 2)
     bar.setFrameOrigin(NSPoint(x: ((root.bounds.width - bar.frame.width) / 2).rounded(), y: box.maxY + 9))
 
     var index = 0
@@ -253,7 +242,7 @@ final class Captions {
     root.frame = NSRect(origin: .zero, size: size)
     box = CGRect(x: 0, y: 0, width: size.width, height: size.height - Captions.under)
     glass.frame = box
-    glass.layer?.cornerRadius = 26
+    glass.radius = 26
     page.frame = box.insetBy(dx: Captions.side, dy: Captions.edge)
     view.frame = NSRect(origin: .zero, size: page.contentSize)
     view.textStorage?.setAttributedString(value)

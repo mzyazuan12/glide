@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { parseArgs, keptCommand } = require("../src/cli");
-const { createModel, withoutThinking } = require("../src/model");
+const { createModel } = require("../src/model");
 const { LiveTasks } = require("../src/tasks");
 
 test("options and the task can come in any order", () => {
@@ -27,11 +27,19 @@ test("a refused request keeps its status, so the loop knows whether to ask again
   await assert.rejects((async () => { for await (const _ of model.stream({ messages: [] })); })(), (error) => error.status === 429 && error.retryAfterMs === 3000);
 });
 
-test("Claude models that can skip thinking are asked to", () => {
-  assert.deepEqual(withoutThinking("claude-haiku-5-5"), { type: "disabled" });
-  assert.deepEqual(withoutThinking("claude-sonnet-5-5"), { type: "between_tools" });
-  assert.equal(withoutThinking("claude-opus-5-5"), null);
-  assert.equal(withoutThinking("claude-haiku-4-5"), null);
+test("Claude models are asked to think as little as each of them can", async () => {
+  const asked = async (name) => {
+    let body;
+    const model = createModel({ spec: `anthropic:${name}`, apiKey: "k", fetchImpl: async (_url, request) => { body = JSON.parse(request.body); return new Response(""); } });
+    for await (const _ of model.stream({ messages: [{ role: "user", content: "hi" }] }));
+    return [body.thinking?.type, body.output_config?.effort];
+  };
+  for (const name of ["claude-haiku-5-5", "claude-sonnet-5", "claude-opus-5", "claude-opus-5-20260401"]) assert.deepEqual(await asked(name), ["disabled", undefined], name);
+  assert.deepEqual(await asked("claude-sonnet-5-5"), ["between_tools", undefined]);
+  // These refuse both of them.
+  for (const name of ["claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"]) assert.deepEqual(await asked(name), [undefined, "low"], name);
+  // This one does not think by itself, and knows no effort.
+  assert.deepEqual(await asked("claude-haiku-4-5"), [undefined, undefined]);
 });
 
 test("--permission takes one of the three levels", () => {

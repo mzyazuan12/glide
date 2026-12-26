@@ -238,7 +238,7 @@ test("a task still being spoken: what is complete is done at once, the rest wait
   assert.match(brain.told(0), /STILL SPEAKING\. Their words so far: "open my notes and write"/);
   assert.equal(brain.calls.length, 1, "no new reply until there are more words");
   live.hear("open my notes and write a list with milk");
-  await wait(120);
+  await wait(500); // the last word may still be taken back for a moment
   assert.deepEqual(desk.ops().filter((op) => ["open", "click"].includes(op)), ["open", "click"], "before the sentence is over");
   assert.equal(brain.calls.length, 3, "after it did something it looks once more, and a done ends nothing yet");
   live.hear("open my notes and write a list with milk and eggs", { final: true });
@@ -415,8 +415,8 @@ test("a click the safety check stops needs the user's own yes", async () => {
   assert.match(fine.asked[0].action, /click "Delete all"/);
   const refused = await run({ verdict: "stop", reason: "You only asked to tidy." }, { ok: false, code: "not_approved" });
   assert.equal(refused.clicked, false);
-  assert.match(refused.reviews[1].label, /Allow Glide to click "Delete all"\? You only asked to tidy\./);
-  assert.match(refused.told, /safety check stopped the click/);
+  assert.deepEqual(refused.reviews.map(({ label, note, approve }) => [label, note, approve]), [["Delete all", "You only asked to tidy.", true]], "one question, and no countdown before it");
+  assert.match(refused.told, /did not say yes to "Delete all" \(You only asked to tidy\.\)/);
   const allowed = await run({ verdict: "stop", reason: "" }, { ok: true, result: "continue" });
   assert.equal(allowed.clicked, true);
 });

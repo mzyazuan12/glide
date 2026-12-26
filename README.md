@@ -29,7 +29,7 @@ Tap the right Option key and talk:
 
 > Open Notes, make a new note called Groceries, and write what I need for pancakes.
 
-Notes opens while you are still talking. Glide starts a part of your sentence as soon as it is clear, and a tick under your words says what is done. Say something more halfway ("oh, and add coffee") and it adds that. Ask it something halfway and it answers without stopping its work. When it's done, **Undo** in the notch takes the task back.
+Notes opens while you are still talking. Glide starts a part of your sentence as soon as it is clear, and one short line says what it is doing. Say something more halfway ("oh, and add coffee") and it adds that. Ask it something halfway and it answers without stopping its work. When it's done, **Undo** in the notch takes the task back.
 
 It works with Claude Code, Codex and other AI tools you already have, or with a key of your own.
 
@@ -66,8 +66,8 @@ You can also download `Glide.zip` from [Releases](https://github.com/mzyazuan12/
 
 ## What it can do
 
-- **It acts while you talk.** The model writes one command per line, and each line runs the moment it is written. The next picture of the screen goes back at once.
-- **Voice mode, if you want it.** The microphone stays open and [you just talk](docs/guide.md#voice-mode). A small bar shows what it hears and how far it is, and it leaves alone what you say to others.
+- **It acts while you talk.** The model writes one command per line, and each line runs the moment it is written. While that goes on, the next picture and your next words are on their way to it already. What holds nothing to do, such as a cough or a stray word, is ignored.
+- **Voice mode, if you want it.** The microphone stays open and [you just talk](docs/guide.md#voice-mode). A small bar of glass shows that it listens and what it is doing, and it leaves alone what you say to others.
 - **One long conversation.** "It", "the second one" and "the same again" mean what you think, also in long tasks and [in the next one](docs/guide.md#it-remembers-what-you-just-said).
 - **Undo.** One press in the notch [takes back what the last task did](docs/guide.md#undo), as far as that is possible.
 - **It knows the shortcuts.** Those that work on every Mac, and those of the app in front, [read from its menus](docs/guide.md#keys-and-menus-by-name) in your language.
@@ -80,11 +80,11 @@ Every setting is in the notch, and every one is explained in the [guide](docs/gu
 
 ## Good to know
 
-- **You decide how much it does by itself**: ask first, automatic, or no questions at all. Before a button like Send, Pay or Delete it shows a countdown, unless you turned that off.
+- **You decide how much it does by itself**: ask first, automatic, or no questions at all. Before a Send, Pay or Delete [a small card appears beside the button](docs/guide.md#staying-in-control): Tab does it, Esc doesn't.
 - **Your hands come first.** Click or scroll and Glide waits for you. Press Esc twice and it stops.
 - **Password fields are closed to it**, and you can name [apps it must not see](docs/guide.md#staying-in-control).
 - **It makes mistakes**, and more of them with a small model. Look at the result yourself when it matters. What was tried, and how it went, is under [What was measured](docs/measured.md).
-- **What it costs** depends on your AI plan or key. Glide itself is free.
+- **What it costs** depends on your AI plan or key. Glide itself is free. It asks the model often to be quick, [about 18 times in a spoken task](docs/guide.md#the-ai-it-uses).
 
 If something doesn't work, the [guide](docs/guide.md#if-something-goes-wrong) has the usual causes.
 
@@ -97,11 +97,11 @@ Skydive is OpenAI's live computer use in ChatGPT. Glide is an independent, open 
 | Price | Part of ChatGPT Pro, from $100 a month | Free. It uses the AI plan or key you have |
 | Time | 5 hours a week on the $100 plan | No limit of its own |
 | Model | OpenAI's | Yours to choose |
-| Source code | Not published | Here, MIT licence, except the designs of the pointers and the icon |
+| Source code | Not published | Here, MIT licence, except the designs of the pointers |
 | Runs on | Mac and Windows | Mac |
 | Talking to it while it works | Yes | Yes |
 
-Prices and limits are from [OpenAI's announcement](https://openai.com/index/meet-skydive/) and [pricing page](https://chatgpt.com/pricing) on 21 December 2026. Skydive also comes with ChatGPT Business Premium, and Plus subscribers can try it for 60 minutes a week until 2 January 2027. The two were never measured side by side. Skydive's model was trained for this job and yours probably wasn't, so Skydive may well be faster or more accurate on hard screens.
+Prices and limits are from [OpenAI's announcement](https://openai.com/index/meet-skydive/) and [pricing page](https://chatgpt.com/pricing) on 21 December 2026. Skydive also comes with ChatGPT Business Premium, and Plus subscribers can try it for 60 minutes a week until 2 January 2027. One person gave both the same 20 tasks by voice on 26 December 2026. **Skydive was ahead of Glide 0.10**: it got all 20 right and Glide 17, and where both were right it was done 2.7 seconds after the last word and Glide after 3.6, both middle values. Glide has become quicker since, but the two have not been compared again. [How it went](docs/measured.md#beside-skydive).
 
 ## Privacy
 
@@ -128,4 +128,4 @@ A build of your own is signed for your Mac only, so macOS asks for the permissio
 
 ## Licence
 
-The code in this repository is under the [MIT licence](LICENSE). The pointers of the ready-made app (Liquid, Swarm, Pixel flow, Aero, Dream, Cobra, Pixel cat, Shiba and Arrow) and its icon are not part of it. Their code and drawings are not published, they come with the free download, and all rights to them are reserved, also in the pictures of them on this page. Glide built from this code shows a plain flat arrow. Quick ears are [Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) by NVIDIA, prepared for Macs by [FluidInference](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v2-coreml), both under CC BY 4.0. They are not part of the app: Glide downloads them when you ask for them.
+The code in this repository is under the [MIT licence](LICENSE). The pointers of the ready-made app (Liquid, Swarm, Pixel flow, Aero, Dream, Cobra, Pixel cat, Shiba and Arrow) are not part of it. Their code and drawings are not published, they come with the free download, and all rights to them are reserved, also in pictures of them, such as the icon and those on this page. Glide built from this code shows a plain flat arrow. Quick ears are [Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) by NVIDIA, prepared for Macs by [FluidInference](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v2-coreml), both under CC BY 4.0. They are not part of the app: Glide downloads them when you ask for them.

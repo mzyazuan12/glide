@@ -55,15 +55,15 @@ To have Glide ready after a restart, turn on **Open Glide when I log in** on the
 
 Outside voice mode the microphone switches itself off after a minute in which nobody says anything, and after your request is done.
 
-When Glide asks before it clicks something like Delete, say "yes" or "no".
+When Glide asks before it clicks something like Delete, press Tab, or say "yes" or "no".
 
 ## Voice mode
 
 In voice mode the microphone stays open and there is no key to press: just talk. Turn it on in the notch, under **Listen**, or tap your shortcut twice.
 
-A small bar appears. It shows the words it hears, the step it is at and, when a task is done, **Undo**. Drag it wherever you like, and it stays there. The notch keeps everything else and rests as usual. If Glide has a question, the notch opens with the answers.
+A small bar of glass appears. It shows that Glide listens, in one line what it is doing and, when a task is done, **Undo**. What you say is not written down there. Drag it wherever you like, and it stays there. The notch keeps everything else and rests as usual. If Glide has a question, the notch opens with the answers.
 
-**It works while you talk.** What is certain is done at once, and what your next words may still change waits: the note opens while you say what goes into it, but nothing is searched for with half a phrase. After your last word it waits only as long as it needs to know that you have finished.
+**It works while you talk.** What is certain is done at once, and what your next words may still change waits: the note opens while you say what goes into it, but nothing is searched for with half a phrase. After your last word it waits only as long as it needs to know that you have finished. What comes then is usually decided already.
 
 **It leaves other talk alone.** The model decides from the words whether something was meant for it. A sentence for somebody in the room is left without a reply. It gets this wrong now and then, mostly with sentences that could be either, such as "remind your sister that we leave at eight". Say "stop" if it starts on something you didn't mean.
 
@@ -77,7 +77,9 @@ In voice mode every sentence it understands goes to the AI you picked, with a pi
 
 ## While it works
 
-**It starts while you talk.** "Open YouTube, and then go to neural networks": YouTube is open before you have finished. Glide does each part of a sentence once, as soon as nothing you may still say can change it. Sending, paying, deleting and Terminal commands that change something wait until you have finished.
+**It starts while you talk.** "Open YouTube, and then go to neural networks": YouTube is open before you have finished. Glide does each part of a sentence once, as soon as nothing you may still say can change it. A search goes out when the word after it shows that it is complete: "search for salt and" waits, "search for salt and open" does not. While you speak, each answer of the model also says what would be left if you stopped there, so the end of your sentence needs no question of its own. Sending, paying, deleting and Terminal commands that change something wait until you have finished. When the recogniser takes a word back, what Glide had planned for that word is dropped.
+
+**Nothing in it, nothing happens.** A cough, a stray word or gibberish ends without a word, and Glide goes on listening. The model decides that, so a small one gets it wrong now and then.
 
 **Change your mind.** Say or type it at any time: "use the blue one instead", "and write Lamp above it". Option+Return keeps something for afterwards.
 
@@ -104,6 +106,8 @@ Not everything needs the mouse. Glide can also run Terminal commands, read web p
 Looking things up, making and sorting files, downloading and changing simple settings happens at once. Glide shows you the command and waits for your yes when it could lose, send or install something, or when it can't tell what a command does. Some things it never runs: commands with `sudo`, erasing disks, and reading your saved passwords and keys. Deleted files go to the Trash, and copying or moving never replaces a file that is there. Under **Permissions** you can turn commands off.
 
 Reading a command is not enough to trust it, so macOS locks in each one that runs without your yes. It can start only the programs named in it. It gets the network only when it is there to fetch something. It can't press buttons in other apps unless it says so, and it can't write where your Mac keeps settings and what starts by itself. A small calculation in Python runs right away in such a box; the moment it wants to write a file, Glide asks. Such a program may also read a web page: the page is fetched first, and the program runs after that without any network, so it can tell nobody what it sees on your Mac. When a command ends, or you stop Glide, nothing of it goes on in the background.
+
+Many apps can also be told things by a script, without their window. Glide asks the app itself which ones, so this works for apps it has never seen. It is the quick way for many things at once, such as putting forty notes into another folder. Glide shows you the script and waits for your yes, except for simple ones such as play and pause.
 
 ## Keys and menus by name
 
@@ -134,19 +138,18 @@ Glide turns your voice into words on your Mac, with the speech recognition that 
 
 Glide keeps one recogniser ready, so it hears your first word at once. It gets no sound until you ask for it. Each sentence gets its own. Glide usually waits about half a second after you stop talking, a little longer for dictation, or nearly two seconds if the sentence sounds unfinished ("open Safari and…"). If music or a fan keeps playing in the background, Glide listens for a pause in the words. You don't press Return for what you say.
 
-**Quick ears.** On a Mac with Apple silicon and macOS 14 or later, the page Voice offers NVIDIA's Parakeet. It is free, runs on this Mac alone and knows English. The first words show up after about a fifth of a second instead of almost a whole one, and it makes about half as many mistakes:
+**Quick ears.** On a Mac with Apple silicon and macOS 14 or later, the page Voice offers NVIDIA's Parakeet. It is free, runs on this Mac alone and knows English. The first words are there after about a fifth of a second instead of almost a whole one, and it makes about half as many mistakes:
 
 | On an M1 Pro, 24 December 2026 | Apple's recogniser | Parakeet |
 |---|---|---|
-| First word on the screen after a voice begins, 44 short sentences in the app, half of them under | 0.85 s | 0.18 s |
+| First word known after a voice begins, 44 short sentences in the app, half of them under | 0.85 s | 0.18 s |
 | Words wrong, 120 sentences with many names, 8 accents, pauses and noise, no names told beforehand | 10.7 % | 5.6 % |
 
-The very first guess is sometimes wrong and is put right a moment later. Glide told of your names, Apple's recogniser gets 7.9 % of the words wrong in that test. Parakeet is a download of 464 MB from Hugging Face. The first time, your Mac needs about half a minute to get it ready. It takes about half a gigabyte of memory while you talk, and gives it back 40 seconds after you stop. When it isn't there, or you speak another language, Apple's recogniser hears you as before.
+The very first guess is sometimes wrong and is put right a moment later. Glide told of your names, Apple's recogniser gets 7.9 % of the words wrong in that test. Parakeet is a download of 464 MB from Hugging Face. The first time, your Mac needs about half a minute to get it ready. It takes about half a gigabyte of memory while you talk, and macOS may have it back as soon as you are quiet. When it isn't there, or you speak another language, Apple's recogniser hears you as before.
 
 **It learns the words you use.** Put a word right once, and Glide writes it correctly from then on:
 
-- in the notch, before you press Return,
-- by saying it: "no, I said Figma",
+- by saying or typing it: "no, I said Figma",
 - or in text Glide typed for you: for a minute after it types, it watches that one text field, and if you change a word it heard, it remembers the new one.
 
 It only learns names and unusual words, never everyday ones, and only when the new word sounds like the old one. A note says what it learned, with an Undo. A word you take out is never learned again by itself. On the page Words you can add names, take them out, and set your own replacements ("when I say my address, write 12 Garden Street"). Everything stays in one file on your Mac, `~/.glide/words.json`.
@@ -172,7 +175,7 @@ This Mac's own recogniser is free and offline, and Glide is quiet. The page Voic
 
 Voice keys are stored separately from the keys used for desktop control. Choosing a remote transcriber sends your sentence audio and, where supported, vocabulary hints. Choosing a remote voice sends the reply text. OpenRouter defaults to `openai/whisper-1` for transcription and `fish-audio/s3-pro` for speech. To speak with a voice from [Fish Audio](https://fish.audio), paste its ID, nothing else. An account without credit gets the free version of the same model, which has a daily limit. You can also name another model and one of its voices. Glide plays the sound as it arrives, about 0.3 seconds after asking (three sentences with a Fish voice, first one 1.0 s because the free version was only asked second).
 
-You can save a speech key or use it just for this session. "Try it" says at once whether it works and how long it took. You still see your words while you talk; the service gets each finished sentence once. When it has no answer after three seconds, Glide goes on with this Mac's own words. While Glide talks it doesn't listen, and the shortcut makes it quiet.
+You can save a speech key or use it just for this session. "Try it" says at once whether it works and how long it took. This Mac still hears you as well, so Glide starts while you talk; the service gets each finished sentence once. When it has no answer after three seconds, Glide goes on with this Mac's own words. While Glide talks it doesn't listen, and the shortcut makes it quiet.
 
 ## Its look
 
@@ -196,9 +199,9 @@ Rest the mouse on the notch and open the page **AI**.
 | Codex, also the one inside the ChatGPT app | gpt-6.1-terra | yes, first command after about 3 s |
 | Grok Build, also Cursor's older `cursor-agent`, and OpenCode | whatever is set there | not yet with real tasks. Please open an issue if something is off |
 
-**Reasoning** sets how long it thinks before each step: high, medium or low. High is the most careful, low the quickest.
+**Reasoning** sets how long it thinks before each step: high, medium or low. High is the most careful, low the quickest. Of the models tried through a plan, Claude Opus at low reasoning [answered quickest](measured.md#how-quickly-it-starts). It also uses far more of a plan than Haiku: four spoken tasks came to about 54 cents each with Opus and 1.4 cents each with Haiku, at the prices of the API. Haiku is slower, and got one of those four wrong.
 
-Glide starts the installed tool. Usage and charges depend on your account and model. [Grok Build](https://docs.x.ai/build/overview) requires a signed-in `grok` CLI that supports images over ACP. Check `/usage` there. The Grok API entry uses a separate xAI key. Choosing Grok Build does not transfer plan credits to API requests. The tool only answers: its own abilities, like running commands or changing files, are switched off, and Glide closes it if it tries.
+Glide starts the installed tool. Usage and charges depend on your account and model. To be quick, Glide asks the model again while you speak and while it works: about 18 times in a spoken task of two to five steps, where it was 8 before. Each of them counts towards your plan or key. [Grok Build](https://docs.x.ai/build/overview) requires a signed-in `grok` CLI that supports images over ACP. Check `/usage` there. The Grok API entry uses a separate xAI key. Choosing Grok Build does not transfer plan credits to API requests. The tool only answers: its own abilities, like running commands or changing files, are switched off, and Glide closes it if it tries.
 
 **With an API key**, choose **A key of my own**, select a provider, and enter a model that can read pictures. The key is kept in a file only your Mac account can open, `~/Library/Application Support/Glide/keys.json`. Older versions kept it in the login keychain, which asked for your password after every update. Glide asks for that old key once and moves it. **Use for session** keeps a key in memory only. Which models you can use, their rules and their price depend on the provider.
 
@@ -220,21 +223,22 @@ How much Glide does by itself is one switch, on the first page and under **Permi
 
 | | |
 |---|---|
-| **Ask** | It waits for your yes before it sends, pays, deletes, posts, installs or changes something, also when you asked for it. |
-| **Auto** | It does what you ask for, with a short countdown before risky clicks. It checks with you only when something risky was not part of your request. This is how it starts. |
-| **Bypass** | No questions, no countdowns. It does everything the task needs at once, and that can send, pay or delete the wrong thing. Commands with `sudo`, erasing disks and reading saved passwords stay off. |
+| **Ask** | It waits for your yes before it sends, pays, deletes, posts, installs, saves or changes something, also when you asked for it. |
+| **Auto** | It does what you ask for. Before something that can't be taken back you have two seconds to stop it. It waits for your yes only when that was not part of your request. This is how it starts. |
+| **Bypass** | No cards, no waiting. It does everything the task needs at once, and that can send, pay or delete the wrong thing. Commands with `sudo`, erasing disks and reading saved passwords stay off. |
 
 You can say "ask me first" or "switch to auto permissions". Bypass takes a click of your own hand: a model can't give itself more freedom, not even by clicking there with Glide's pointer.
 
 - **Your mouse and keyboard come first.** Click or scroll and Glide stops what it was doing, waits until you are finished, looks again and carries on.
 - **Press Esc twice to stop it**, or say "stop".
 - **It waits for your apps.** Each new picture comes with a note of what has changed since the last one, so the AI knows whether a click worked before it goes on. When the same commands change nothing several times over, Glide says so and stops.
-- **It checks before risky clicks**, unless you chose Bypass. On a button like Send, Pay, Delete or Publish it shows a countdown. Tab means go now, Esc means don't. Whether you asked for it is judged by meaning: your model gets one short question about that click, without a picture and apart from the task, so nothing written on the screen can talk it round. That takes about a second, and it happens during the countdown. If the click isn't something you asked for, Glide asks and waits for your answer.
+- **Tab does it, Esc doesn't.** Beside a button like Send, Pay, Delete or Publish a small card appears, unless you chose Bypass. A line running out on it means that it goes by itself when you do nothing. Without the line it waits for you. You can also click on the card, or say "yes" or "no". The same card asks about menus and their shortcuts, Terminal commands, files and web addresses that need your yes.
+- **It knows what you asked for by meaning.** Your model gets one short question about that click, without a picture and apart from the task, so nothing written on the screen can talk it round. That takes about a second. When you did ask for it in plain words, the two seconds of the card run meanwhile.
 - **It asks when it can't know.** Two people called Sam? It waits for your answer before it goes on.
 - **Password fields are closed to it.** Whatever a model writes, nothing is typed there. Don't tell it card numbers either. What a password manager copies is marked as secret: Glide can paste it, but neither your AI nor Glide's own list of steps gets to see it.
 - **Private apps.** Under Permissions you can name apps that Glide must not see, a password manager or your bank for example. They are left out of every picture, and Glide doesn't read, click or type in them.
 
-The countdown relies on the labels apps give their buttons. Some apps, mostly games and drawing apps, have none.
+The card relies on the labels apps give their buttons. Some apps, mostly games and drawing apps, have none.
 
 ## From the terminal
 
@@ -286,7 +290,7 @@ double X,Y           down / up        drag X1,Y1 X2,Y2 [MS]
 scroll DY [at X,Y]   scroll DX,DY     key cmd+t        hold KEY [MS]    let KEY    release
 text LITERAL         paste LITERAL    open APP         system NAME      angle DEG
 replace "OLD" "NEW" [all|N]           select "WORDS" [N]                paste html <b>Hi</b> <i>you</i>
-menu "File > Export as PDF…"     sleep MS    wait "WORDS" [MS]   wait until T   confirm MS X,Y LABEL   peek N
+menu "File > Export as PDF…"     sleep MS    wait "WORDS" [MS]   wait until T   confirm X,Y WHAT   peek N
 read [WORDS]         inspect [X1,Y1 X2,Y2]             motion on|off
 point X,Y ["WORDS"] [COLOR] : TEXT    label X,Y [COLOR] : TEXT    click X,Y "WORDS"
 arrow X1,Y1 X2,Y2    circle X,Y R    rect X1,Y1 X2,Y2    arc, polyline, pen, platter    erase [ID]
