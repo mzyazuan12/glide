@@ -16,25 +16,30 @@ const fs = require("node:fs"), readline = require("node:readline");
 const kind = process.env.PRETEND, note = (x) => fs.appendFileSync(process.env.PRETEND_LOG, JSON.stringify(x) + "\\n");
 const say = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
 note({ start: process.argv.slice(2), cwd: process.cwd(), nested: process.env.CLAUDECODE || "" });
-let running = null, count = 0;
+let running = null, count = 0, threads = 0, asked = 0, deaf = process.env.PRETEND_DEAF === "1";
 const words = (parts) => parts.map((p) => p.text || "").join("\\n");
 function answer(text, piece, end) {
   if (/SIGNED OUT/.test(text)) return end("auth");
   if (/USED UP/.test(text)) return end("limit");
   if (/USE A TOOL/.test(text)) return end("tool");
   if (/DIE/.test(text)) process.exit(3);
+  if (/HANG/.test(text)) { deaf = true; return; }
+  if (/first task comes next/.test(text) && process.env.PRETEND_GREETING === "HANGS") { running = setTimeout(() => {}, 60000); return; }
   const lines = /LONG/.test(text) ? Array.from({ length: 200 }, (_, i) => "move " + i + ",5") : ["click 5,5", "answer " + (++count)];
   let i = 0;
   const step = () => { if (i >= lines.length) { running = null; return end(); } piece(lines[i++] + "\\n"); running = setTimeout(step, 5); };
   step();
 }
+const busy = (tell, text, piece, end) => { tell(); running = setTimeout(() => answer(text.replace("BUSY", ""), piece, end), 4000); };
 const cut = (end) => { clearTimeout(running); running = null; note("cut"); setTimeout(end, 20); };
 let finish = () => {};
 readline.createInterface({ input: process.stdin }).on("line", (l) => {
+  if (deaf) return;
   const m = JSON.parse(l);
   if (kind === "claude") {
     if (m.type === "control_request") { say({ type: "control_response", response: { subtype: "success", request_id: m.request_id } }); return cut(() => say({ type: "result", subtype: "error_during_execution", is_error: true })); }
     note({ got: words(m.message.content), images: m.message.content.filter((p) => p.type === "image").map((p) => p.source.data) });
+    if (/BUSY/.test(words(m.message.content))) return busy(() => say({ type: "system", subtype: "api_retry", attempt: 1, max_retries: 10, retry_delay_ms: 4000, error_status: 529, error: "overloaded" }), words(m.message.content), () => {}, () => {});
     return answer(words(m.message.content), (t) => say({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: t } } }), (bad) => {
       if (bad) say({ type: "assistant", error: bad === "auth" ? "authentication_failed" : "rate_limit", message: { content: [{ type: "text", text: "resets 7pm" }] } });
       say({ type: "result", subtype: "success", is_error: Boolean(bad), result: bad || "" });
@@ -44,12 +49,18 @@ readline.createInterface({ input: process.stdin }).on("line", (l) => {
   if (kind === "codex") {
     if (m.method === "initialize") return reply({});
     if (m.method === "config/read") return reply({ config: { mcp_servers: { mail: {} } } });
-    if (m.method === "thread/start") { note({ thread: m.params }); return reply({ thread: { id: "t1" } }); }
+    if (m.method === "thread/start") { threads += 1; asked = 0; note({ thread: m.params }); return reply({ thread: { id: "t1" } }); }
     const done = (status, error) => say({ method: "turn/completed", params: { threadId: "t1", turn: { id: "u1", status, error } } });
     if (m.method === "turn/interrupt") { reply({}); return cut(() => done("interrupted")); }
     if (m.method === "turn/start") {
       reply({ turn: { id: "u1" } });
       note({ got: words(m.params.input), images: m.params.input.filter((p) => p.type === "image").map((p) => p.url), effort: m.params.effort });
+      asked += 1;
+      if (process.env.PRETEND_FILLS) say({ method: "thread/tokenUsage/updated", params: { threadId: "t1", turnId: "u1", tokenUsage: { last: { totalTokens: asked * Number(process.env.PRETEND_FILLS) }, total: { totalTokens: 9e9 }, modelContextWindow: 1000 } } });
+      if (/SHORTEN/.test(words(m.params.input))) for (const method of ["item/started", "item/completed"]) say({ method, params: { threadId: "t1", item: { type: "contextCompaction" } } });
+      if (/MINUTE/.test(m.params.input.filter((p) => p.type === "text").at(-1).text)) return say({ method: "error", params: { threadId: "t1", turnId: "u1", willRetry: true, error: { message: "Reconnecting... 1/5", codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } }, additionalDetails: "exceeded retry limit, last status: 429 Too Many Requests" } } });
+      if (/BREAKS/.test(m.params.input.filter((p) => p.type === "text").at(-1).text)) return say({ method: "error", params: { threadId: "t1", turnId: "u1", willRetry: true, error: { message: "Reconnecting... 1/5" } } });
+      if (/BUSY/.test(words(m.params.input)) || process.env.PRETEND_GREETING === "BUSY" && /first task comes next/.test(words(m.params.input))) return busy(() => say({ method: "error", params: { threadId: "t1", willRetry: true, error: { message: "Reconnecting... 1/5", codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } } } } }), words(m.params.input), () => {}, () => {});
       return answer(words(m.params.input), (delta) => say({ method: "item/agentMessage/delta", params: { threadId: "t1", turnId: "u1", itemId: "i", delta } }), (bad) => {
         if (bad === "tool") return say({ method: "item/started", params: { threadId: "t1", item: { type: "commandExecution" } } });
         done(bad ? "failed" : "completed", bad ? { message: "no", codexErrorInfo: bad === "auth" ? "unauthorized" : "usageLimitExceeded" } : null);
@@ -83,7 +94,7 @@ function pretend(kind, id, extra = {}) {
   fs.writeFileSync(file, PRETEND, { mode: 0o755 });
   fs.writeFileSync(log, "");
   const agent = { ...AGENTS[id], hello: extra.hello || false, env: { ...AGENTS[id].env, PRETEND: kind, PRETEND_LOG: log, ...extra.env } };
-  const model = createAgentModel({ id, file, agent, model: extra.model, effort: extra.effort });
+  const model = createAgentModel({ id, file, agent, model: extra.model, effort: extra.effort, ...extra.times });
   return { model, notes: () => fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) };
 }
 
@@ -108,9 +119,10 @@ for (const [kind, id] of [["claude", "claude-code"], ["codex", "codex"], ["acp",
     history[0] = { role: "system", content: "RULES B" };
     await all(model.stream({ messages: history }));
     assert.match(notes().filter((note) => note.got != null)[2].got, /replace the earlier ones[\s\S]*RULES B/);
-    assert.equal(await all(model.stream({ messages: first("new task") })), "click 5,5\nanswer 1\n", "a new task starts a new one");
+    const again = kind === "codex"; // it begins a new conversation without starting anew
+    assert.equal(await all(model.stream({ messages: first("new task") })), `click 5,5\nanswer ${again ? 4 : 1}\n`, "a new task starts a new one");
     got = notes();
-    assert.equal(got.filter((note) => note.start).length, 2);
+    assert.deepEqual([got.filter((note) => note.start).length, got.filter((note) => note.thread).length], again ? [1, 2] : [2, 0]);
     assert.notEqual(got[0].cwd, os.homedir());
     model.dispose();
   });
@@ -140,6 +152,38 @@ for (const [kind, id] of [["claude", "claude-code"], ["codex", "codex"], ["acp",
   });
 }
 
+const after = (ms) => { const abort = new AbortController(); setTimeout(() => abort.abort(), ms); return abort.signal; };
+for (const [kind, id] of [["claude", "claude-code"], ["codex", "codex"], ["acp", "grok"]]) {
+  test(`${AGENTS[id].name}: one that falls silent and does not even end its answer is replaced, and the next question is answered`, async () => {
+    const { model, notes } = pretend(kind, id, { times: { endMs: 100 } });
+    assert.equal(await all(model.stream({ messages: first("HANG"), signal: after(300) })), "");
+    const history = [...first("one"), { role: "assistant", content: "click 5,5" }, turn("two")], begun = Date.now();
+    assert.equal(await all(model.stream({ messages: history, signal: after(8000) })), "click 5,5\nanswer 1\n");
+    assert.ok(Date.now() - begun < 6000, `${Date.now() - begun} ms`);
+    assert.equal(notes().filter((note) => note.start).length, 2, "a new one is opened");
+    assert.match(notes().filter((note) => note.got != null).at(-1).got, /RULES A[\s\S]*one[\s\S]*two/, "and told what happened");
+    model.dispose();
+  });
+}
+
+for (const [kind, id, status] of [["claude", "claude-code", 529], ["codex", "codex", 429]]) test(`${AGENTS[id].name}: that it does not get through is told at once, and the same tool can be asked again`, async () => {
+  const { model, notes } = pretend(kind, id), begun = Date.now();
+  await assert.rejects(all(model.stream({ messages: first("BUSY") })), (error) => error.status === status && error.message.startsWith(AGENTS[id].name));
+  assert.equal(await all(model.stream({ messages: [...first("one"), { role: "assistant", content: "look" }, turn("two")] })), "click 5,5\nanswer 1\n");
+  assert.ok(Date.now() - begun < 3000, `${Date.now() - begun} ms`);
+  assert.equal(notes().filter((note) => note.start).length, 1);
+  model.dispose();
+});
+
+test("a tool that never starts holds nobody who has given up, and is given up itself after a while", async () => {
+  const { model } = pretend("codex", "codex", { env: { PRETEND_DEAF: "1" }, times: { startMs: 600 } }), begun = Date.now();
+  assert.equal(await all(model.stream({ messages: first("one"), signal: after(50) })), "");
+  assert.ok(Date.now() - begun < 500, `${Date.now() - begun} ms`);
+  await assert.rejects(all(model.stream({ messages: first("one") })), /did not start/);
+  assert.ok(Date.now() - begun < 1500, "counted from its start, not from every question");
+  model.dispose();
+});
+
 test("none of them may use tools of its own", async () => {
   const claude = pretend("claude", "claude-code");
   await all(claude.model.stream({ messages: first("one") }));
@@ -154,8 +198,11 @@ test("none of them may use tools of its own", async () => {
   const { thread } = codex.notes().find((note) => note.thread);
   assert.equal(thread.sandbox, "read-only");
   assert.equal(thread.approvalPolicy, "never");
-  assert.equal(thread.config["features.shell_tool"], false);
+  for (const name of ["shell_tool", "hooks", "memories", "browser_use", "computer_use", "image_generation"]) assert.equal(thread.config[`features.${name}`], false, name);
+  assert.equal(thread.config["skills.include_instructions"], false);
   assert.equal(thread.config["mcp_servers.mail.enabled"], false);
+  // Nor the skills of the user's Codex and its advice on plugins: Glide offers none of them.
+  for (const key of ["features.plugins", "features.tool_suggest", "features.memories", "features.image_generation", "skills.include_instructions", "include_apps_instructions"]) assert.equal(thread.config[key], false, key);
 
   const grok = pretend("acp", "grok");
   await assert.rejects(all(grok.model.stream({ messages: first("USE A TOOL") })), /tool of its own/);
@@ -220,11 +267,112 @@ test("Codex answers its slow first question while the person still talks", async
   model.dispose();
 });
 
+test("the rules are told once, and again only when they have changed", async () => {
+  const ask = (model, talk, rules = "RULES A") => all(model.stream({ messages: [{ role: "system", content: rules }, ...talk] }));
+  const talk = [turn("Picture 1"), { role: "assistant", content: "look" }, turn("Picture 2")];
+  for (const [kind, id] of [["claude", "claude-code"], ["codex", "codex"], ["acp", "grok"]]) {
+    const { model, notes } = pretend(kind, id);
+    await ask(model, [turn("Picture 1")]); await ask(model, talk); await ask(model, talk); await ask(model, talk, "RULES B");
+    const told = notes().filter((note) => note.got).map((note) => note.got.trim());
+    assert.match(told[0], /^RULES A\s+Picture 1$/);
+    assert.equal(told[1], "Picture 2");
+    assert.equal(told[2], "Picture 2");
+    assert.match(told[3], /replace the earlier ones[\s\S]*RULES B\s+Picture 2$/);
+    model.dispose();
+  }
+});
+
+test("a tool that is made ready has read the rules, and is asked in that same conversation", async () => {
+  for (const [kind, id] of [["claude", "claude-code"], ["codex", "codex"]]) {
+    const { model, notes } = pretend(kind, id, { hello: true });
+    await model.warm({ system: "RULES A" });
+    await model.warm({ system: "RULES A" });
+    await all(model.stream({ messages: first("Picture 1") }));
+    const told = notes().filter((note) => note.got).map((note) => note.got.trim());
+    assert.equal(notes().filter((note) => note.start).length, 1);
+    assert.match(told[0], /^RULES A\s+The first task comes next/);
+    assert.equal(told[1], "Picture 1", "the first task sends only its picture");
+    model.dispose();
+  }
+});
+
+test("a greeting that hangs or does not get through does not hold up the first question", async () => {
+  for (const [how, greetMs] of [["HANGS", 1], ["HANGS", 150], ["BUSY", 60000]]) {
+    const { model, notes } = pretend("codex", "codex", { hello: true, env: { PRETEND_GREETING: how }, times: { greetMs } });
+    await model.warm();
+    const begun = Date.now();
+    assert.equal(await all(model.stream({ messages: first("one") })), "click 5,5\nanswer 1\n", how);
+    assert.ok(Date.now() - begun < 3500, `${how} ${Date.now() - begun} ms`);
+    assert.equal(notes().filter((note) => note.start).length, 1);
+    model.dispose();
+  }
+});
+
+test("a question that is there already is not kept waiting by a greeting", async () => {
+  const { model, notes } = pretend("codex", "codex", { hello: true });
+  assert.equal(await all(model.stream({ messages: first("one") })), "click 5,5\nanswer 1\n");
+  assert.equal(await all(model.stream({ messages: first("another") })), "click 5,5\nanswer 2\n", "a new conversation in the same program");
+  assert.deepEqual([notes().filter((note) => note.start).length, notes().filter((note) => note.thread).length, notes().filter((note) => note.got).length], [1, 2, 2]);
+  model.dispose();
+});
+
 test("a warm-up that fails is told by the first question", async () => {
   const { model } = pretend("codex", "codex", { hello: true, env: { PRETEND_DIE_FIRST: "1" } });
   await model.warm();
   model.dispose();
-  assert.equal(await all(model.stream({ messages: first("one") })), "click 5,5\nanswer 2\n", "a fresh one is opened");
+  assert.equal(await all(model.stream({ messages: first("one") })), "click 5,5\nanswer 1\n", "a fresh one is opened");
+  model.dispose();
+});
+
+test("a tool that shortens a long conversation by itself is let do it, and hears the rules again", async () => {
+  const { model, notes } = pretend("codex", "codex"), talk = first("one");
+  await all(model.stream({ messages: talk }));
+  talk.push({ role: "assistant", content: "click 5,5" }, turn("SHORTEN"));
+  assert.equal(await all(model.stream({ messages: talk })), "click 5,5\nanswer 2\n");
+  talk.push({ role: "assistant", content: "click 5,5" }, turn("three"));
+  await all(model.stream({ messages: talk }));
+  talk.push({ role: "assistant", content: "click 5,5" }, turn("four"));
+  await all(model.stream({ messages: talk }));
+  const got = notes().filter((note) => note.got).map((note) => note.got);
+  assert.match(got[2], /RULES A/); assert.match(got[2], /three/);
+  assert.doesNotMatch(got[3], /RULES A/, "once is enough");
+  model.dispose();
+});
+
+test("a conversation that is half full goes on in a fresh one that knows what happened so far", async () => {
+  const { model, notes } = pretend("codex", "codex", { env: { PRETEND_FILLS: "260" } }), talk = first("one");
+  await all(model.stream({ messages: talk }));
+  for (const word of ["two", "three"]) { talk.push({ role: "assistant", content: `after ${word}` }, turn(word)); await all(model.stream({ messages: talk })); }
+  const all_ = notes(), got = all_.filter((note) => note.got);
+  assert.equal(all_.filter((note) => note.start).length, 1, "the same program");
+  assert.equal(all_.filter((note) => note.thread).length, 2);
+  assert.match(got[2].got, /RULES A[\s\S]*one[\s\S]*You wrote:\s+after two[\s\S]*two[\s\S]*You wrote:\s+after three[\s\S]*three/);
+  assert.equal(got[2].images.length, 1, "only the newest picture");
+  model.dispose();
+});
+
+test("the limit for a minute is told as that, not as a broken connection", async (t) => {
+  const { model } = pretend("codex", "codex"), talk = first("one"); t.after(() => model.dispose());
+  await all(model.stream({ messages: talk }));
+  talk.push({ role: "assistant", content: "click 5,5" }, turn("MINUTE"));
+  const error = await all(model.stream({ messages: talk })).catch((one) => one);
+  assert.equal(error.status, 429); assert.match(error.message, /too many requests in this minute/);
+  talk.pop(); talk.push(turn("three"));
+  assert.match(await all(model.stream({ messages: talk })), /^click 5,5/);
+});
+
+test("a broken connection is not waited for: a fresh conversation has less to send than the old one", async () => {
+  const { model, notes } = pretend("codex", "codex"), talk = first("one"), begun = Date.now();
+  await all(model.stream({ messages: talk }));
+  talk.push({ role: "assistant", content: "click 5,5" }, turn("BREAKS"));
+  const error = await all(model.stream({ messages: talk })).catch((one) => one);
+  assert.match(error.message, /connection broke/); assert.ok(!error.status || error.status >= 500, "worth another try");
+  talk.pop(); talk.push(turn("three"));
+  assert.match(await all(model.stream({ messages: talk })), /^click 5,5/);
+  assert.ok(Date.now() - begun < 3000);
+  const seen = notes(), last = seen.filter((note) => note.got).at(-1);
+  assert.deepEqual([seen.filter((note) => note.start).length, seen.filter((note) => note.thread).length, last.images.length], [1, 2, 1]);
+  assert.match(last.got, /RULES A[\s\S]*You wrote:\s+click 5,5[\s\S]*three/);
   model.dispose();
 });
 
@@ -238,5 +386,15 @@ test("after a task a warm, empty conversation waits in the same program", async 
   assert.equal(threads, 2);
   assert.equal(got.length, 4, "a greeting before each task");
   assert.match(notes().filter((note) => note.got).at(-1).got, /^RULES A/, "the rules are told again");
+  model.dispose();
+});
+
+test("the task's last word never runs into what follows it", async () => {
+  const { createAgentModel } = require("../src/agents"), seen = [];
+  const agent = { name: "Test", models: ["x"], connect: () => ({ ready: Promise.resolve(), ask: async (parts, tell) => { seen.push(parts); tell("done\n"); }, cut() {}, close() {} }) };
+  const model = createAgentModel({ id: "claude-code", file: "/none", agent });
+  for await (const piece of model.stream({ messages: [{ role: "system", content: "Rules.\nTask: rename scan seven to passport" }, { role: "user", content: [{ type: "text", text: "Picture 1 (1280x827), taken now." }] }] })) void piece;
+  const all = seen[0].map((part) => part.text || "").join("");
+  assert.match(all, /to passport\n\nPicture 1/);
   model.dispose();
 });

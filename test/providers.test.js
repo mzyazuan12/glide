@@ -44,3 +44,19 @@ for (const provider of [...providers, { id: "custom", url: "https://example.com/
     assert.equal(answer,"done");
   });
 }
+
+test("no credit left and a wrong key are told in plain words, and as what they are", async () => {
+  const ask = async (status, body) => { const model = createModel({ spec: "deepseek:any", apiKey: "k", useEnv: false, fetchImpl: async () => new Response(body, { status }) }); try { for await (const _ of model.stream({ messages: [] })); } catch (error) { return error; } return null; };
+  const broke = await ask(402, '{"error":{"message":"Insufficient Balance (request_id: 1)"}}'); assert.match(broke.message, /no credit left on your DeepSeek account/); assert.doesNotMatch(broke.message, /[{}]/);
+  assert.equal((await ask(400, "Your credit balance is too low to access the API")).status, 402); // Anthropic says it with a 400
+  assert.equal((await ask(429, '{"error":{"code":"insufficient_quota","message":"You exceeded your current quota, please check your plan"}}')).status, 402); // and OpenAI with a 429, which would be waited out
+  assert.match((await ask(401, "bad")).message, /did not accept the key/); assert.match((await ask(400, "bad size")).message, /request failed \(400\)\. bad size/);
+});
+test("Anthropic keeps the rules and all that was said before from one reply to the next", async () => {
+  let sent = null;
+  const model = createModel({ spec: "anthropic:claude-haiku-5-5", apiKey: "test", fetchImpl: async (_url, options) => { sent = JSON.parse(options.body); return new Response("", { status: 200 }); } });
+  const said = (text) => ({ role: "user", content: [{ type: "text", text }] });
+  for await (const event of model.stream({ messages: [{ role: "system", content: "Rules." }, said("one"), { role: "assistant", content: "look" }, said("two")] })) void event;
+  assert.deepEqual(sent.system.map(({ text, cache_control: kept }) => [text, kept?.type]), [["Rules.", "ephemeral"]]);
+  assert.deepEqual(sent.messages.map(({ content }) => (Array.isArray(content) ? content.at(-1).cache_control?.type : undefined)), [undefined, undefined, "ephemeral"]);
+});

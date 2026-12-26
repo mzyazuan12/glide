@@ -248,12 +248,20 @@ for service in Service.voices {
   let data = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String:Any]
   if service.id == "openrouter" {
     precondition(request.url?.absoluteString == "https://openrouter.ai/api/v1/audio/speech")
-    precondition(data["voice"] as? String == "george" && data["response_format"] as? String == "mp3")
+    precondition(data["model"] as? String == "fish-audio/s3-pro" && data["voice"] == nil && data["response_format"] as? String == "pcm")
   }
   if service.id == "groq" { precondition(data["voice"] as? String == "hannah") }
   if service.id == "xai" { precondition(data["voice_id"] as? String == "eve") }
 }
-Settings.defaults.setVolatileDomain(["speech router format":"pcm", "speech voice openrouter model":"demo/model", "speech voice openrouter":"demoVoice"],forName:UserDefaults.argumentDomain)
+// A pasted Fish voice is all it takes; another name belongs to the model it always belonged to.
+for (voice, model) in [("380f5c79a37a4ec39d3c0934ebc42222", "fish-audio/s3-pro"), ("george", "elevenlabs/eleven-v3")] {
+  Settings.defaults.setVolatileDomain(["speech voice openrouter": voice], forName: UserDefaults.argumentDomain)
+  let asked = try JSONSerialization.jsonObject(with: Voice.request("openrouter", "hi").httpBody!) as! [String: String]
+  precondition(asked["model"] == model && asked["voice"] == voice, "\(asked)")
+  let free = try JSONSerialization.jsonObject(with: Voice.request("openrouter", "hi", free: true, file: true).httpBody!) as! [String: String]
+  precondition(free["model"] == model + ":free" && free["response_format"] == "mp3")
+}
+Settings.defaults.setVolatileDomain(["speech voice openrouter model":"demo/model", "speech voice openrouter":"demoVoice"],forName:UserDefaults.argumentDomain)
 let request = try Voice.request("openrouter","hi")
 let object = try JSONSerialization.jsonObject(with:request.httpBody!) as! [String:String]
 precondition(object["model"] == "demo/model" && object["voice"] == "demoVoice" && object["response_format"] == "pcm")
@@ -263,6 +271,10 @@ for code in [401,402,403,429,500] {
     fatalError("unexpected success")
   } catch is Problem {}
 }
+do {
+  try Service.check(HTTPURLResponse(url: request.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!, "openrouter", Data(#"{"error":{"message":"HTTP 400: Reference not found","code":400}}"#.utf8))
+  fatalError("unexpected success")
+} catch let problem as Problem { precondition(problem.text.contains("does not know this voice"), problem.text) }
 
 // QA mode reports what would be spoken without using a speaker or network.
 Settings.defaults.setVolatileDomain(["voice": "mac"], forName: UserDefaults.argumentDomain)

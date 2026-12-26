@@ -36,17 +36,28 @@ enum Settings {
       return Tool(id: id, name: name, models: models)
     }
   }
-  static let efforts = [(name: "Quick", value: "low"), (name: "Balanced", value: "medium"), (name: "Careful", value: "high")]
+  static let efforts = [(name: "High", value: "high"), (name: "Medium", value: "medium"), (name: "Low", value: "low")]
   static var effort: String { get { defaults.string(forKey: "effort") ?? "low" } set { defaults.set(newValue, forKey: "effort") } }
   static var model: String { get { defaults.string(forKey: "model") ?? "" } set { defaults.set(newValue, forKey: "model") } }
   static var language: String { get { defaults.string(forKey: "language") ?? "" } set { defaults.set(newValue, forKey: "language") } } // spoken; "": the Mac's own
-  static var terminal: String { get { defaults.string(forKey: "terminal") ?? "ask" } set { defaults.set(newValue, forKey: "terminal") } } // ask, always, off (src/shell.js)
-  static var talk: Bool { get { defaults.bool(forKey: "talk") } set { defaults.set(newValue, forKey: "talk") } }
+  // How much Glide does by itself: ask, auto or bypass (src/loop.js).
+  static var permission: String { get { defaults.string(forKey: "permission") ?? "auto" } set { defaults.set(newValue, forKey: "permission") } }
+  static let permissions = [(value: "ask", name: "Ask"), (value: "auto", name: "Auto"), (value: "bypass", name: "Bypass")]
+  // Apps that Glide neither sees nor uses, by bundle id.
+  static var privateApps: [String] { get { defaults.stringArray(forKey: "private") ?? [] } set { defaults.set(newValue, forKey: "private") } }
+  static var terminal: Bool { get { defaults.string(forKey: "terminal") != "off" } set { defaults.set(newValue ? "on" : "off", forKey: "terminal") } }
+  // Voice mode: the microphone stays on, and the model knows what was meant for it.
+  static var open: Bool { get { defaults.string(forKey: "listen") == "always" } set { defaults.set(newValue ? "always" : "key", forKey: "listen") } }
+  // Where its bar is, from 0 to 1, counted from the lower left.
+  static var spot: CGPoint {
+    get { let at = defaults.array(forKey: "voice window") as? [Double] ?? []; return at.count == 2 ? CGPoint(x: at[0], y: at[1]) : CGPoint(x: 1, y: 0) }
+    set { defaults.set([Double(newValue.x), Double(newValue.y)], forKey: "voice window") }
+  }
+  // Parakeet hears you, when it is on this Mac (QuickEars.swift). Off: Apple's recogniser.
+  static var quick: Bool { get { defaults.object(forKey: "quick ears") as? Bool ?? true } set { defaults.set(newValue, forKey: "quick ears") } }
   // The pointer rides beside your mouse. Off: it rests in the notch.
   static var follows: Bool { get { defaults.object(forKey: "follows") as? Bool ?? true } set { defaults.set(newValue, forKey: "follows") } }
   static var hinted: Bool { get { defaults.bool(forKey: "hinted") } set { defaults.set(newValue, forKey: "hinted") } } // it was said once where Glide lives
-  // Apps Glide shall not offer to connect again.
-  static var never: [String] { get { defaults.stringArray(forKey: "never connect") ?? [] } set { defaults.set(newValue, forKey: "never connect") } }
   // Speech services (Services.swift). "": this Mac hears, and Glide does not talk.
   static var hearing: String { get { defaults.string(forKey: "hearing") ?? "" } set { defaults.set(newValue, forKey: "hearing") } }
   static var voice: String { get { defaults.string(forKey: "voice") ?? "" } set { defaults.set(newValue, forKey: "voice") } }

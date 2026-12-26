@@ -67,18 +67,28 @@
 //      quarters and thirds, full, center, minimize, close, fullscreen, or "x":..,"y":..,"w":..,"h":..
 //   start also takes "tellCursor":true: the pointer is not drawn here but sent as
 //      {"ev":"cursor","x":..,"y":..} for the app that draws it.
+//   {"id":"23","op":"menu","do":"list"}              every command in the front app's menu bar, without opening
+//      it: "items":[{"t":title,"u":index of the menu it is in,"i":identifier,"c":key,"m":modifiers,"k":key code,
+//      "off":1,"x":"✓","s":1}]. What is known comes at once ("cached":true); "fresh":true reads it again.
+//   {"id":"24","op":"menu","do":"press","path":["File","Export as PDF…"],"i":"..","want":true}   presses one;
+//      with "want" only when its tick is not that way yet. "do":"where" only looks. "pid":.. for tests.
+//   {"id":"24","op":"app","do":"list"}               the open apps, the front one first: "apps":[{"name","kind":"music"}]
+//   {"id":"24","op":"clipboard"}                      what was copied: "count" goes up with every copy, "text" (the first
+//      200000 characters of it), "length" of the whole text, "types"
+//   {"id":"25","op":"space","to":3}                  goes to that desktop
+//      symbolic and space take "tell":true: they say what they would press and press nothing.
 // Run as "livedesk warm" once after a build so the careful text reader is ready,
-// and as "livedesk access" to print what macOS allows.
+// as "livedesk access" to print what macOS allows, and as "livedesk menus" for tests: only the
+// menu bar and what the system shortcuts are, without any way to press a key.
 //   {"op":"erase","id":"a","rid":"20"}                  omit id: erase everything
 //      draw/erase: `id` names the drawing; they answer only when `rid` is given.
 //   {"id":"21","op":"inkState"}                         overlay diagnostics (QA: "debugCursor":[x,y])
 //   {"op":"cursorAngle","deg":-20}                      tilts the agent cursor
 //   {"id":"22","op":"tree","max":220,"ms":700}          text and controls of the front window, with frames
 //   {"id":"23","op":"focus"}                            front app, focused element, the window's default button
-//   {"id":"24","op":"zoom","x":..,"y":..,"w":..,"h":..,"maxEdge":1400}   sharp picture of one area -> path
+//   {"id":"24","op":"zoom","x":..,"y":..,"w":..,"h":..,"maxEdge":1400}   sharp picture of one area -> path, and the colour most of it has
 //   {"id":"25","op":"record","path":"x.mp4","audio":false,"mic":false}   movie of the main display (macOS 15)
 //   {"id":"26","op":"recordStop"}
-//   {"op":"listen","on":true}                           what the Mac plays, as {"ev":"audio"} (16 kHz mono PCM)
 //   {"id":"27","op":"captureKeys","on":true}            the user's typing comes here as {"ev":"typed"} instead of
 //                                                       reaching the front app (their words go to your own field)
 //   {"id":"28","op":"activateLast"}                     brings back the last front app that is not ours
@@ -101,6 +111,7 @@
 //   {"ev":"error","code":"...","error":"..."}
 
 
+#import <dlfcn.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <CoreAudio/CoreAudio.h>
 #import <AppKit/AppKit.h>
@@ -209,6 +220,11 @@ static const double kCursorFadeAfter = 1.5;
 
 static dispatch_queue_t gOutQueue;
 
+static NSSet<NSString *> *gPrivateBundles; // apps the user keeps private, by bundle id
+static BOOL isPrivatePid(pid_t pid);
+static void privateReply(id requestId, pid_t pid);
+static pid_t axFrontPid(void);
+static pid_t pidUnder(CGPoint at);
 static double liveNow(void) {
   struct timespec ts;
   clock_gettime(CLOCK_UPTIME_RAW, &ts);
@@ -570,6 +586,7 @@ static void runInput(NSDictionary *request, unsigned long long generation);
 static BOOL activateLastFront(double waitSeconds);
 static void livePaste(NSDictionary *request, unsigned long long generation);
 static void liveSymbolic(NSDictionary *request);
+static void goToSpace(NSDictionary *request, unsigned long long generation);
 
 static void executeInput(NSDictionary *request, unsigned long long generation) {
   static NSDictionary<NSString *, NSNumber *> *uses;
@@ -578,7 +595,7 @@ static void executeInput(NSDictionary *request, unsigned long long generation) {
     uses = @{ @"move": @(kUsesPointer), @"moveRel": @(kUsesPointer), @"scroll": @(kUsesPointer),
               @"down": @(kUsesClick), @"up": @(kUsesClick), @"click": @(kUsesClick), @"review": @(kUsesClick),
               @"key": @(kUsesKeyboard), @"keydown": @(kUsesKeyboard), @"keyup": @(kUsesKeyboard), @"text": @(kUsesKeyboard),
-              @"paste": @(kUsesKeyboard), @"symbolic": @(kUsesKeyboard) };
+              @"paste": @(kUsesKeyboard), @"symbolic": @(kUsesKeyboard), @"space": @(kUsesKeyboard) };
   });
   uint32_t busy = [request[@"op"] isKindOfClass:[NSString class]] ? uses[request[@"op"]].unsignedIntValue : 0;
   // While the user decides about something, their own mouse and keys are theirs.
@@ -636,6 +653,13 @@ static void runInput(NSDictionary *request, unsigned long long generation) {
     inkCursorTouch(liveCursor(), down);
     liveReply(requestId, YES, nil, nil, nil);
     return;
+  }
+  // Whatever a model writes, nothing is typed or clicked in a private app.
+  if (gPrivateBundles.count) {
+    BOOL keys = [@[ @"key", @"keydown", @"text", @"paste", @"window" ] containsObject:op], mouse = [@[ @"click", @"down", @"scroll" ] containsObject:op];
+    pid_t owner = keys || mouse ? axFrontPid() : 0;
+    if (!isPrivatePid(owner) && mouse) owner = pidUnder(isfinite(numberField(request, @"x", NAN)) && isfinite(numberField(request, @"y", NAN)) ? CGPointMake(numberField(request, @"x", 0), numberField(request, @"y", 0)) : liveCursor());
+    if (isPrivatePid(owner)) { privateReply(request[@"id"], owner); return; }
   }
   if ([op isEqualToString:@"click"]) {
     // Do not post a click if the cursor moved during the accessibility check.
@@ -715,6 +739,7 @@ static void runInput(NSDictionary *request, unsigned long long generation) {
   }
   if ([op isEqualToString:@"paste"]) { livePaste(request, generation); return; }
   if ([op isEqualToString:@"symbolic"]) { liveSymbolic(request); return; }
+  if ([op isEqualToString:@"space"]) { goToSpace(request, generation); return; }
   liveReply(requestId, NO, @"unknown_op", [NSString stringWithFormat:@"Unknown op %@.", op], nil);
 }
 
@@ -1018,6 +1043,30 @@ static void hiddenKeysWatch(BOOL (*wanted)(CGKeyCode code), BOOL (*pressed)(CGKe
 
 // ---------------------------------------------------------------- the front app
 
+// ── Private apps ──
+// Apps the user has named: never in a picture, never read, never touched.
+static atomic_int gHoldFrames;
+static BOOL isPrivateBundle(NSString *bundle) { return bundle.length > 0 && [gPrivateBundles containsObject:bundle]; }
+static BOOL isPrivatePid(pid_t pid) { return gPrivateBundles.count > 0 && pid > 0 && isPrivateBundle([NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleIdentifier); }
+static void privateReply(id requestId, pid_t pid) {
+  NSString *name = [NSRunningApplication runningApplicationWithProcessIdentifier:pid].localizedName ?: @"That app";
+  liveReply(requestId, NO, @"private_app", [NSString stringWithFormat:@"%@ is private: the user does not want Glide to see or use it.", name], @{ @"app": name });
+}
+static void shutOutPrivate(NSRunningApplication *app);
+
+// The app whose window lies on top at a place.
+static pid_t pidUnder(CGPoint at) {
+  NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+  for (NSDictionary *window in windows) {
+    CGRect frame;
+    pid_t pid = [window[(id)kCGWindowOwnerPID] intValue];
+    if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(id)kCGWindowBounds], &frame) || !CGRectContainsPoint(frame, at)) continue;
+    if ([window[(id)kCGWindowAlpha] doubleValue] < 0.05 || [gOwnPids containsObject:@(pid)] || pid == getpid()) continue;
+    return pid;
+  }
+  return 0;
+}
+
 static void noteFrontApp(NSRunningApplication *app) {
   if (!app) return;
   pid_t pid = app.processIdentifier;
@@ -1028,6 +1077,11 @@ static void noteFrontApp(NSRunningApplication *app) {
 
 static void startFrontWatch(void) {
   noteFrontApp(NSWorkspace.sharedWorkspace.frontmostApplication);
+  if (gPrivateBundles.count) for (NSNotificationName name in @[ NSWorkspaceDidLaunchApplicationNotification, NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidUnhideApplicationNotification ])
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+      NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+      if (isPrivateBundle(app.bundleIdentifier)) shutOutPrivate(app);
+    }];
   [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceDidActivateApplicationNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
     noteFrontApp(note.userInfo[NSWorkspaceApplicationKey]);
   }];
@@ -1108,10 +1162,12 @@ static CGEventRef userTapCallback(CGEventTapProxy proxy, CGEventType type, CGEve
     case kCGEventMouseMoved: case kCGEventLeftMouseDragged: case kCGEventRightMouseDragged: case kCGEventOtherMouseDragged: {
       double dx = (double)CGEventGetIntegerValueField(event, kCGMouseEventDeltaX);
       double dy = (double)CGEventGetIntegerValueField(event, kCGMouseEventDeltaY);
-      if (now - gUserMoveStart > 0.3) { gUserMoveStart = now; gUserMoveAccum = 0; }
-      gUserMoveAccum += fabs(dx) + fabs(dy);
-      // A resting hand jitters a point or two; a deliberate move does not.
-      if (gUserMoveAccum >= 6) { gUserMoveAccum = 0; userActivity(@"mouse"); }
+      static double wayX = 0, wayY = 0;
+      if (now - gUserMoveStart > 0.3) { gUserMoveStart = now; gUserMoveAccum = 0; wayX = wayY = 0; }
+      wayX += dx; wayY += dy;
+      gUserMoveAccum = fabs(wayX) + fabs(wayY);
+      // From where it began: a resting hand trembles back and forth, a deliberate move gets somewhere.
+      if (gUserMoveAccum >= 6) { gUserMoveAccum = 0; wayX = wayY = 0; userActivity(@"mouse"); }
       break;
     }
     default:
@@ -1149,13 +1205,16 @@ static void startUserWatch(void) {
 // ---------------------------------------------------------------- system shortcuts
 
 // Names for macOS's own keyboard shortcuts, with their ids in the user's
-// shortcut settings and the factory keys.
+// shortcut settings and the factory keys. The ids from 118 on are as listed in
+// github.com/yk4to/symbolic-hotkeys.nix (MIT), checked against Apple's own page of
+// shortcuts (support.apple.com/102650) and the table of a Mac with macOS 27.
 typedef struct { const char *name; int identifier; CGKeyCode code; CGEventFlags flags; } GlideSystemKey;
 #define REN_CMD kCGEventFlagMaskCommand
 #define REN_CTRL kCGEventFlagMaskControl
 #define REN_ALT kCGEventFlagMaskAlternate
 #define REN_SHIFT kCGEventFlagMaskShift
 #define REN_FN kCGEventFlagMaskSecondaryFn
+static const CGKeyCode kNoKey = 65535; // there, but without a key until the user gives it one
 static const GlideSystemKey kSystemKeys[] = {
   { "menu_bar", 7, 120, REN_CTRL | REN_FN }, { "dock", 8, 99, REN_CTRL | REN_FN }, { "toolbar", 10, 96, REN_CTRL | REN_FN },
   { "floating_window", 11, 97, REN_CTRL | REN_FN }, { "active_window", 9, 118, REN_CTRL | REN_FN }, { "status_menus", 57, 100, REN_CTRL | REN_FN },
@@ -1169,47 +1228,142 @@ static const GlideSystemKey kSystemKeys[] = {
   { "character_viewer", 50, 49, REN_CMD | REN_CTRL }, { "voiceover", 59, 96, REN_CMD | REN_FN },
   { "previous_input_source", 60, 49, REN_CTRL }, { "next_input_source", 61, 49, REN_CTRL | REN_ALT },
   { "spotlight", 64, 49, REN_CMD }, { "finder_search", 65, 49, REN_CMD | REN_ALT }, { "look_up", 70, 2, REN_CMD | REN_CTRL }, { "help", 98, 44, REN_CMD | REN_SHIFT },
+  { "previous_window", 220, 50, REN_CMD | REN_SHIFT }, { "brightness_down", 53, 107, REN_FN }, { "brightness_up", 54, 113, REN_FN },
+  { "space_1", 118, kNoKey, 0 }, { "space_2", 119, kNoKey, 0 }, { "space_3", 120, kNoKey, 0 }, { "space_4", 121, kNoKey, 0 }, { "space_5", 122, kNoKey, 0 },
+  { "space_6", 123, kNoKey, 0 }, { "space_7", 124, kNoKey, 0 }, { "space_8", 125, kNoKey, 0 }, { "space_9", 126, kNoKey, 0 }, { "space_10", 127, kNoKey, 0 },
+  { "launchpad", 160, kNoKey, 0 }, { "do_not_disturb", 175, kNoKey, 0 }, { "stage_manager", 222, kNoKey, 0 },
+  { "quick_note", 190, 12, REN_FN }, { "control_center", 211, 8, REN_FN }, { "notification_center", 212, 45, REN_FN }, { "apps", 214, 0, REN_FN | REN_SHIFT },
 };
+
+// macOS keeps these keys in a table of its own: with what the user changed or switched off,
+// and with whatever this version of macOS brought. Reading it is not a public function, so
+// where it is missing the user's settings file and the factory keys above are taken.
+// NO: this macOS does not know the shortcut.
+static BOOL systemKeyNow(GlideSystemKey entry, CGKeyCode *code, CGEventFlags *flags, BOOL *on) {
+  static CGError (*value)(int, UniChar *, CGKeyCode *, uint32_t *) = NULL;
+  static bool (*enabled)(int) = NULL;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    value = (CGError (*)(int, UniChar *, CGKeyCode *, uint32_t *))dlsym(RTLD_DEFAULT, "CGSGetSymbolicHotKeyValue");
+    enabled = (bool (*)(int))dlsym(RTLD_DEFAULT, "CGSIsSymbolicHotKeyEnabled");
+  });
+  const CGEventFlags all = REN_CMD | REN_CTRL | REN_ALT | REN_SHIFT | REN_FN;
+  UniChar letter = 0;
+  CGKeyCode key = 0;
+  uint32_t mods = 0;
+  if (value && enabled) {
+    if (value(entry.identifier, &letter, &key, &mods) != kCGErrorSuccess) return NO;
+    *code = key;
+    *flags = (CGEventFlags)mods & all;
+    *on = enabled(entry.identifier);
+    return YES;
+  }
+  *code = entry.code;
+  *flags = entry.flags;
+  *on = entry.code != kNoKey;
+  NSDictionary *file = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("AppleSymbolicHotKeys"), CFSTR("com.apple.symbolichotkeys")));
+  NSDictionary *own = [file isKindOfClass:[NSDictionary class]] ? file[[@(entry.identifier) stringValue]] : nil;
+  if (![own isKindOfClass:[NSDictionary class]]) return YES;
+  if (own[@"enabled"]) *on = [own[@"enabled"] boolValue];
+  NSArray *parameters = [own[@"value"] isKindOfClass:[NSDictionary class]] ? own[@"value"][@"parameters"] : nil;
+  if ([parameters isKindOfClass:[NSArray class]] && parameters.count >= 3 && [parameters[1] integerValue] != kNoKey) {
+    *code = (CGKeyCode)[parameters[1] unsignedShortValue];
+    *flags = (CGEventFlags)[parameters[2] unsignedLongLongValue] & all;
+  }
+  return YES;
+}
+
+static const GlideSystemKey *systemKeyNamed(NSString *name) {
+  for (size_t index = 0; index < sizeof(kSystemKeys) / sizeof(kSystemKeys[0]); index += 1) if ([name isEqualToString:@(kSystemKeys[index].name)]) return &kSystemKeys[index];
+  return NULL;
+}
+
+static void tapSystemKey(CGKeyCode code, CGEventFlags flags) {
+  CGEventFlags now = 0;
+  for (size_t mod = 0; mod < sizeof(kLiveModifiers) / sizeof(kLiveModifiers[0]); mod += 1) {
+    if (flags & kLiveModifiers[mod].flag) { now |= kLiveModifiers[mod].flag; postKeyEvent(kLiveModifiers[mod].code, YES, now); }
+  }
+  postKeyEvent(code, YES, flags);
+  usleep(12000);
+  postKeyEvent(code, NO, flags);
+  for (size_t mod = sizeof(kLiveModifiers) / sizeof(kLiveModifiers[0]); mod-- > 0;) {
+    if (flags & kLiveModifiers[mod].flag) { now &= ~kLiveModifiers[mod].flag; postKeyEvent(kLiveModifiers[mod].code, NO, now); }
+  }
+}
 
 static void liveSymbolic(NSDictionary *request) {
   id requestId = request[@"id"];
   NSString *name = [request[@"name"] isKindOfClass:[NSString class]] ? [request[@"name"] lowercaseString] : @"";
-  size_t count = sizeof(kSystemKeys) / sizeof(kSystemKeys[0]);
-  for (size_t index = 0; index < count; index += 1) {
-    GlideSystemKey entry = kSystemKeys[index];
-    if (![name isEqualToString:@(entry.name)]) continue;
-    CGKeyCode code = entry.code;
-    CGEventFlags flags = entry.flags;
-    NSDictionary *all = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("AppleSymbolicHotKeys"), CFSTR("com.apple.symbolichotkeys")));
-    NSDictionary *own = [all isKindOfClass:[NSDictionary class]] ? all[[@(entry.identifier) stringValue]] : nil;
-    if ([own isKindOfClass:[NSDictionary class]]) {
-      if (own[@"enabled"] && ![own[@"enabled"] boolValue]) {
-        liveReply(requestId, NO, @"shortcut_off", [NSString stringWithFormat:@"The user has turned the %@ shortcut off in System Settings. Use another way.", name], nil);
-        return;
-      }
-      NSArray *parameters = [own[@"value"] isKindOfClass:[NSDictionary class]] ? own[@"value"][@"parameters"] : nil;
-      if ([parameters isKindOfClass:[NSArray class]] && parameters.count >= 3 && [parameters[1] integerValue] != 65535) {
-        code = (CGKeyCode)[parameters[1] unsignedShortValue];
-        flags = (CGEventFlags)([parameters[2] unsignedLongLongValue] & (REN_CMD | REN_CTRL | REN_ALT | REN_SHIFT | REN_FN));
-      }
-    }
-    if (gHeldFlags || gHeldKeys.count || gHeldButtons) { liveReply(requestId, NO, @"held", @"Write release before a system shortcut.", nil); return; }
-    CGEventFlags now = 0;
-    for (size_t mod = 0; mod < sizeof(kLiveModifiers) / sizeof(kLiveModifiers[0]); mod += 1) {
-      if (flags & kLiveModifiers[mod].flag) { now |= kLiveModifiers[mod].flag; postKeyEvent(kLiveModifiers[mod].code, YES, now); }
-    }
-    postKeyEvent(code, YES, flags);
-    usleep(12000);
-    postKeyEvent(code, NO, flags);
-    for (size_t mod = sizeof(kLiveModifiers) / sizeof(kLiveModifiers[0]); mod-- > 0;) {
-      if (flags & kLiveModifiers[mod].flag) { now &= ~kLiveModifiers[mod].flag; postKeyEvent(kLiveModifiers[mod].code, NO, now); }
-    }
-    liveReply(requestId, YES, nil, nil, nil);
+  const GlideSystemKey *entry = systemKeyNamed(name);
+  if (!entry) {
+    NSMutableArray *known = [NSMutableArray array];
+    for (size_t index = 0; index < sizeof(kSystemKeys) / sizeof(kSystemKeys[0]); index += 1) [known addObject:@(kSystemKeys[index].name)];
+    liveReply(requestId, NO, @"unknown_shortcut", [NSString stringWithFormat:@"Unknown system shortcut \"%@\". Known: %@.", name, [known componentsJoinedByString:@", "]], nil);
     return;
   }
-  NSMutableArray *known = [NSMutableArray array];
-  for (size_t index = 0; index < count; index += 1) [known addObject:@(kSystemKeys[index].name)];
-  liveReply(requestId, NO, @"unknown_shortcut", [NSString stringWithFormat:@"Unknown system shortcut \"%@\". Known: %@.", name, [known componentsJoinedByString:@", "]], nil);
+  CGKeyCode code = 0;
+  CGEventFlags flags = 0;
+  BOOL on = NO, known = systemKeyNow(*entry, &code, &flags, &on);
+  NSDictionary *keys = known ? @{ @"code": @(code), @"flags": @(flags), @"on": @(on) } : nil;
+  if (!known) { liveReply(requestId, NO, @"shortcut_missing", [NSString stringWithFormat:@"This macOS has no %@ shortcut. Use another way.", name], nil); return; }
+  if (!on) { liveReply(requestId, NO, @"shortcut_off", [NSString stringWithFormat:@"The %@ shortcut is switched off in System Settings. Use another way.", name], keys); return; }
+  if (code == kNoKey) { liveReply(requestId, NO, @"no_key", [NSString stringWithFormat:@"The %@ shortcut has no key on this Mac. Use another way.", name], keys); return; }
+  if ([request[@"tell"] boolValue]) { liveReply(requestId, YES, nil, nil, keys); return; }
+  // These do something in the app in front.
+  if ([@[ @"next_window", @"previous_window", @"toolbar", @"floating_window", @"look_up", @"help" ] containsObject:name] && isPrivatePid(axFrontPid())) { privateReply(requestId, axFrontPid()); return; }
+  if (gHeldFlags || gHeldKeys.count || gHeldButtons) { liveReply(requestId, NO, @"held", @"Write release before a system shortcut.", nil); return; }
+  tapSystemKey(code, flags);
+  liveReply(requestId, YES, nil, nil, nil);
+}
+
+// {"to":n}: the desktop with that number on the screen that has the menu bar. Its own key when
+// the user has one switched on, else step by step, each one waited for.
+static void goToSpace(NSDictionary *request, unsigned long long generation) {
+  id requestId = request[@"id"];
+  static int (*connection)(void) = NULL;
+  static CFArrayRef (*displays)(int) = NULL;
+  static CFStringRef (*active)(int) = NULL;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    connection = (int (*)(void))dlsym(RTLD_DEFAULT, "CGSMainConnectionID");
+    displays = (CFArrayRef (*)(int))dlsym(RTLD_DEFAULT, "CGSCopyManagedDisplaySpaces");
+    active = (CFStringRef (*)(int))dlsym(RTLD_DEFAULT, "CGSCopyActiveMenuBarDisplayIdentifier");
+  });
+  NSInteger wanted = [request[@"to"] isKindOfClass:[NSNumber class]] ? [request[@"to"] integerValue] : 0;
+  __block NSInteger there = -1, target = -1, desktops = 0;
+  BOOL (^look)(void) = ^BOOL {
+    if (!connection || !displays) return NO;
+    NSArray *all = CFBridgingRelease(displays(connection()));
+    NSString *screen = active ? CFBridgingRelease(active(connection())) : nil;
+    NSDictionary *mine = nil;
+    for (NSDictionary *one in [all isKindOfClass:[NSArray class]] ? all : @[]) if (!mine || [one[@"Display Identifier"] isEqual:screen]) mine = one;
+    there = target = -1; desktops = 0;
+    NSArray *spaces = mine[@"Spaces"];
+    for (NSUInteger index = 0; index < spaces.count; index += 1) {
+      if ([spaces[index][@"ManagedSpaceID"] isEqual:mine[@"Current Space"][@"ManagedSpaceID"]]) there = (NSInteger)index;
+      // A window in full screen has a space of its own, which is no desktop.
+      if ([spaces[index][@"type"] integerValue] == 0) { desktops += 1; if (desktops == wanted) target = (NSInteger)index; }
+    }
+    return there >= 0;
+  };
+  if (!look()) { liveReply(requestId, NO, @"no_spaces", @"The desktops of this Mac cannot be read.", nil); return; }
+  NSDictionary *seen = @{ @"at": @(there), @"target": @(target), @"desktops": @(desktops) };
+  if (target < 0) { liveReply(requestId, NO, @"no_space", [NSString stringWithFormat:@"There is no desktop %ld; there are %ld.", (long)wanted, (long)desktops], seen); return; }
+  if ([request[@"tell"] boolValue] || there == target) { liveReply(requestId, YES, nil, nil, seen); return; }
+  CGKeyCode code = 0;
+  CGEventFlags flags = 0;
+  BOOL on = NO;
+  const GlideSystemKey *own = systemKeyNamed([NSString stringWithFormat:@"space_%ld", (long)wanted]);
+  if (own && systemKeyNow(*own, &code, &flags, &on) && on && code != kNoKey) { tapSystemKey(code, flags); liveReply(requestId, YES, nil, nil, seen); return; }
+  while (there != target && atomic_load(&gGeneration) == generation) {
+    const GlideSystemKey *step = systemKeyNamed(target > there ? @"space_right" : @"space_left");
+    if (!step || !systemKeyNow(*step, &code, &flags, &on) || !on || code == kNoKey) { liveReply(requestId, NO, @"shortcut_off", @"The shortcuts between desktops are switched off in System Settings.", seen); return; }
+    NSInteger before = there;
+    tapSystemKey(code, flags);
+    for (double end = liveNow() + 1.2; there == before && liveNow() < end;) { usleep(20000); if (!look()) break; }
+    if (there == before) { liveReply(requestId, NO, @"space_stuck", @"The desktop did not change.", seen); return; }
+  }
+  liveReply(requestId, there == target, there == target ? nil : @"cancelled", there == target ? nil : @"Interrupted.", seen);
 }
 
 // ---------------------------------------------------------------- paste
@@ -1317,6 +1471,25 @@ static CGRect readFrame(CGRect box, CGRect area) { // Vision counts from the low
                     box.size.width * area.size.width, box.size.height * area.size.height);
 }
 
+// Where words stand as words: "8" is not in "89", nor "No" in "Notes".
+static NSRange wholeWords(NSString *text, NSString *wanted) {
+  if (!wanted.length) return NSMakeRange(NSNotFound, 0);
+  NSMutableCharacterSet *joins = [NSMutableCharacterSet decimalDigitCharacterSet];
+  [joins addCharactersInRange:NSMakeRange('a', 26)];
+  [joins addCharactersInRange:NSMakeRange('A', 26)];
+  [joins addCharactersInRange:NSMakeRange(0xC0, 0x18F)];
+  for (NSUInteger from = 0; from < text.length; ) {
+    NSRange range = [text rangeOfString:wanted options:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch range:NSMakeRange(from, text.length - from)];
+    if (range.location == NSNotFound) return range;
+    NSUInteger end = NSMaxRange(range);
+    BOOL left = range.location > 0 && [joins characterIsMember:[text characterAtIndex:range.location - 1]] && [joins characterIsMember:[text characterAtIndex:range.location]];
+    BOOL right = end < text.length && [joins characterIsMember:[text characterAtIndex:end]] && [joins characterIsMember:[text characterAtIndex:end - 1]];
+    if (!left && !right) return range;
+    from = range.location + 1;
+  }
+  return NSMakeRange(NSNotFound, 0);
+}
+
 static NSArray<NSDictionary *> *readWords(CGImageRef image, CGRect area, NSString *wanted) {
   BOOL careful = [NSFileManager.defaultManager fileExistsAtPath:carefulNote()];
   NSMutableArray<NSDictionary *> *lines = [NSMutableArray array];
@@ -1324,7 +1497,7 @@ static NSArray<NSDictionary *> *readWords(CGImageRef image, CGRect area, NSStrin
     VNRecognizedText *text = [observation topCandidates:1].firstObject;
     if (!text.string.length) continue;
     NSMutableDictionary *line = [@{ @"text": text.string, @"frame": rectJSON(readFrame(observation.boundingBox, area)) } mutableCopy];
-    NSRange range = wanted.length ? [text.string rangeOfString:wanted options:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch] : NSMakeRange(NSNotFound, 0);
+    NSRange range = wholeWords(text.string, wanted);
     VNRectangleObservation *box = range.location != NSNotFound ? [text boundingBoxForRange:range error:nil] : nil;
     if (box) { line[@"hit"] = rectJSON(readFrame(box.boundingBox, area)); line[@"found"] = [text.string substringWithRange:range]; }
     [lines addObject:line];
@@ -1511,6 +1684,7 @@ static double inkBackingScale(CGDirectDisplayID displayID, CGRect bounds);
 @property(nonatomic) BOOL allDisplays;
 @property(nonatomic) CGDirectDisplayID requestedDisplay;
 @property(nonatomic, copy) NSArray *excludePids;
+- (void)shutOut:(NSRunningApplication *)app; // a private app has come up
 @property(nonatomic) int debugExtra;
 @property(nonatomic, readonly) dispatch_queue_t framesQueue;
 - (void)startWithContent:(SCShareableContent *)content;
@@ -1523,7 +1697,6 @@ static double inkBackingScale(CGDirectDisplayID displayID, CGRect bounds);
 - (void)words:(CGRect)area find:(NSString *)wanted reply:(id)requestId;
 - (void)record:(NSDictionary *)request;
 - (void)stopRecording:(id)requestId;
-- (void)listen:(BOOL)on;
 @end
 
 @implementation GlideDisplaySlot {
@@ -1545,7 +1718,7 @@ static double inkBackingScale(CGDirectDisplayID displayID, CGRect bounds);
 }
 
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
-  if (type != SCStreamOutputTypeScreen || !CMSampleBufferIsValid(sampleBuffer)) return;
+  if (type != SCStreamOutputTypeScreen || !CMSampleBufferIsValid(sampleBuffer) || atomic_load(&gHoldFrames)) return;
   CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
   if (attachments && CFArrayGetCount(attachments) > 0) {
     NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(attachments, 0);
@@ -1607,34 +1780,30 @@ static double inkBackingScale(CGDirectDisplayID displayID, CGRect bounds);
 }
 @end
 
-// The Mac's sound as 16 kHz mono samples, in chunks of about 100 ms.
-@interface GlideEars : NSObject <SCStreamOutput>
-@property(nonatomic, strong) SCStream *stream;
-@end
-@implementation GlideEars { NSMutableData *_samples; }
-- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)buffer ofType:(SCStreamOutputType)type {
-  (void)stream;
-  if (type != SCStreamOutputTypeAudio || !CMSampleBufferIsValid(buffer)) return;
-  AudioBufferList list;
-  CMBlockBufferRef block = NULL;
-  if (CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(buffer, NULL, &list, sizeof(list), NULL, NULL, 0, &block) != noErr) return;
-  if (!_samples) _samples = [NSMutableData data];
-  const float *from = list.mBuffers[0].mData;
-  size_t count = list.mBuffers[0].mDataByteSize / sizeof(float);
-  for (size_t index = 0; from && index < count; index += 1) {
-    int16_t value = (int16_t)lrintf(fmaxf(-1, fminf(1, from[index])) * 32767);
-    [_samples appendBytes:&value length:sizeof(value)];
+// The colour that most of a picture has, exactly: {colour: "#3c9f1a", share: 75}. The model sees a JPEG and can only guess.
+static NSDictionary *mostColour(CGImageRef image) {
+  size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image), row = w * 4;
+  uint32_t *pixels = w && h ? calloc(h, row) : NULL;
+  CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef context = pixels ? CGBitmapContextCreate(pixels, w, h, 8, row, space, (CGBitmapInfo)kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big) : NULL;
+  CGColorSpaceRelease(space);
+  NSDictionary *found = @{};
+  if (context) {
+    CGContextDrawImage(context, CGRectMake(0, 0, w, h), image);
+    CGContextRelease(context);
+    NSCountedSet *seen = [NSCountedSet set];
+    size_t step = MAX((size_t)1, (size_t)sqrt(w * h / 20000.0)), looked = 0;
+    for (size_t y = step / 2; y < h; y += step) for (size_t x = step / 2; x < w; x += step) { [seen addObject:@(CFSwapInt32BigToHost(pixels[y * w + x]) >> 8)]; looked += 1; }
+    NSNumber *most = nil;
+    for (NSNumber *one in seen) if (!most || [seen countForObject:one] > [seen countForObject:most]) most = one;
+    if (most) found = @{ @"colour": [NSString stringWithFormat:@"#%06x", most.unsignedIntValue], @"share": @((int)lround(100.0 * [seen countForObject:most] / looked)) };
   }
-  if (block) CFRelease(block);
-  if (_samples.length < 3200) return;
-  liveEmit(@{ @"ev": @"audio", @"pcm": [_samples base64EncodedStringWithOptions:0], @"t": @(liveNow()) });
-  _samples.length = 0;
+  free(pixels);
+  return found;
 }
-@end
 
 @implementation GlideLiveCapture {
   GlideMovie *_movie;
-  GlideEars *_ears;
   NSMutableDictionary<NSNumber *, GlideDisplaySlot *> *_slots;
   NSArray<SCRunningApplication *> *_excluded;
   BOOL _selfExcluded;
@@ -1694,6 +1863,7 @@ static double inkBackingScale(CGDirectDisplayID displayID, CGRect bounds);
     BOOL drop = app.processID == own;
     if (drop) _selfExcluded = YES;
     for (NSNumber *pid in self.excludePids) if ([pid isKindOfClass:[NSNumber class]] && pid.intValue == app.processID) drop = YES;
+    if (isPrivateBundle(app.bundleIdentifier)) drop = YES;
     if (drop) [excluded addObject:app];
   }
   return excluded;
@@ -2079,6 +2249,39 @@ static double inkBackingScale(CGDirectDisplayID displayID, CGRect bounds);
   });
 }
 
+// A private app started after the pictures did: no picture leaves until its windows are out of them.
+- (void)shutOut:(NSRunningApplication *)app {
+  for (SCRunningApplication *known in _excluded) if (known.processID == app.processIdentifier) return;
+  [self shutOut:app turn:0];
+}
+- (void)shutOut:(NSRunningApplication *)app turn:(int)turn {
+  static NSMutableSet<NSNumber *> *coming; // main queue only
+  if (!coming) coming = [NSMutableSet set];
+  [coming addObject:@(app.processIdentifier)];
+  atomic_store(&gHoldFrames, 1);
+  if (app.terminated || turn > 40) { [coming removeObject:@(app.processIdentifier)]; if (!coming.count) atomic_store(&gHoldFrames, 0); return; }
+  [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:NO completionHandler:^(SCShareableContent *content, NSError *error) {
+    (void)error;
+    dispatch_async(self->_framesQueue, ^{
+      if (content) self->_excluded = [self excludedApplications:content];
+      dispatch_group_t all = dispatch_group_create();
+      __block BOOL fine = NO; // it has to be in the list, or its windows are not left out
+      for (SCRunningApplication *known in self->_excluded) if (content && known.processID == app.processIdentifier) fine = YES;
+      for (GlideDisplaySlot *slot in self->_slots.allValues) {
+        if (slot.mirrorOf || !slot.stream) continue;
+        dispatch_group_enter(all);
+        SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:slot.display excludingApplications:self->_excluded ?: @[] exceptingWindows:@[]];
+        [slot.stream updateContentFilter:filter completionHandler:^(NSError *problem) { if (problem) fine = NO; dispatch_group_leave(all); }];
+        if (self->_movie && slot.displayID == CGMainDisplayID()) [self->_movie.stream updateContentFilter:filter completionHandler:^(NSError *problem) { (void)problem; }];
+      }
+      dispatch_group_notify(all, dispatch_get_main_queue(), ^{
+        if (fine) { [coming removeObject:@(app.processIdentifier)]; if (!coming.count) atomic_store(&gHoldFrames, 0); }
+        else dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{ [self shutOut:app turn:turn + 1]; });
+      });
+    });
+  }];
+}
+
 - (void)refreshDisplays {
   [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES completionHandler:^(SCShareableContent *content, NSError *error) {
     if (!content) {
@@ -2143,6 +2346,7 @@ static double inkBackingScale(CGDirectDisplayID displayID, CGRect bounds);
 // A sharp picture of one area (desktop points), without this program's own windows.
 - (void)sharp:(CGRect)area maxEdge:(double)maxEdge done:(void (^)(CGImageRef image, CGRect part, NSString *code, NSString *error))done {
   if (@available(macOS 14.0, *)) {} else { done(NULL, CGRectNull, @"unsupported", @"A close look needs macOS 14 or later."); return; }
+  if (atomic_load(&gHoldFrames)) { done(NULL, CGRectNull, @"private_app", @"A private app is opening. Try again in a moment."); return; }
   dispatch_async(_framesQueue, ^{
     GlideDisplaySlot *hit = nil;
     CGRect part = CGRectNull;
@@ -2185,7 +2389,11 @@ static double inkBackingScale(CGDirectDisplayID displayID, CGRect bounds);
         CFRelease(destination);
       }
     }
-    if (written) liveReply(requestId, YES, nil, nil, @{ @"path": path, @"w": @(CGImageGetWidth(image)), @"h": @(CGImageGetHeight(image)), @"area": rectJSON(part) });
+    if (written) {
+      NSMutableDictionary *extra = [@{ @"path": path, @"w": @(CGImageGetWidth(image)), @"h": @(CGImageGetHeight(image)), @"area": rectJSON(part) } mutableCopy];
+      [extra addEntriesFromDictionary:mostColour(image)];
+      liveReply(requestId, YES, nil, nil, extra);
+    }
     else liveReply(requestId, NO, code ?: @"capture_failed", error ?: @"Could not take the close look.", nil);
   }];
 }
@@ -2258,49 +2466,12 @@ static double inkBackingScale(CGDirectDisplayID displayID, CGRect bounds);
   });
 }
 
-// ---- what the Mac plays, for words the agent should know about
-
-- (void)listen:(BOOL)on {
-  dispatch_async(_framesQueue, ^{
-    if (!on) {
-      SCStream *stream = self->_ears.stream;
-      self->_ears = nil;
-      if (stream) [stream stopCaptureWithCompletionHandler:^(NSError *error) { (void)error; }];
-      return;
-    }
-    GlideDisplaySlot *any = nil;
-    for (GlideDisplaySlot *slot in self->_slots.allValues) if (slot.display) any = slot;
-    if (self->_ears || !any) return;
-    GlideEars *ears = [[GlideEars alloc] init];
-    SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
-    config.width = 2;
-    config.height = 2;
-    config.minimumFrameInterval = CMTimeMake(2, 1);
-    config.capturesAudio = YES;
-    config.sampleRate = 16000;
-    config.channelCount = 1;
-    config.excludesCurrentProcessAudio = YES;
-    SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:any.display excludingApplications:self->_excluded ?: @[] exceptingWindows:@[]];
-    ears.stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:nil];
-    NSError *error = nil;
-    if (![ears.stream addStreamOutput:ears type:SCStreamOutputTypeAudio sampleHandlerQueue:dispatch_queue_create("glide.live.ears", DISPATCH_QUEUE_SERIAL) error:&error]) {
-      liveEmit(@{ @"ev": @"error", @"code": @"listen_failed", @"error": error.localizedDescription ?: @"Could not listen to the Mac's sound." });
-      return;
-    }
-    self->_ears = ears;
-    [ears.stream startCaptureWithCompletionHandler:^(NSError *startError) {
-      if (startError) liveEmit(@{ @"ev": @"error", @"code": @"listen_failed", @"error": startError.localizedDescription });
-    }];
-  });
-}
-
 - (void)stopAllWithin:(double)seconds {
   __block NSMutableArray<SCStream *> *streams = [NSMutableArray array];
   __block GlideMovie *movie = nil;
   dispatch_sync(_framesQueue, ^{ movie = self->_movie; self->_movie = nil; });
   [movie finishWithin:4];
   dispatch_sync(_framesQueue, ^{
-    if (self->_ears.stream) [streams addObject:self->_ears.stream];
     if (self->_timer) { dispatch_source_cancel(self->_timer); self->_timer = nil; }
     for (GlideDisplaySlot *slot in self->_slots.allValues) if (slot.stream) [streams addObject:slot.stream];
   });
@@ -2314,6 +2485,7 @@ static double inkBackingScale(CGDirectDisplayID displayID, CGRect bounds);
 @end
 
 static GlideLiveCapture *gCapture = nil;
+static void shutOutPrivate(NSRunningApplication *app) { [gCapture shutOut:app]; }
 
 // ---------------------------------------------------------------- ink overlay
 //
@@ -3538,6 +3710,18 @@ static void axProbe(id requestId, double x, double y) {
   AXUIElementRef hit = NULL;
   AXError error = AXUIElementCopyElementAtPosition(system, (float)x, (float)y, &hit);
   CFRelease(system);
+  pid_t found = 0;
+  if (hit && AXUIElementGetPid(hit, &found) == kAXErrorSuccess && [gOwnPids containsObject:@(found)]) { // Glide's own window lies there: what is behind it counts
+    CFRelease(hit);
+    hit = NULL;
+    pid_t behind = pidUnder(CGPointMake(x, y));
+    if (behind) {
+      AXUIElementRef app = AXUIElementCreateApplication(behind);
+      AXUIElementSetMessagingTimeout(app, 0.3f);
+      error = AXUIElementCopyElementAtPosition(app, (float)x, (float)y, &hit);
+      CFRelease(app);
+    }
+  }
   if (error != kAXErrorSuccess || !hit) {
     if (hit) CFRelease(hit);
     BOOL timeout = error == kAXErrorCannotComplete;
@@ -3545,6 +3729,8 @@ static void axProbe(id requestId, double x, double y) {
       timeout ? @"The app under that point did not answer in time." : [NSString stringWithFormat:@"No accessibility element there (AX error %d).", (int)error], nil);
     return;
   }
+  pid_t owner = 0;
+  if (gPrivateBundles.count && AXUIElementGetPid(hit, &owner) == kAXErrorSuccess && isPrivatePid(owner)) { CFRelease(hit); privateReply(requestId, owner); return; }
   BOOL timedOut = NO;
   NSMutableDictionary *hitInfo = axDescribe(hit, &timedOut);
   if (!hitInfo) {
@@ -3619,7 +3805,8 @@ static AXUIElementRef axFrontWindow(AXUIElementRef app) {
   return NULL;
 }
 
-typedef struct { NSUInteger max, visited; double until; CGRect clip; BOOL cut, incomplete; } GlideTreeWalk;
+// page: the first web page in it, { url, frame }
+typedef struct { NSUInteger max, visited; double until; CGRect clip; BOOL cut, incomplete; NSDictionary *page; } GlideTreeWalk;
 
 static NSString *axPick(NSDictionary *info, NSArray<NSString *> *keys) {
   for (NSString *key in keys) {
@@ -3669,8 +3856,19 @@ static void axWalk(AXUIElementRef element, int depth, NSString *above, NSMutable
     silent = [NSSet setWithArray:@[ @"ScrollBar", @"ValueIndicator", @"Splitter", @"GrowArea" ]];
   });
   if ([silent containsObject:role]) return;
+  if (!walk->page && box && [role isEqualToString:@"WebArea"]) {
+    CFTypeRef url = axCopy(element, CFSTR("AXURL"));
+    NSString *address = axText(url);
+    if (url) CFRelease(url);
+    if (address.length) walk->page = @{ @"url": axClip(address, 2000), @"frame": box };
+  }
   BOOL control = [controls containsObject:role], text = [texts containsObject:role], image = [role isEqualToString:@"Image"];
   NSString *label = axPick(info, text ? @[ @"value", @"title", @"description" ] : @[ @"title", @"description" ]);
+  if (!label.length && [role hasPrefix:@"Text"]) { // only the grey words in it say what it is for
+    CFTypeRef grey = axCopy(element, CFSTR("AXPlaceholderValue"));
+    label = axText(grey) ?: @"";
+    if (grey) CFRelease(grey);
+  }
   BOOL container = [role isEqualToString:@"Row"] || [role isEqualToString:@"Cell"];
   BOOL descend = !text && !image;
   if (control && !label.length && ![role hasPrefix:@"Text"]) {
@@ -3680,12 +3878,19 @@ static void axWalk(AXUIElementRef element, int depth, NSString *above, NSMutable
     if (!container) descend = NO;
   }
   NSString *value = control && ![label isEqualToString:info[@"value"]] ? axPick(info, @[ @"value" ]) : @"";
+  if ([role isEqualToString:@"TextArea"] && [info[@"value"] length] == 200) { // axDescribe has cut it
+    CFTypeRef whole = axCopy(element, kAXValueAttribute);
+    NSString *all = axText(whole);
+    if (whole) CFRelease(whole);
+    if (all.length) value = axPick(@{ @"value": axClip(all, 1201) }, @[ @"value" ]);
+  }
   BOOL visible = box && frame.size.width >= 2 && frame.size.height >= 2;
   BOOL repeats = text && [above isEqualToString:label];
   if (visible && !repeats && (label.length || value.length || [role hasPrefix:@"Text"]) && (text || image || (control && !container))) {
     NSMutableDictionary *entry = [@{ @"role": role, @"label": axClip(label, 160), @"frame": box } mutableCopy];
     if (value.length) entry[@"value"] = axClip(value, [role isEqualToString:@"TextArea"] ? 1200 : 200);
     if (info[@"disabled"]) entry[@"disabled"] = @YES;
+    if ([info[@"subrole"] isEqual:@"AXSearchField"]) entry[@"search"] = @YES;
     [out addObject:entry];
   }
   if (!descend) return;
@@ -3704,6 +3909,7 @@ static void axTree(id requestId, NSUInteger max, double ms, pid_t wanted, BOOL q
   if (!AXIsProcessTrusted()) { liveReply(requestId, NO, @"ax_unavailable", @"Accessibility is not allowed for the input helper.", nil); return; }
   pid_t pid = wanted > 0 ? wanted : axFrontPid();
   if (pid <= 0) { liveReply(requestId, NO, @"ax_none", @"No app is in front.", nil); return; }
+  if (isPrivatePid(pid)) { privateReply(requestId, pid); return; }
   AXUIElementRef app = AXUIElementCreateApplication(pid);
   AXUIElementSetMessagingTimeout(app, 0.4f);
   // Chromium and Electron apps describe their pages only when asked to.
@@ -3731,12 +3937,30 @@ static void axTree(id requestId, NSUInteger max, double ms, pid_t wanted, BOOL q
   }
   CFRelease(window);
   CFRelease(app);
-  liveReply(requestId, YES, nil, nil, @{ @"app": running.localizedName ?: @"", @"window": info[@"title"] ?: @"", @"elements": out, @"cut": @(walk.cut || (quick && walk.incomplete)), @"pid": @(pid) });
+  NSMutableDictionary *told = [@{ @"app": running.localizedName ?: @"", @"window": info[@"title"] ?: @"", @"elements": out, @"cut": @(walk.cut || (quick && walk.incomplete)), @"pid": @(pid) } mutableCopy];
+  told[@"page"] = walk.page;
+  liveReply(requestId, YES, nil, nil, told);
+}
+
+// Is it macOS's own window for choosing a file, or does one hang on it as a sheet? It has the same name in every app and language.
+static BOOL axChooses(AXUIElementRef window) {
+  CFTypeRef name = axCopy(window, CFSTR("AXIdentifier")), kids = axCopy(window, kAXChildrenAttribute);
+  BOOL is = [axText(name) isEqualToString:@"open-panel"];
+  if (name) CFRelease(name);
+  if (kids && CFGetTypeID(kids) == CFArrayGetTypeID()) for (id kid in (__bridge NSArray *)kids) {
+    if (is) break;
+    CFTypeRef role = axCopy((__bridge AXUIElementRef)kid, kAXRoleAttribute);
+    if ([axText(role) isEqualToString:@"AXSheet"]) is = axChooses((__bridge AXUIElementRef)kid);
+    if (role) CFRelease(role);
+  }
+  if (kids) CFRelease(kids);
+  return is;
 }
 
 static void axFocus(id requestId) {
   pid_t pid = AXIsProcessTrusted() ? axFrontPid() : 0;
   if (pid <= 0) { liveReply(requestId, NO, @"ax_unavailable", @"The front app cannot be read.", nil); return; }
+  if (isPrivatePid(pid)) { privateReply(requestId, pid); return; }
   AXUIElementRef app = AXUIElementCreateApplication(pid);
   AXUIElementSetMessagingTimeout(app, 0.25f);
   NSMutableDictionary *extra = [NSMutableDictionary dictionary];
@@ -3752,6 +3976,7 @@ static void axFocus(id requestId) {
     NSString *title = axText(name);
     if (name) CFRelease(name);
     if (title.length) extra[@"window"] = axClip(title, 160);
+    if (axChooses(window)) extra[@"chooser"] = @YES;
     CFTypeRef button = axCopy(window, kAXDefaultButtonAttribute);
     if (button && CFGetTypeID(button) == AXUIElementGetTypeID()) extra[@"defaultButton"] = axDescribe((AXUIElementRef)button, NULL) ?: @{};
     if (button) CFRelease(button);
@@ -3761,6 +3986,58 @@ static void axFocus(id requestId) {
   liveReply(requestId, YES, nil, nil, extra);
 }
 
+// All that stands in the field with the keyboard, and which piece of it is selected. With at and
+// length that piece is selected first: exactly these characters, wherever the caret was.
+static void axField(NSDictionary *request) {
+  id requestId = request[@"id"];
+  pid_t pid = (pid_t)numberField(request, @"pid", 0); // QA: an app that is not in front
+  if (pid <= 0) pid = AXIsProcessTrusted() ? axFrontPid() : 0;
+  if (pid <= 0) { liveReply(requestId, NO, @"ax_unavailable", @"The front app cannot be read.", nil); return; }
+  if (isPrivatePid(pid)) { privateReply(requestId, pid); return; }
+  AXUIElementRef app = AXUIElementCreateApplication(pid);
+  AXUIElementSetMessagingTimeout(app, 0.4f);
+  CFTypeRef focused = axCopy(app, kAXFocusedUIElementAttribute);
+  CFRelease(app);
+  AXUIElementRef field = focused && CFGetTypeID(focused) == AXUIElementGetTypeID() ? (AXUIElementRef)focused : NULL;
+  NSDictionary *info = field ? axDescribe(field, NULL) : nil;
+  CFTypeRef value = info && ![info[@"subrole"] isEqual:@"AXSecureTextField"] ? axCopy(field, kAXValueAttribute) : NULL;
+  NSString *text = value && (CFGetTypeID(value) == CFStringGetTypeID() || CFGetTypeID(value) == CFAttributedStringGetTypeID()) ? axText(value) : nil;
+  if (value) CFRelease(value);
+  if (!text) { if (focused) CFRelease(focused); liveReply(requestId, NO, @"no_field", @"No text field that can be read has the keyboard. Click into it first.", nil); return; }
+  CFRange (^selection)(void) = ^{
+    CFRange range = CFRangeMake(-1, 0);
+    CFTypeRef now = axCopy(field, kAXSelectedTextRangeAttribute);
+    if (now && CFGetTypeID(now) == AXValueGetTypeID()) AXValueGetValue((AXValueRef)now, kAXValueTypeCFRange, &range);
+    if (now) CFRelease(now);
+    return range;
+  };
+  CFRange got = selection();
+  BOOL asked = request[@"at"] != nil, done = YES;
+  if (asked) {
+    CFRange wanted = CFRangeMake((CFIndex)numberField(request, @"at", 0), (CFIndex)numberField(request, @"length", 0));
+    done = wanted.location >= 0 && wanted.length >= 0 && wanted.location + wanted.length <= (CFIndex)text.length;
+    AXValueRef range = done ? AXValueCreate(kAXValueTypeCFRange, &wanted) : NULL;
+    if (range) { AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute, range); CFRelease(range); }
+    // A browser selects in its own time: what is typed next must not come before that.
+    for (double until = liveNow() + 0.4; done; usleep(3000)) {
+      got = selection();
+      if (got.location == wanted.location && got.length == wanted.length) {
+        // Some count other characters than their text has: the words themselves decide.
+        CFTypeRef words = wanted.length ? axCopy(field, kAXSelectedTextAttribute) : NULL;
+        NSString *there = axText(words);
+        if (words) CFRelease(words);
+        if (!there.length || [there isEqualToString:[text substringWithRange:NSMakeRange((NSUInteger)wanted.location, (NSUInteger)wanted.length)]]) break;
+      }
+      if (liveNow() > until) done = NO;
+    }
+  }
+  NSMutableDictionary *extra = [@{ @"text": axClip(text, 20000), @"role": info[@"role"] ?: @"" } mutableCopy];
+  if (text.length > 20000) extra[@"cut"] = @YES;
+  if (got.location >= 0 && got.length >= 0 && (NSUInteger)(got.location + got.length) <= text.length) { extra[@"at"] = @(got.location); extra[@"length"] = @(got.length); extra[@"selected"] = axClip([text substringWithRange:NSMakeRange((NSUInteger)got.location, (NSUInteger)got.length)], 20000); }
+  CFRelease(focused);
+  liveReply(requestId, done, done ? nil : @"not_selected", done ? nil : @"This app did not select that piece of its text.", extra);
+}
+
 // The front window to a place on its screen: halves, quarters, thirds, the
 // whole of it, or minimized, closed and full screen.
 static void windowPlace(NSDictionary *request) {
@@ -3768,6 +4045,7 @@ static void windowPlace(NSDictionary *request) {
   NSString *place = [request[@"place"] isKindOfClass:[NSString class]] ? [request[@"place"] lowercaseString] : @"";
   pid_t pid = AXIsProcessTrusted() ? axFrontPid() : 0;
   if (pid <= 0) { liveReply(requestId, NO, @"ax_unavailable", @"The front app cannot be reached.", nil); return; }
+  if (isPrivatePid(pid)) { privateReply(requestId, pid); return; }
   AXUIElementRef app = AXUIElementCreateApplication(pid);
   AXUIElementSetMessagingTimeout(app, 1.0f);
   AXUIElementRef window = axFrontWindow(app);
@@ -3827,6 +4105,202 @@ static void windowPlace(NSDictionary *request) {
   liveReply(requestId, result == kAXErrorSuccess, result == kAXErrorSuccess ? nil : @"window_refused", result == kAXErrorSuccess ? nil : @"This window cannot be changed that way.", extra);
 }
 
+// ---------------------------------------------------------------- the menu bar
+//
+// Every command an app has, read from its menu bar without opening a menu, and pressed by
+// itself: exact in every app, language and version. Lists of the user's own things that apps
+// keep in menus (recent files, history, bookmarks, open windows) are left out: they stay in
+// the app. Nothing of it is written to a file.
+
+static const NSUInteger kMenuMost = 3000;  // items of one app
+static const CFIndex kMenuLongest = 150;   // items of one menu; a longer one is a list of things
+static NSMutableDictionary<NSNumber *, NSDictionary *> *gMenus; // process -> what was read last
+
+static BOOL menuListsThings(NSString *identifier) {
+  static NSRegularExpression *things;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ things = [NSRegularExpression regularExpressionWithPattern:@"^(?!.*clear).*recent|^_?(?:go|open|visit|load|select)(?:to)?(?:history|bookmark)\\w*(?:item|entry|url)|^_?(?:goto|open|visit|load)bookmark:|^makeKeyAndOrderFront:|^_?doServicesMenu" options:NSRegularExpressionCaseInsensitive error:nil]; });
+  return identifier.length && [things firstMatchInString:identifier options:0 range:NSMakeRange(0, identifier.length)] != nil;
+}
+
+static NSArray *menuKids(AXUIElementRef element) {
+  CFArrayRef list = NULL;
+  if (AXUIElementCopyAttributeValues(element, kAXChildrenAttribute, 0, kMenuLongest, &list) != kAXErrorSuccess) { if (list) CFRelease(list); return nil; }
+  return CFBridgingRelease(list);
+}
+
+// What one item says of itself, in one round trip. `kids`: the items of the menu behind it.
+static NSMutableDictionary *menuItem(AXUIElementRef element, NSArray **kids, BOOL *silent) {
+  static NSArray *names;
+  static dispatch_once_t once;
+  // Whether it can be used comes first: asked that, the app brings the title up to date as well.
+  dispatch_once(&once, ^{ names = @[ @"AXEnabled", @"AXTitle", @"AXIdentifier", @"AXMenuItemCmdChar", @"AXMenuItemCmdModifiers", @"AXMenuItemCmdVirtualKey", @"AXMenuItemMarkChar", @"AXChildren" ]; });
+  CFArrayRef got = NULL;
+  AXError error = AXUIElementCopyMultipleAttributeValues(element, (__bridge CFArrayRef)names, 0, &got);
+  if (error != kAXErrorSuccess || !got) { if (got) CFRelease(got); if (silent && error == kAXErrorCannotComplete) *silent = YES; return nil; }
+  NSArray *values = CFBridgingRelease(got);
+  NSString *(^text)(NSUInteger) = ^NSString *(NSUInteger at) { return [values[at] isKindOfClass:NSString.class] ? values[at] : nil; };
+  NSNumber *(^number)(NSUInteger) = ^NSNumber *(NSUInteger at) { return [values[at] isKindOfClass:NSNumber.class] ? values[at] : nil; };
+  if (!text(1).length) return nil; // a line between items
+  NSMutableDictionary *info = [@{ @"t": axClip(text(1), 120) } mutableCopy];
+  if (text(2).length) info[@"i"] = axClip(text(2), 80);
+  if (number(0) && !number(0).boolValue) info[@"off"] = @1;
+  if (text(3).length || number(5)) { if (text(3).length) info[@"c"] = text(3); info[@"m"] = number(4) ?: @0; if (number(5)) info[@"k"] = number(5); }
+  if (text(6).length) info[@"x"] = text(6);
+  NSArray *menu = [values[7] isKindOfClass:NSArray.class] ? values[7] : nil;
+  if (menu.count) { info[@"s"] = @1; if (kids && !menuListsThings(info[@"i"])) *kids = menuKids((__bridge AXUIElementRef)menu[0]); }
+  return info;
+}
+
+static AXUIElementRef menuBarOf(pid_t pid) CF_RETURNS_RETAINED {
+  AXUIElementRef app = AXUIElementCreateApplication(pid);
+  AXUIElementSetMessagingTimeout(app, 1.0f);
+  CFTypeRef bar = axCopy(app, kAXMenuBarAttribute);
+  CFRelease(app);
+  if (bar && CFGetTypeID(bar) == AXUIElementGetTypeID()) return (AXUIElementRef)bar;
+  if (bar) CFRelease(bar);
+  return NULL;
+}
+
+// Level by level, four items at a time: the time goes into the round trips.
+static NSDictionary *readMenus(pid_t pid, double seconds) {
+  double begun = liveNow(), deadline = begun + seconds;
+  AXUIElementRef bar = menuBarOf(pid);
+  if (!bar) return nil;
+  NSMutableArray *items = [NSMutableArray array], *level = [NSMutableArray array];
+  for (id one in menuKids(bar)) [level addObject:@[ one, @(-1) ]];
+  CFRelease(bar);
+  __block BOOL cut = NO;
+  while (level.count) {
+    NSUInteger count = MIN(level.count, kMenuMost - MIN(kMenuMost, items.count));
+    if (count < level.count) cut = YES;
+    if (!count) break;
+    NSMutableArray *read = [NSMutableArray arrayWithCapacity:count];
+    for (NSUInteger index = 0; index < count; index += 1) [read addObject:NSNull.null];
+    const size_t readers = MIN((size_t)4, count);
+    dispatch_apply(readers, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t reader) { @autoreleasepool {
+      for (NSUInteger index = reader; index < count; index += readers) {
+        if (liveNow() > deadline) { cut = YES; return; }
+        NSArray *kids = nil;
+        BOOL silent = NO;
+        NSDictionary *info = menuItem((__bridge AXUIElementRef)level[index][0], &kids, &silent);
+        if (silent) { cut = YES; return; }
+        if (info) @synchronized (read) { read[index] = @[ info, kids ?: @[] ]; }
+      }
+    } });
+    NSMutableArray *next = [NSMutableArray array];
+    for (NSUInteger index = 0; index < count; index += 1) {
+      if (read[index] == NSNull.null) continue;
+      NSMutableDictionary *info = read[index][0];
+      if (menuListsThings(info[@"i"])) continue;
+      if ([level[index][1] integerValue] >= 0) info[@"u"] = level[index][1];
+      NSNumber *mine = @(items.count);
+      [items addObject:info];
+      for (id kid in read[index][1]) [next addObject:@[ kid, mine ]];
+    }
+    level = next;
+  }
+  if (!items.count) return nil;
+  NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+  return @{ @"app": app.bundleURL.lastPathComponent.stringByDeletingPathExtension ?: app.localizedName ?: @"", @"pid": @(pid), @"bundle": app.bundleIdentifier ?: @"",
+            @"version": [app.bundleURL ? [NSBundle bundleWithURL:app.bundleURL] : nil objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"", @"items": items, @"cut": @(cut), @"ms": @(round((liveNow() - begun) * 10000) / 10) };
+}
+
+// The item at the end of a path of titles, as it is now. `top`: the menu's title in the bar.
+// Without that title, the one with the same identifier: "Show Sidebar" that says "Hide Sidebar" now.
+static AXUIElementRef menuAt(pid_t pid, NSArray *path, NSString *identifier, NSMutableDictionary *info, AXUIElementRef *top) CF_RETURNS_RETAINED {
+  AXUIElementRef bar = menuBarOf(pid);
+  if (!bar) return NULL;
+  NSArray *level = menuKids(bar);
+  CFRelease(bar);
+  id found = nil;
+  for (NSUInteger depth = 0; depth < path.count; depth += 1) {
+    BOOL last = depth + 1 == path.count;
+    found = nil;
+    id same = nil;
+    NSDictionary *foundInfo = nil, *sameInfo = nil;
+    NSUInteger others = 0;
+    for (id one in level) {
+      if (!last) {
+        CFTypeRef title = axCopy((__bridge AXUIElementRef)one, kAXTitleAttribute);
+        BOOL named = [axClip(axText(title) ?: @"", 120) isEqual:path[depth]];
+        if (title) CFRelease(title);
+        if (named) { found = one; break; }
+        continue;
+      }
+      NSDictionary *now = menuItem((__bridge AXUIElementRef)one, NULL, NULL);
+      if ([now[@"t"] isEqual:path[depth]]) { if (!found || (foundInfo[@"off"] && !now[@"off"])) { found = one; foundInfo = now; } if (!now[@"off"]) break; }
+      else if (identifier.length && [now[@"i"] isEqual:identifier]) { same = one; sameInfo = now; others += 1; }
+    }
+    if (last && !found && others == 1) { found = same; foundInfo = sameInfo; info[@"changed"] = @YES; }
+    if (!found) return NULL;
+    if (foundInfo) [info addEntriesFromDictionary:foundInfo];
+    if (!depth && top) *top = (AXUIElementRef)CFRetain((__bridge CFTypeRef)found);
+    if (last) break;
+    NSArray *menu = menuKids((__bridge AXUIElementRef)found);
+    level = menu.count ? menuKids((__bridge AXUIElementRef)menu[0]) : nil;
+  }
+  return found ? (AXUIElementRef)CFRetain((__bridge CFTypeRef)found) : NULL;
+}
+
+static void menuWork(NSDictionary *request) {
+  id requestId = request[@"id"];
+  NSString *what = [request[@"do"] isKindOfClass:NSString.class] ? request[@"do"] : @"list";
+  if (!AXIsProcessTrusted()) { liveReply(requestId, NO, @"ax_unavailable", @"Accessibility is not allowed for the input helper.", nil); return; }
+  pid_t pid = (pid_t)numberField(request, @"pid", 0);
+  if (pid <= 0) pid = axFrontPid();
+  if (pid <= 0) { liveReply(requestId, NO, @"ax_none", @"No app is in front.", nil); return; }
+  if (isPrivatePid(pid)) { @synchronized (gMenus) { [gMenus removeObjectForKey:@(pid)]; } privateReply(requestId, pid); return; }
+  if ([what isEqual:@"list"]) {
+    NSDictionary *known = nil;
+    @synchronized (gMenus) { known = gMenus[@(pid)]; }
+    if (known && ![request[@"fresh"] boolValue]) { NSMutableDictionary *reply = [known mutableCopy]; reply[@"cached"] = @YES; liveReply(requestId, YES, nil, nil, reply); return; }
+    // An app that is asked for the first time gets itself ready for it, which takes longer.
+    NSDictionary *read = readMenus(pid, fmax(0.02, fmin(2, numberField(request, @"ms", known ? 400 : 1300) / 1000)));
+    if (!read) { liveReply(requestId, NO, @"no_menu", @"The app in front has no menu bar to read.", nil); return; }
+    @synchronized (gMenus) {
+      if (gMenus.count >= 12) for (NSNumber *one in gMenus.allKeys) if (![NSRunningApplication runningApplicationWithProcessIdentifier:one.intValue] || gMenus.count >= 24) [gMenus removeObjectForKey:one];
+      gMenus[@(pid)] = read;
+    }
+    liveReply(requestId, YES, nil, nil, read);
+    return;
+  }
+  NSArray *path = [request[@"path"] isKindOfClass:NSArray.class] ? request[@"path"] : @[];
+  BOOL press = [what isEqual:@"press"];
+  if ((!press && ![what isEqual:@"where"]) || path.count < 2) { liveReply(requestId, NO, @"usage", @"menu needs do: list, press or where, and a path of titles.", nil); return; }
+  // Our own window must not be the one that gets the command.
+  if (press && atomic_load(&gOwnFront)) activateLastFront(0.5);
+  NSMutableDictionary *info = [NSMutableDictionary dictionary];
+  AXUIElementRef top = NULL, item = menuAt(pid, path, [request[@"i"] isKindOfClass:NSString.class] ? request[@"i"] : nil, info, &top);
+  NSMutableDictionary *extra = [@{ @"title": info[@"t"] ?: @"", @"pid": @(pid) } mutableCopy];
+  if (info[@"x"]) extra[@"mark"] = info[@"x"];
+  if (info[@"off"]) extra[@"off"] = @YES;
+  if (!press && top) { NSDictionary *frame = axDescribe(top, NULL)[@"frame"]; if (frame) extra[@"frame"] = frame; }
+  if (top) CFRelease(top);
+  NSString *name = path.lastObject;
+  if (!item) { liveReply(requestId, NO, @"not_found", [NSString stringWithFormat:@"There is no \"%@\" in the menus now.", name], nil); return; }
+  if (info[@"changed"]) { CFRelease(item); liveReply(requestId, NO, @"changed", [NSString stringWithFormat:@"It says \"%@\" now, not \"%@\".", info[@"t"], name], extra); return; }
+  if (!press) { CFRelease(item); liveReply(requestId, YES, nil, nil, extra); return; }
+  BOOL ticked = info[@"x"] && ![info[@"x"] isEqual:@"-"]; // "-": only a part of what is selected
+  if ([request[@"want"] isKindOfClass:NSNumber.class] && [request[@"want"] boolValue] == ticked) { CFRelease(item); extra[@"already"] = @YES; liveReply(requestId, YES, nil, nil, extra); return; }
+  if (info[@"off"]) { CFRelease(item); liveReply(requestId, NO, @"disabled", [NSString stringWithFormat:@"\"%@\" is greyed out right now.", name], extra); return; }
+  if (info[@"s"]) { CFRelease(item); liveReply(requestId, NO, @"submenu", [NSString stringWithFormat:@"\"%@\" is a menu with more in it. Name the item inside.", name], extra); return; }
+  atomic_store(&gLastAgentActionAt, liveNow());
+  // A command that opens a dialog answers only when the dialog is closed. It was pressed all the same.
+  __block AXError result = kAXErrorSuccess;
+  dispatch_semaphore_t over = dispatch_semaphore_create(0);
+  dispatch_async(gAXQueue, ^{
+    AXUIElementSetMessagingTimeout(item, 2);
+    result = AXUIElementPerformAction(item, kAXPressAction);
+    CFRelease(item);
+    dispatch_semaphore_signal(over);
+  });
+  BOOL done = dispatch_semaphore_wait(over, dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC)) == 0;
+  if (done && result != kAXErrorSuccess && result != kAXErrorCannotComplete) { liveReply(requestId, NO, @"menu_refused", [NSString stringWithFormat:@"The app did not take \"%@\".", name], extra); return; }
+  if (!done) extra[@"pending"] = @YES;
+  liveReply(requestId, YES, nil, nil, extra);
+}
+
 // ---------------------------------------------------------------- start
 
 static void startCapture(NSDictionary *request) {
@@ -3874,6 +4348,7 @@ static void startCapture(NSDictionary *request) {
   capture.allDisplays = all;
   capture.requestedDisplay = wanted;
   capture.excludePids = [request[@"excludePids"] isKindOfClass:[NSArray class]] ? request[@"excludePids"] : @[];
+  gPrivateBundles = [request[@"private"] isKindOfClass:[NSArray class]] ? [NSSet setWithArray:request[@"private"]] : nil;
   gOwnPids = [NSSet setWithArray:[capture.excludePids arrayByAddingObject:@(getpid())]];
   startFrontWatch();
   capture.debugExtra = (int)fmax(0, fmin(3, numberField(request, @"debugExtraDisplays", 0)));
@@ -3930,12 +4405,15 @@ static void handleSignal(int signal) {
 // really done: an opened app is in front, a closed one is gone.
 
 static NSRunningApplication *runningNamed(NSString *name) {
+  NSRunningApplication *quiet = nil; // one that lives in the menu bar
   for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
-    if (app.activationPolicy != NSApplicationActivationPolicyRegular) continue;
+    if (app.activationPolicy == NSApplicationActivationPolicyProhibited) continue;
     NSString *file = app.bundleURL.lastPathComponent.stringByDeletingPathExtension;
-    if ([app.localizedName caseInsensitiveCompare:name] == NSOrderedSame || (file && [file caseInsensitiveCompare:name] == NSOrderedSame)) return app;
+    if ([app.localizedName caseInsensitiveCompare:name] != NSOrderedSame && !(file && [file caseInsensitiveCompare:name] == NSOrderedSame)) continue;
+    if (app.activationPolicy == NSApplicationActivationPolicyRegular) return app;
+    if ([app.bundleURL.path containsString:@"/Applications/"]) quiet = quiet ?: app;
   }
-  return nil;
+  return quiet;
 }
 
 static void until(NSTimeInterval seconds, BOOL (^done)(void), void (^then)(BOOL ok)) {
@@ -3952,10 +4430,28 @@ static void cameToFront(id requestId, NSRunningApplication *app, NSError *error)
   });
 }
 
+// The apps that are open, the front one first; what is private stays unnamed.
+static void openApps(id requestId) {
+  NSMutableArray *apps = [NSMutableArray array];
+  for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+    if (app.activationPolicy != NSApplicationActivationPolicyRegular || isPrivateBundle(app.bundleIdentifier)) continue;
+    id kind = app.bundleURL ? [NSBundle bundleWithURL:app.bundleURL].infoDictionary[@"LSApplicationCategoryType"] : nil;
+    NSDictionary *one = @{ @"name": app.bundleURL.lastPathComponent.stringByDeletingPathExtension ?: app.localizedName ?: @"", @"kind": [kind isKindOfClass:NSString.class] ? [kind componentsSeparatedByString:@"."].lastObject : @"" };
+    if (app.active) [apps insertObject:one atIndex:0]; else [apps addObject:one];
+  }
+  liveReply(requestId, YES, nil, nil, @{ @"apps": apps });
+}
+
 static void appWork(NSDictionary *request) {
   id requestId = request[@"id"];
   NSString *what = request[@"do"], *name = [request[@"name"] isKindOfClass:NSString.class] ? request[@"name"] : @"";
   dispatch_async(dispatch_get_main_queue(), ^{
+    if ([what isEqual:@"browser"]) {
+      NSURL *own = [NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:[NSURL URLWithString:@"https://example.com"]];
+      liveReply(requestId, YES, nil, nil, @{ @"app": own.lastPathComponent.stringByDeletingPathExtension ?: @"" });
+      return;
+    }
+    if ([what isEqual:@"list"]) { openApps(requestId); return; }
     if ([what isEqual:@"front"]) {
       NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
       CGEventRef mouse = CGEventCreate(NULL);
@@ -3980,7 +4476,7 @@ static void appWork(NSDictionary *request) {
     if (!app) { liveReply(requestId, YES, nil, nil, @{ @"already": @YES }); return; } // it does not run
     if ([what isEqual:@"hide"]) { liveReply(requestId, [app hide], @"hide_failed", @"It could not be hidden.", nil); return; }
     // The app may ask about unsaved work. Then it stays, and the user decides.
-    [app terminate];
+    if ([request[@"force"] boolValue]) [app forceTerminate]; else [app terminate];
     until(2.5, ^BOOL { return app.terminated; }, ^(BOOL gone) { liveReply(requestId, gone, gone ? nil : @"still_open", gone ? nil : [NSString stringWithFormat:@"%@ is still open. It may be asking about unsaved work.", name], nil); });
   });
 }
@@ -4000,9 +4496,20 @@ static void openAddress(NSDictionary *request) {
 }
 
 static void mediaKey(NSDictionary *request) {
-  NSDictionary *keys = @{ @"play": @16, @"next": @17, @"previous": @18 };
+  NSDictionary *keys = @{ @"play": @16, @"pause": @16, @"toggle": @16, @"next": @17, @"previous": @18 };
   NSNumber *key = keys[request[@"key"] ?: @""];
-  if (!key) { liveReply(request[@"id"], NO, @"usage", @"media needs play, next or previous.", nil); return; }
+  if (!key) { liveReply(request[@"id"], NO, @"usage", @"media needs play, pause, toggle, next or previous.", nil); return; }
+  // The key on the keyboard goes to and fro: "play" would pause what plays already. macOS
+  // also knows play and pause as two orders, which can be given twice without harm.
+  static Boolean (*order)(int, id) = NULL;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    void *media = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY);
+    if (media) order = (Boolean (*)(int, id))dlsym(media, "MRMediaRemoteSendCommand");
+  });
+  NSDictionary *orders = @{ @"play": @0, @"pause": @1 };
+  NSNumber *exact = orders[request[@"key"]];
+  if (exact && order && order(exact.intValue, nil)) { liveReply(request[@"id"], YES, nil, nil, nil); return; }
   dispatch_async(dispatch_get_main_queue(), ^{
     for (int down = 1; down >= 0; down -= 1) {
       NSInteger flags = down ? 0xA : 0xB;
@@ -4035,22 +4542,24 @@ static void volumeWork(NSDictionary *request) {
   liveReply(request[@"id"], status == noErr, status == noErr ? nil : @"no_volume", status == noErr ? nil : @"This sound output has no volume Glide can set.", @{ @"volume": @(lroundf(now * 100)) });
 }
 
-// The desktop picture of every screen: {"path":FILE} sets it, without a path it
-// only says what is there.
-static void wallpaperWork(NSDictionary *request) {
-  id requestId = request[@"id"];
-  NSString *path = [request[@"path"] isKindOfClass:NSString.class] ? request[@"path"] : @"";
+// With "text" (and "html") it puts that there first.
+static void clipboard(NSDictionary *request) {
   dispatch_async(dispatch_get_main_queue(), ^{
-    NSWorkspace *space = NSWorkspace.sharedWorkspace;
-    NSError *error = nil;
-    if (path.length) {
-      if (![[NSImage alloc] initWithContentsOfFile:path].isValid) { liveReply(requestId, NO, @"no_picture", @"That file is no picture macOS can show.", nil); return; }
-      NSDictionary *fill = @{ NSWorkspaceDesktopImageScalingKey: @(NSImageScaleProportionallyUpOrDown), NSWorkspaceDesktopImageAllowClippingKey: @YES };
-      for (NSScreen *screen in NSScreen.screens) if (![space setDesktopImageURL:[NSURL fileURLWithPath:path] forScreen:screen options:fill error:&error]) break;
+    NSPasteboard *board = NSPasteboard.generalPasteboard;
+    if ([request[@"text"] isKindOfClass:[NSString class]]) {
+      [board clearContents];
+      [board setString:request[@"text"] forType:NSPasteboardTypeString];
+      if ([request[@"html"] isKindOfClass:[NSString class]]) [board setString:request[@"html"] forType:NSPasteboardTypeHTML];
     }
-    NSMutableArray *paths = [NSMutableArray array];
-    for (NSScreen *screen in NSScreen.screens) [paths addObject:[space desktopImageURLForScreen:screen].path ?: @""];
-    liveReply(requestId, !error, error ? @"wallpaper" : nil, error.localizedDescription, @{ @"paths": paths });
+    NSInteger count = board.changeCount;
+    // What a password manager copies is marked, and stays here.
+    BOOL secret = [board.types containsObject:@"org.nspasteboard.ConcealedType"];
+    NSString *text = secret ? @"" : [board stringForType:NSPasteboardTypeString] ?: @"";
+    // Half of a character that takes two places is no text JSON can carry.
+    NSString *part = text.length > 200000 ? [text substringToIndex:[text rangeOfComposedCharacterSequenceAtIndex:200000].location] : text;
+    NSString *html = secret ? nil : [board stringForType:NSPasteboardTypeHTML];
+    if (html.length > 4000000) html = nil;
+    liveReply(request[@"id"], YES, nil, nil, @{ @"count": @(count), @"text": part, @"html": html ?: @"", @"length": @(text.length), @"types": board.types ?: @[] });
   });
 }
 
@@ -4105,11 +4614,18 @@ static void handleLine(NSData *line) {
     dispatch_async(gAXQueue, ^{ @autoreleasepool { if (tree) axTree(requestId, max, ms, pid, quick); else axFocus(requestId); } });
     return;
   }
+  if ([op isEqualToString:@"field"]) { dispatch_async(gAXQueue, ^{ @autoreleasepool { axField(request); } }); return; }
+  if ([op isEqualToString:@"private"]) {
+    gPrivateBundles = [request[@"apps"] isKindOfClass:[NSArray class]] ? [NSSet setWithArray:request[@"apps"]] : nil;
+    liveReply(request[@"id"], YES, nil, nil, nil);
+    return;
+  }
   if ([op isEqualToString:@"app"]) { appWork(request); return; }
   if ([op isEqualToString:@"address"]) { openAddress(request); return; }
   if ([op isEqualToString:@"media"]) { mediaKey(request); return; }
   if ([op isEqualToString:@"volume"]) { volumeWork(request); return; }
-  if ([op isEqualToString:@"wallpaper"]) { wallpaperWork(request); return; }
+  if ([op isEqualToString:@"clipboard"]) { clipboard(request); return; }
+  if ([op isEqualToString:@"menu"]) { dispatch_async(gAXQueue, ^{ @autoreleasepool { menuWork(request); } }); return; }
   if ([op isEqualToString:@"window"]) { dispatch_async(gAXQueue, ^{ @autoreleasepool { windowPlace(request); } }); return; }
   if ([op isEqualToString:@"captureKeys"]) { captureKeys(request[@"id"], [request[@"on"] boolValue]); return; }
   if ([op isEqualToString:@"activateLast"]) {
@@ -4133,14 +4649,13 @@ static void handleLine(NSData *line) {
     liveReply(request[@"id"], YES, nil, nil, nil);
     return;
   }
-  if ([@[ @"zoom", @"words", @"record", @"recordStop", @"listen" ] containsObject:op]) {
+  if ([@[ @"zoom", @"words", @"record", @"recordStop" ] containsObject:op]) {
     GlideLiveCapture *capture = gCapture;
     id requestId = request[@"id"];
     if (!capture) { liveReply(requestId, NO, @"not_started", @"Start the capture first.", nil); return; }
     CGRect area = CGRectMake(numberField(request, @"x", 0), numberField(request, @"y", 0), numberField(request, @"w", 0), numberField(request, @"h", 0));
     if ([op isEqualToString:@"record"]) [capture record:request];
     else if ([op isEqualToString:@"recordStop"]) [capture stopRecording:requestId];
-    else if ([op isEqualToString:@"listen"]) { [capture listen:[request[@"on"] boolValue]]; liveReply(requestId, YES, nil, nil, nil); }
     else if ([op isEqualToString:@"words"]) [capture words:area find:[request[@"find"] isKindOfClass:[NSString class]] ? request[@"find"] : @"" reply:requestId];
     else [capture zoom:area maxEdge:fmax(320, fmin(2400, numberField(request, @"maxEdge", 1400))) reply:requestId];
     return;
@@ -4192,8 +4707,39 @@ static void *stdinReader(void *unused) {
   return NULL;
 }
 
+// For tests: menus are read and pressed in the app a test names, and the system shortcuts told.
+// No key, no click and no event tap.
+static int menusOnly(void) {
+  gOutQueue = dispatch_queue_create("glide.live.out", DISPATCH_QUEUE_SERIAL);
+  gAXQueue = dispatch_queue_create("glide.live.ax", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_CONCURRENT, QOS_CLASS_USER_INITIATED, 0));
+  gMenus = [NSMutableDictionary dictionary];
+  AXUIElementRef system = AXUIElementCreateSystemWide();
+  AXUIElementSetMessagingTimeout(system, 0.3f);
+  CFRelease(system);
+  liveEmit(@{ @"ev": @"ready", @"pid": @(getpid()), @"accessibility": @(AXIsProcessTrusted()) });
+  char *line = NULL;
+  size_t room = 0;
+  for (ssize_t length; (length = getline(&line, &room, stdin)) > 0;) @autoreleasepool {
+    NSMutableDictionary *request = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:(NSUInteger)length] options:NSJSONReadingMutableContainers error:nil];
+    if (![request isKindOfClass:NSDictionary.class]) continue;
+    NSString *op = request[@"op"];
+    request[@"tell"] = @YES;
+    if ([op isEqual:@"private"]) { gPrivateBundles = [NSSet setWithArray:request[@"apps"] ?: @[]]; liveReply(request[@"id"], YES, nil, nil, nil); }
+    else if ([op isEqual:@"menu"] && [request[@"pid"] intValue] > 0) menuWork(request);
+    else if ([op isEqual:@"field"] && [request[@"pid"] intValue] > 0) axField(request);
+    else if ([op isEqual:@"tree"] && [request[@"pid"] intValue] > 0) axTree(request[@"id"], 220, 700, [request[@"pid"] intValue], YES);
+    else if ([op isEqual:@"symbolic"]) liveSymbolic(request);
+    else if ([op isEqual:@"space"]) goToSpace(request, 0);
+    else if ([op isEqual:@"app"] && [request[@"do"] isEqual:@"list"]) openApps(request[@"id"]);
+    else liveReply(request[@"id"], NO, @"unknown_op", @"Only menu, field and tree with a pid, symbolic, space, private and the list of open apps here.", nil);
+  }
+  dispatch_sync(gOutQueue, ^{ fflush(stdout); });
+  return 0;
+}
+
 static int liveDeskRun(int argc, const char *argv[]) {
   (void)argc; (void)argv;
+  gMenus = [NSMutableDictionary dictionary];
   gOutQueue = dispatch_queue_create("glide.live.out", DISPATCH_QUEUE_SERIAL);
   gInputQueue = dispatch_queue_create("glide.live.input", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
   gAXQueue = dispatch_queue_create("glide.live.ax", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_CONCURRENT, QOS_CLASS_USER_INITIATED, 0));
@@ -4225,6 +4771,16 @@ int main(int argc, const char *argv[]) {
     if (argc == 2 && strcmp(argv[1], "warm") == 0) return warmReading();
     if (argc == 2 && strcmp(argv[1], "access") == 0) { // what macOS allows, without asking for it
       printf("{\"screen\":%s,\"accessibility\":%s}\n", CGPreflightScreenCaptureAccess() ? "true" : "false", AXIsProcessTrusted() ? "true" : "false");
+      return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "menus") == 0) return menusOnly();
+    if (argc == 3 && strcmp(argv[1], "colour") == 0) { // the colour of a picture in a file, for the test
+      CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:@(argv[2])], NULL);
+      CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
+      NSDictionary *found = image ? mostColour(image) : @{};
+      if (image) CGImageRelease(image);
+      if (source) CFRelease(source);
+      puts([[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:found options:0 error:NULL] encoding:NSUTF8StringEncoding].UTF8String);
       return 0;
     }
     return liveDeskRun(argc, argv);

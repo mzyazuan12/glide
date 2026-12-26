@@ -1,0 +1,40 @@
+name: Something went wrong
+description: Glide did the wrong thing, nothing, or crashed
+labels: [bug]
+body:
+  - type: textarea
+    id: said
+    attributes:
+      label: What did you say or type?
+      description: As exactly as you remember. Was it one sentence, or did you add something while Glide was working?
+    validations: { required: true }
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened, and what did you expect?
+    validations: { required: true }
+  - type: input
+    id: app
+    attributes:
+      label: Which app was in front?
+      placeholder: Safari, Spotify, …
+  - type: input
+    id: model
+    attributes:
+      label: Which AI steers Glide?
+      description: You see it in the notch, on the page AI.
+      placeholder: Claude Code, Haiku
+  - type: input
+    id: version
+    attributes:
+      label: Glide and macOS versions
+      placeholder: Glide 0.10.0, macOS 27.3
+    validations: { required: true }
+  - type: textarea
+    id: log
+    attributes:
+      label: Log, if you like
+      description: |
+        This shows times and states, never what you said or typed. Read it before you send it.
+        `log show --last 10m --predicate 'subsystem == "dev.glide.app"' --style compact`
+      render: text

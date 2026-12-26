@@ -43,6 +43,8 @@ async function* readOpenAiSse(response, signal) {
         if (event.error) throw new Error(String(event.error.message || event.error));
         const text = event.choices?.[0]?.delta?.content;
         if (typeof text === "string" && text) yield { text };
+        // Cut off at the length limit: its last line may be half a line.
+        if (event.choices?.[0]?.finish_reason === "length" || event.delta?.stop_reason === "max_tokens" || event.type === "response.incomplete") yield { cut: true };
         if (event.type === "response.output_text.delta" && typeof event.delta === "string") yield { text: event.delta };
         if (event.type === "response.failed") throw new Error(event.response?.error?.message || "The model stopped before answering.");
         // Anthropic Messages stream
@@ -74,6 +76,14 @@ function withoutThinking(model) {
   return /^claude-(haiku-5-5|sonnet-5(?!-5)|opus-5(?!-5))/.test(model) ? { type: "disabled" } : null;
 }
 
+// The two refusals that only the user can put right are told in plain words, the others as the service said them.
+const NO_CREDIT = /credit balance|insufficient[ _](?:credits?|balance|quota)/i;
+function refusal(name, status, detail) {
+  if (status === 402 || NO_CREDIT.test(detail)) return `There is no credit left on your ${name} account. Add some there, or choose another model on Glide's AI page.`;
+  if (status === 401) return `${name} did not accept the key. Enter it again on Glide's AI page.`;
+  return `${name} request failed (${status}). ${detail.replace(/\s+/g, " ").slice(0, 300)}`;
+}
+
 function createModel({ spec, apiKey = "", baseUrl = "", fetchImpl = globalThis.fetch, reasoning = "", useEnv = true } = {}) {
   const { provider, model } = parseModelSpec(spec);
   if (agent(provider)) return createAgentModel({ id: provider, model, effort: reasoning });
@@ -84,13 +94,18 @@ function createModel({ spec, apiKey = "", baseUrl = "", fetchImpl = globalThis.f
   const key = apiKey || (fromEnv && ((preset.keyEnv && process.env[preset.keyEnv]) || process.env.GLIDE_API_KEY)) || "";
   if (!key && preset.keyEnv) throw new Error(`Set ${preset.keyEnv} (or GLIDE_API_KEY) for ${provider}.`);
 
-  async function* stream({ messages, maxTokens = 700, signal } = {}) {
+  // afresh: its last answers were all the same, so it is asked for another one, thought over where the service has a switch for that.
+  async function* stream({ messages, maxTokens = 700, signal, afresh = false } = {}) {
     let headers = { "Content-Type": "application/json", Accept: "text/event-stream" };
     let body;
     if (provider === "anthropic") {
       headers = { ...headers, "x-api-key": key, "anthropic-version": "2023-06-01" };
       // Newer Claude models reject temperature; their default is fine here.
       body = { model, max_tokens: maxTokens, stream: true, ...toAnthropic(messages) };
+      // The rules and all that was said before are the same in the next reply: kept there, they are read faster and cost a tenth.
+      const kept = { cache_control: { type: "ephemeral" } }, last = body.messages.at(-1);
+      if (body.system) body.system = [{ type: "text", text: body.system, ...kept }];
+      if (Array.isArray(last?.content) && last.content.length) Object.assign(last.content.at(-1), kept);
       const quiet = withoutThinking(model);
       if (quiet) body.thinking = quiet;
     } else if (provider === "xai") {
@@ -103,8 +118,8 @@ function createModel({ spec, apiKey = "", baseUrl = "", fetchImpl = globalThis.f
       body = { model, input, stream: true, store: false, max_output_tokens: maxTokens };
     } else {
       if (key) headers.Authorization = `Bearer ${key}`;
-      body = { model, messages, stream: true, max_tokens: maxTokens, temperature: 0.2 };
-      if (provider === "deepseek") body.thinking = { type: "disabled" };
+      body = { model, messages, stream: true, max_tokens: maxTokens, temperature: afresh ? 1 : 0.2 };
+      if (provider === "deepseek") { body.thinking = { type: afresh ? "enabled" : "disabled" }; if (afresh) Object.assign(body, { reasoning_effort: "low", max_tokens: maxTokens + 4000 }); }
       if (provider === "openrouter") { body.reasoning = { effort: "none", exclude: true }; body.provider = { sort: "latency" }; }
       if (provider === "openai" && /^(gpt-[5-9]|o[1-9])/.test(model)) {
         delete body.temperature;
@@ -118,7 +133,7 @@ function createModel({ spec, apiKey = "", baseUrl = "", fetchImpl = globalThis.f
       const detail = await response.text().catch(() => "");
       // The loop tells a passing problem (asked again) from a lasting one by the status.
       const wait = Number(response.headers.get("retry-after"));
-      throw Object.assign(new Error(`${provider} request failed (${response.status}). ${detail.replace(/\s+/g, " ").slice(0, 300)}`), { status: response.status, ...(wait > 0 ? { retryAfterMs: wait * 1000 } : {}) });
+      throw Object.assign(new Error(refusal(preset.name || provider, response.status, detail)), { status: NO_CREDIT.test(detail) ? 402 : response.status, ...(wait > 0 ? { retryAfterMs: wait * 1000 } : {}) });
     }
     yield* readOpenAiSse(response, signal);
   }
@@ -128,7 +143,7 @@ function createModel({ spec, apiKey = "", baseUrl = "", fetchImpl = globalThis.f
     try { await fetchImpl(new URL(url).origin, { method: "HEAD", signal: AbortSignal.timeout(4000) }); } catch { /* the first request opens it */ }
   }
 
-  return { stream, warm, provider, model };
+  return { stream, warm, provider, model, pace: [] };
 }
 
 module.exports = { createModel, parseModelSpec, withoutThinking, PRESETS };

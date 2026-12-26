@@ -13,13 +13,14 @@ struct VoiceSettings: View {
     VStack(alignment: .leading, spacing: 18) {
       VStack(alignment: .leading, spacing: 8) {
         VoiceMode(panel: panel, keys: panel.keys)
-        Hint("Glide listens all the time and only acts on what sounds like a request or has its name in it. The shortcut, pressed twice, switches this on and off.").padding(.horizontal, 14)
+        Hint("In voice mode every sentence the microphone picks up goes to your AI as words, and it leaves out what was not said to it. What this Mac plays, and calls in other apps, are left out before that.").padding(.horizontal, 14)
       }
       Box(title: "What you say") {
         Row(name: "I speak") { Pick(all: [("", "This Mac’s language")] + languages.map { ($0, Locale.current.localizedString(forIdentifier: $0) ?? $0) }, value: $language, line: 1) }
         Rule()
         Row(name: "Written down by") { Pick(all: [("", "This Mac")] + Service.ears.map { ($0.id, $0.name) }, value: $hearing, line: 1) }
         if !hearing.isEmpty { ServiceKey(id: hearing, ears: true).id("ears " + hearing).padding(.horizontal, 14).padding(.bottom, 12) }
+        if QuickEars.possible { Rule(); QuickEarsRow() }
         Hint(hearing.isEmpty ? "Free and offline. The sound never leaves this Mac." : "Each sentence goes to \(hearing == Service.own ? "that address" : Service.name(hearing)), with your names as hints. Without an answer in time, this Mac’s own words are used.").padding(.horizontal, 14).padding(.bottom, 12)
       }
       Box(title: "What Glide says") {
@@ -35,6 +36,40 @@ struct VoiceSettings: View {
   }
 }
 
+// Parakeet: a download once, then twice as quick.
+private struct QuickEarsRow: View {
+  @ObservedObject private var ears = QuickEars.shared
+  @State private var on = Settings.quick
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Quick ears").font(.system(size: 13, weight: .medium)).foregroundStyle(Color.first)
+          Text(line).font(.system(size: 11.5)).foregroundStyle(Color.second).fixedSize(horizontal: false, vertical: true)
+        }
+        Spacer(minLength: 8)
+        switch ears.state {
+        case .none, .failed: Button("Get it") { ears.fetch(); on = true }.buttonStyle(Push(small: true))
+        case .loading(let part): Text("\(Int(part * 100)) %").font(.system(size: 12.5, weight: .medium).monospacedDigit()).foregroundStyle(Color.first)
+        case .preparing: ProgressView().controlSize(.small)
+        case .ready: Button("Remove") { ears.remove(); on = false }.buttonStyle(Push(small: true))
+        }
+      }
+    }
+    .padding(.horizontal, 14).padding(.vertical, 10)
+    .accessibilityElement(children: .combine)
+  }
+  private var line: String {
+    switch ears.state {
+    case .none: return "NVIDIA’s Parakeet hears you about twice as fast. Free, on this Mac only, English. \(QuickEars.megabytes) MB."
+    case .loading: return "Downloading once from Hugging Face…"
+    case .preparing: return "Getting it ready for this Mac, about half a minute…"
+    case .ready: return QuickEars.speaks ? "NVIDIA’s Parakeet hears you. It uses memory only while you talk." : "It only knows English, so Apple’s recogniser hears you."
+    case .failed(let why): return why
+    }
+  }
+}
+
 // The key, what else the service needs, and a button to try it.
 private struct ServiceKey: View {
   let id: String, ears: Bool
@@ -45,7 +80,6 @@ private struct ServiceKey: View {
   @State private var model = ""
   @State private var chosen = ""
   @State private var region = Settings.own("azure region")
-  @State private var format = Settings.own("router format") == "pcm" ? "pcm" : "mp3"
   @State private var busy = false
   @State private var result: (ok: Bool, text: String)?
   private var kind: String { ears ? "ears" : "voice" }
@@ -57,10 +91,7 @@ private struct ServiceKey: View {
         Entry(ears ? "Model, like whisper-1" : "Model, like kokoro", text: $model)
       }
       if id == "openrouter" || (!ears && id == "groq") {
-        Entry(ears ? "Model · openai/whisper-1" : id == "groq" ? "Model · canopylabs/orpheus-v1-english" : "Model · elevenlabs/eleven-v3", text: $model)
-        if !ears && id == "openrouter" {
-          HStack { Text("Sound as").font(.system(size: 12)).foregroundStyle(Color.second); Segments(all: [("mp3", "MP3"), ("pcm", "PCM · 24 kHz")], value: $format) }
-        }
+        Entry(ears ? "Model · openai/whisper-1" : id == "groq" ? "Model · canopylabs/orpheus-v1-english" : "Model · fish-audio/s3-pro", text: $model)
       }
       if id == "azure" { Entry("Azure region, for example eastus", text: $region) }
       if id != "mac" {
@@ -73,7 +104,7 @@ private struct ServiceKey: View {
         } else if saved && !temporary {
           Hint("Try it may ask to unlock a saved key.")
         }
-        if !ears { Entry(id == Service.own ? "Voice" : id == "openrouter" ? "Voice for this model · george" : id == "groq" ? "Voice · hannah" : "Voice ID, or leave it empty for the default", text: $chosen) }
+        if !ears { Entry(id == Service.own ? "Voice" : id == "openrouter" ? "Fish voice ID, or leave it empty" : id == "groq" ? "Voice · hannah" : "Voice ID, or leave it empty for the default", text: $chosen) }
       }
       HStack(spacing: 10) {
         Button(busy ? "Trying…" : "Try it", action: attempt).buttonStyle(Push(small: true)).disabled(busy || (id == Service.own ? address.isEmpty : id != "mac" && !saved && key.isEmpty))
@@ -83,7 +114,6 @@ private struct ServiceKey: View {
     .onAppear { temporary = Credentials.login.sessionOnly("speech " + id); saved = id != "mac" && (testing != nil || Settings.hasSavedKey("speech " + id)); address = Settings.own(kind + " address"); model = Settings.own(modelKey); chosen = Settings.own("voice \(id)") }
     .onChange(of: address) { Settings.own(kind + " address", $0) }
     .onChange(of: model) { Settings.own(modelKey, $0); result = nil }
-    .onChange(of: format) { Settings.own("router format", $0); result = nil }
     .onChange(of: region) { Settings.own("azure region", $0); result = nil }
     .onChange(of: chosen) { result = nil; if !ears { Settings.own("voice \(id)", $0) } }
   }

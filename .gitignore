@@ -4,3 +4,5 @@ node_modules/
 .DS_Store
 Glide.app/
 dist/
+__pycache__/
+looks/

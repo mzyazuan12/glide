@@ -99,7 +99,9 @@ function aim(point, candidates, { words = "", display = null } = {}) {
   return nearest ? answer(nearest.candidate, "near") : null;
 }
 
-const fromTree = (element) => ({ frame: element.frame, label: element.label || element.title || element.description || "", value: element.value || "", control: CONTROLS.has(String(element.role || "").replace(/^AX/, "")), source: "control" });
-const fromWords = (line) => ({ frame: line.hit || line.frame, label: line.hit ? line.found || line.text : line.text, value: "", control: false, source: "words" });
+const fromTree = (element) => ({ frame: element.frame, label: element.label || element.title || element.description || "", value: element.value || "", role: element.role || "", state: element.value ?? "", control: CONTROLS.has(String(element.role || "").replace(/^AX/, "")), source: "control" });
+// "8" is not in "89", nor "No" in "Notes".
+const stands = (text, found) => { const at = String(text || "").toLowerCase().indexOf(String(found || "").toLowerCase()), joined = (a, b) => /[a-z0-9\u00c0-\u024f]/i.test(a || "") && /[a-z0-9\u00c0-\u024f]/i.test(b || ""); return at < 0 || !joined(text[at - 1], text[at]) && !joined(text[at + found.length - 1], text[at + found.length]); };
+const fromWords = (line) => { const hit = line.hit && stands(line.text, line.found || "") ? line.hit : null; return { frame: hit || line.frame, label: hit ? line.found || line.text : line.text, value: "", control: false, source: "words" }; };
 
 module.exports = { aim, match, fromTree, fromWords };

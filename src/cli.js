@@ -3,7 +3,6 @@
 
 // glide "open Safari and search for flights to Tokyo" --model openrouter:anthropic/claude-haiku-5.5
 
-const { execFile } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -27,7 +26,7 @@ Usage: glide "TASK" --model PROVIDER:MODEL [options]
   --effort LEVEL      how long such a tool thinks: low (default), medium or high
   --base-url URL      chat completions URL for custom (any OpenAI-compatible server)
   --seconds N         time limit (default 180)
-  --fps N             screen pictures per second (default 12; 20+ for games)
+  --fps N             screen pictures per second (default 12)
   --pointer SPEED     fast | balanced | deliberate (default balanced)
   --on-user stop      end when you touch the mouse or keyboard (default: pause)
   --edge PX           longest picture edge sent to the model (default 1024)
@@ -36,9 +35,9 @@ Usage: glide "TASK" --model PROVIDER:MODEL [options]
   --instructions TEXT what to follow in every run (or @FILE)
   --save-folder DIR   where new files go
   --no-check          skip the second look at clicks like Send, Pay and Delete
+  --permission LEVEL  ask, auto (default) or bypass: how much it does without asking you
   --record            save a movie of the run and a log (default folder ~/Movies/Glide)
   --record-folder DIR, --record-audio, --record-mic
-  --hear COMMAND      tell the model what the Mac plays; COMMAND turns {file} (a 16 kHz WAV) into text
   --json              print the result as JSON
 
 While it runs, type a line and press Enter to steer it ("use the blue one instead").
@@ -68,12 +67,12 @@ function parseArgs(argv) {
     else if (arg === "--record-audio") options.recordAudio = options.record = true;
     else if (arg === "--record-mic") options.recordMic = options.record = true;
     else if (arg === "--record") options.record = true;
-    else if (arg === "--hear") options.hear = next();
     else if (arg === "--continue") { options.resume = "last"; if (/^\d+$/.test(argv[index + 1] || "")) options.resume = Number(next()); }
     else if (arg === "--json") options.json = true;
     else if (arg === "--no-cursor") options.cursor = false;
     else if (arg === "--no-return") options.returnPointer = false;
     else if (arg === "--no-check") options.check = false;
+    else if (arg === "--permission") { options.permission = next(); if (!["ask", "auto", "bypass"].includes(options.permission)) throw new Error("--permission takes ask, auto or bypass."); }
     else if (arg === "-h" || arg === "--help") options.help = true;
     else rest.push(arg);
   }
@@ -94,29 +93,6 @@ function keptCommand(words, tasks) {
   if (verb === "memory" && words.length === 1) return tasks.preferences().length ? tasks.preferences().map((text, index) => `${String(index + 1).padStart(4)}  ${text}`) : ["Nothing yet. Say \"remember that ...\" in a task."];
   if (verb === "memory" && action === "forget" && /^\d+$/.test(number) && words.length === 3) return [tasks.forget(Number(number)) ? "Forgotten." : `There is no line ${number}.`];
   return null;
-}
-
-// 16-bit mono PCM with a WAV header.
-function wav(pcm, rate = 16000) {
-  const header = Buffer.alloc(44);
-  header.write("RIFF", 0); header.writeUInt32LE(36 + pcm.length, 4); header.write("WAVEfmt ", 8);
-  header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22);
-  header.writeUInt32LE(rate, 24); header.writeUInt32LE(rate * 2, 28); header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34);
-  header.write("data", 36); header.writeUInt32LE(pcm.length, 40);
-  return Buffer.concat([header, pcm]);
-}
-
-// Runs the user's own speech-to-text command on one piece of sound.
-function transcriber(command) {
-  return async (pcm) => {
-    const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), "glide-sound-"));
-    const file = path.join(folder, "sound.wav");
-    try {
-      await fs.promises.writeFile(file, wav(pcm));
-      const line = command.includes("{file}") ? command.replaceAll("{file}", `'${file}'`) : `${command} '${file}'`;
-      return await new Promise((resolve) => { execFile("/bin/sh", ["-c", line], { timeout: 30000 }, (error, out) => resolve(error ? "" : String(out).replace(/\s+/g, " ").trim())); });
-    } finally { await fs.promises.rm(folder, { recursive: true, force: true }); }
-  };
 }
 
 function readInstructions(text) {
@@ -147,18 +123,17 @@ async function main() {
   const host = createLiveHost({
     helperPath: () => helper,
     tasks,
-    transcribe: options.hear ? transcriber(options.hear) : null,
     capture: { maxEdge: options.edge, agentCursor: options.cursor !== false },
     getSettings: () => ({
       liveInstructions: readInstructions(options.instructions),
       liveSaveFolder: options.saveFolder || "",
       liveSafetyCheck: options.check !== false,
+      permission: options.permission,
       liveReturnPointer: options.returnPointer !== false,
       liveRecordings: options.record === true,
       liveRecordingFolder: options.recordFolder || "",
       liveRecordAudio: options.recordAudio === true,
       liveRecordMic: options.recordMic === true,
-      liveHearsMac: Boolean(options.hear),
     }),
   });
   const controller = new AbortController();
@@ -225,4 +200,4 @@ async function main() {
 
 if (require.main === module) main().catch((error) => { console.error(error.message || error); process.exit(1); });
 
-module.exports = { parseArgs, keptCommand, transcriber, wav };
+module.exports = { parseArgs, keptCommand };

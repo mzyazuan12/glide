@@ -99,7 +99,7 @@ struct SetupView: View {
     }
     .overlayPreferenceValue(Guided.self) { place in
       GeometryReader { room in
-        if let place { let at = room[place]; FigureView(size: 30, point: Settings.shape != .arrow).position(x: at.maxX - 5, y: at.midY + 13).animation(calm ? nil : .spring(response: 0.55, dampingFraction: 0.8), value: at) }
+        if let place { let at = room[place]; FigureView(size: 30, point: !Settings.shape.plain).position(x: at.maxX - 5, y: at.midY + 13).animation(calm ? nil : .spring(response: 0.55, dampingFraction: 0.8), value: at) }
       }.allowsHitTesting(false).accessibilityHidden(true)
     }
   }
@@ -207,7 +207,7 @@ private struct VoiceView: View {
 
 private struct Suggestions: View {
   let pick: (String) -> Void
-  private let tasks = [("photo", "Change my wallpaper to a mountain lake", "It finds a picture and sets it"), ("note.text", "Open Notes and write a packing list for a weekend by the sea", "It opens the app and types"), ("safari", "Look up how tall the Eiffel Tower is", "It uses your browser")]
+  private let tasks = [("play.rectangle", "Open YouTube and search for rain sounds", "One new tab, with the search already in it"), ("note.text", "Open Notes and write a packing list for a weekend by the sea", "It opens the app and types"), ("safari", "Look up how tall the Eiffel Tower is", "It uses your browser")]
   var body: some View {
     Box {
       ForEach(Array(tasks.enumerated()), id: \.offset) { index, task in

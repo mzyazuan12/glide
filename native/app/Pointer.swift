@@ -1,11 +1,13 @@
-// Glide's pointer. It rides beside your mouse, flies to where the work is, stays
-// there while it shows you something, and comes back. It never takes a click.
+// Glide's pointer: where the figure on its small stage is, and what it is told. It goes with
+// your mouse, flies to where the work is, stays there while it shows you something, and
+// comes back. It never takes a click.
 //
 // Nothing runs while your mouse rests: a movement of the mouse starts the pictures
-// and they end when everything has come to a stop. Now and then it blinks.
+// and they end when everything has come to a stop.
 
 import AppKit
 import IOKit.pwr_mgt
+import simd
 
 // The displays, remembered, because this is asked for every picture.
 enum Displays {
@@ -22,12 +24,13 @@ final class Buddy {
   enum Mood { case still, listening, thinking }
   enum Place { case beside, out, home }
 
-  private let panel = BubblePanel.clear(Buddy.square)
-  private let view = NSView(frame: NSRect(origin: .zero, size: Buddy.square))
-  private var figure: Figure = Settings.shape.make()
+  private let panel = BubblePanel.clear(NSSize(width: 100, height: 100))
+  private let view = NSView()
+  private var stage: StageLayer?                // only while it is to be seen
+  private var who = Settings.shape.performer(), coat = Settings.look(Settings.shape)
   private let tag = Tag()
-  private static let pad: CGFloat = 20, square = NSSize(width: 92, height: 92)
-  private var scale: CGFloat { Settings.small ? 0.74 : 1 }
+  static func unit(_ shape: Shape, _ size: Int) -> CGFloat { shape.units[min(2, max(0, size))] }
+  private var unit = CGFloat(62)
 
   var home: () -> CGPoint = { .zero }          // its place in the notch
   var onHome: (Bool) -> Void = { _ in }        // it is there
@@ -43,36 +46,45 @@ final class Buddy {
     view.setAccessibilityElement(false)
     tag.isHidden = true
     view.addSubview(tag)
-    dress()
-    if Settings.follows { place = .beside; mouse = NSEvent.mouseLocation; let to = beside(); x.jump(to.x); y.jump(to.y) }
+    unit = Buddy.unit(who.shape, Settings.size)
+    arrange()
+    if Settings.follows { place = .beside; mouse = NSEvent.mouseLocation; let to = beside(); jump(to); greets = true }
   }
 
   // The colour, the shape or the size was changed.
   func dress() {
-    figure.root.removeFromSuperlayer()
-    figure = Settings.shape.make()
-    figure.tint = Settings.tint
-    view.layer?.addSublayer(figure.root)
-    figure.root.transform = CATransform3DMakeScale(scale, scale, 1)
+    let shape = Settings.shape
+    if who.shape != shape { who = shape.performer(); wide.jump(place == .out ? 1 : 0); greets = true }
+    coat = Settings.look(shape)
+    unit = Buddy.unit(shape, Settings.size)
     arrange()
-    figure.set(pose)
-    ticker.start()
+    if place == .beside { goal(beside()) }
+    if shown { ticker.start() }
   }
 
   // ── Where it is ──
 
+  // The exact place it stands for: a spring on its way after a goal that is itself on its
+  // way, so that somebody with legs gets going and does not shoot off.
   private var x = Spring(0, response: 0.25, damping: 0.8), y = Spring(0, response: 0.25, damping: 0.8)
+  private var leadX = Spring(0, response: 0.24, damping: 1), leadY = Spring(0, response: 0.24, damping: 1)
   private var flight: Flight?
   private var way = Beside()
   private(set) var mouse = CGPoint.zero
   private var moved = Date.distantPast
   var tip: CGPoint { CGPoint(x: x.value, y: y.value) }
+  private var walks: Bool { !who.shape.plain && place == .beside }
   private lazy var ticker = Ticker(view) { [weak self] time in self?.step(time) ?? false }
   private static let cursor = CGFloat(min(4, max(1, UserDefaults(suiteName: "com.apple.universalaccess")?.double(forKey: "mouseDriverCursorSize") ?? 1)))
+  private var reach: CGSize { CGSize(width: who.reach.width * unit, height: who.reach.height * unit) }
 
   private func beside() -> CGPoint {
-    let screen = Displays.at(mouse) ?? .zero, size = CGSize(width: (figure.reach.width) * scale, height: figure.reach.height * scale)
-    return way.tip(mouse: mouse, size: size, screen: screen, cursor: Buddy.cursor)
+    way.tip(mouse: mouse, size: reach, screen: Displays.at(mouse) ?? .zero, cursor: Buddy.cursor, near: who.shape.plain ? nil : x.value + reach.width / 2)
+  }
+  private func jump(_ to: CGPoint) { flight = nil; x.jump(to.x); y.jump(to.y); leadX.jump(to.x); leadY.jump(to.y) }
+  private func goal(_ to: CGPoint) {
+    if flight != nil { flight!.to = to }
+    if walks { leadX.goal = to.x; leadY.goal = to.y } else { leadX.jump(to.x); leadY.jump(to.y); x.goal = to.x; y.goal = to.y }
   }
 
   // Your mouse moved. While it works, that is none of its business.
@@ -81,12 +93,26 @@ final class Buddy {
     mouse = point
     moved = Date()
     guard place == .beside, !closed else { return }
-    doze(false)
+    // A mouse says many times between two pictures where it is; the last word counts.
+    if ticker.on && shown { heard = true; ticker.slow = frugal } else { follow() }
+  }
+  private var heard = false
+  private func follow() {
+    heard = false
+    guard place == .beside, !closed else { return }
+    let point = mouse
+    veiled = false // whoever moves the mouse sees it at once
+    rest()
     look()
     let to = beside()
-    if flight != nil { flight!.to = to; x.goal = to.x; y.goal = to.y } else { x.goal = to.x; y.goal = to.y }
-    ticker.slow = false
-    ticker.start()
+    // Somebody with legs does not get up for every little thing: it looks after your mouse,
+    // and only comes along when that goes away or gets too close.
+    let sits = walks && flight == nil && x.still && y.still && leadX.still && leadY.still
+    let own = CGRect(x: x.value - 8, y: y.value - reach.height - 8, width: reach.width + 16, height: reach.height + 22)
+    if !sits || hypot(to.x - x.value, to.y - y.value) > unit * 0.6 || own.contains(point) { goal(to) }
+    if walks { x.feel(0.26, 0.86); y.feel(0.26, 0.86) }
+    ticker.slow = frugal
+    if shown { ticker.start() }
     veilLater()
   }
 
@@ -94,19 +120,19 @@ final class Buddy {
   func go(to point: CGPoint, press: Bool = false, fly ms: Double? = nil, label: String = "") {
     guard !closed else { return }
     let first = place != .out
-    if place == .home { let from = home(); x.jump(from.x); y.jump(from.y); onHome(false) }
+    if place == .home { jump(home()); leaves = CACurrentMediaTime(); onHome(false) }
     place = .out
-    doze(false)
-    if press { squeeze.jump(1); squeeze.goal = 0; ring() }
+    greets = false
+    rest()
+    if press { who.play(.press) }
     if tag.text != label { tag.text = label; arrange() }
     let now = CACurrentMediaTime(), far = hypot(point.x - x.value, point.y - y.value)
-    if calm { flight = nil; x.jump(point.x); y.jump(point.y) } else if let ms { flight = Flight(from: tip, to: point, now: now, seconds: ms / 1000) } else if flight != nil { flight!.to = point } else if first && far > 90 { flight = Flight(from: tip, to: point, now: now) } else {
+    if calm { jump(point) } else if let ms { flight = Flight(from: tip, to: point, now: now, seconds: ms / 1000) } else if flight != nil { flight!.to = point } else if first && far > 90 { flight = Flight(from: tip, to: point, now: now) } else {
       x.feel(0.17, 0.95); y.feel(0.17, 0.95) // right behind the mouse while that is being steered
     }
-    x.goal = point.x
-    y.goal = point.y
+    goal(point)
     look()
-    ticker.slow = false
+    ticker.slow = frugal
     ticker.start()
   }
 
@@ -118,12 +144,16 @@ final class Buddy {
     mouse = NSEvent.mouseLocation
     let to = place == .beside ? beside() : home()
     x.feel(0.25, 0.8); y.feel(0.25, 0.8)
-    if calm || !shown { flight = nil; x.jump(to.x); y.jump(to.y); if place == .home { onHome(true) } } else { flight = Flight(from: tip, to: to, now: CACurrentMediaTime()) }
-    x.goal = to.x; y.goal = to.y
+    if calm || !shown { jump(to); if place == .home { onHome(true) } } else { flight = Flight(from: tip, to: to, now: CACurrentMediaTime()) }
+    goal(to)
     look()
     ticker.start()
     veilLater()
   }
+
+  // How it ended: a happy moment, or a sad one. It waits until it is back at your side.
+  func end(done: Bool) { guard !closed else { return }; after = done ? .done : .failed; if shown { ticker.start() } }
+  private var after: Act?, greets = false
 
   // It follows your mouse, or lives in the notch.
   func settle() {
@@ -135,149 +165,191 @@ final class Buddy {
       mouse = NSEvent.mouseLocation
       let from = home(), to = beside()
       onHome(true)
-      if calm || was == .beside { x.jump(to.x); y.jump(to.y) } else { x.jump(from.x); y.jump(from.y); flight = Flight(from: from, to: to, now: CACurrentMediaTime()) }
-      x.goal = to.x; y.goal = to.y
-    } else { let to = home(); if !calm { flight = Flight(from: tip, to: to, now: CACurrentMediaTime()) }; x.goal = to.x; y.goal = to.y }
+      if calm || was == .beside { jump(to) } else { jump(from); leaves = CACurrentMediaTime(); flight = Flight(from: from, to: to, now: CACurrentMediaTime()) }
+      goal(to)
+      greets = true
+    } else { let to = home(); if !calm && shown { flight = Flight(from: tip, to: to, now: CACurrentMediaTime()) } else { jump(to) }; goal(to) }
     look()
     ticker.start()
   }
 
   // ── One picture ──
 
-  private var pose = Pose()
-  private var speed = Spring(0, response: 0.3, damping: 1), side = Spring(1, response: 0.28, damping: 0.86), lean = Spring(0, response: 0.3, damping: 0.9), swell = CGFloat(1)
-  private var squeeze = Spring(0, response: 0.22, damping: 0.55), think = Spring(0, response: 0.4, damping: 1), listen = Spring(0, response: 0.35, damping: 0.8), level = Spring(0, response: 0.12, damping: 1), exact = Spring(0, response: 0.3, damping: 0.8)
-  private var blinking = 0.0, breathing = 0.0, asleep = false
+  private var wide = Sway(0, 0.26, 0.85)        // from where it stands beside the mouse to where it stands at work
+  private var pace = V2(), leaves = -9.0, small = CGFloat(1)
+  private var asleep = false, owed: Float = 0, between = false
+  private var level: Float = 0
+  // On a Mac that saves its battery half the pictures have to do, and it stays quiet.
+  private var frugal: Bool { ProcessInfo.processInfo.isLowPowerModeEnabled }
   var mood = Mood.still { didSet {
     guard mood != oldValue else { return }
-    think.goal = mood == .thinking ? 1 : 0
-    listen.goal = mood == .listening ? 1 : 0
-    if mood != .listening { level.goal = 0 }
-    if mood != .still { doze(false) }
+    if mood == .listening { voice = Date() } else { level = 0 }
+    if mood != .still { rest() }
     look()
     if shown { ticker.start() }
   } }
-  func hear(_ loud: Float) { guard mood == .listening else { return }; level.goal = CGFloat(loud); if shown { ticker.start() } }
+  // In voice mode the microphone is open all day. So it listens while there is a voice, and for
+  // a moment after it, and then sits there like always; the next word has its attention again.
+  private var voice = Date.distantPast
+  private var hears: Bool { mood == .listening && Date().timeIntervalSince(voice) < 4 }
+  func hear(_ loud: Float) {
+    guard mood == .listening else { return }
+    level = loud
+    if loud > 0.2 { if !hears { rest() }; voice = Date() }
+    if shown && hears { ticker.start() }
+  }
 
   private func step(_ time: CGFloat) -> Bool {
-    let before = tip, now = CACurrentMediaTime()
-    var turn: CGFloat = 0
+    if heard { follow() }
+    let before = tip, now = CACurrentMediaTime(), t = Float(min(time, 0.1))
+    small = 1
     if let flight {
-      let at = flight.at(now)
+      let at = flight.at(now), part = min(1, max(0, (now - flight.begun) / flight.seconds))
       x.value = at.point.x; y.value = at.point.y
-      swell = at.swell
-      turn = -at.angle * 0.32
+      if place == .home { small = 1 - 0.68 * CGFloat(part * part * part) } // it dives into the notch
       if at.over {
-        self.flight = nil
-        swell = 1
-        x.jump(flight.to.x); y.jump(flight.to.y)
+        jump(flight.to)
         if place == .home { land() }
       }
-    } else { x.step(time); y.step(time) }
-    let vx = time > 0 ? (x.value - before.x) / time : 0, vy = time > 0 ? (y.value - before.y) / time : 0
-    // How it moves: the pace of its legs, the side it looks to, a little lean.
-    speed.goal = min(1, hypot(vx, vy) / 950)
-    if place == .out { side.goal = 1 } else if abs(vx) > 90 { side.goal = vx > 0 ? -1 : 1 } else if hypot(vx, vy) < 12 { side.goal = way.left ? -1 : 1 }
-    lean.goal = flight != nil ? 0 : max(-0.24, min(0.24, -vx / 5200))
-    exact.goal = place == .out ? 1 : 0
-    for spring in [\Buddy.speed, \.side, \.lean, \.squeeze, \.think, \.listen, \.level, \.exact] { self[keyPath: spring].step(time) }
-    pose.phase += time * (1.1 + 2.6 * speed.value)
-    if mood == .thinking { pose.beat += time * 0.42 }
-    pose.pace = speed.value < 0.015 ? 0 : speed.value
-    pose.face = side.value
-    pose.lean = calm ? 0 : lean.value + turn
-    pose.press = max(0, squeeze.value)
-    pose.think = think.value
-    pose.listen = listen.value
-    pose.level = level.value
-    pose.point = max(0, exact.value)
-    let blink = (now - blinking) / 0.17, breath = (now - breathing) / 2.2
-    pose.blink = asleep ? 1 : blink < 1 ? CGFloat(sin(Double.pi * blink)) : 0
-    pose.breath = breath < 1 ? CGFloat(0.5 - 0.5 * cos(2 * Double.pi * breath)) : 0
-    figure.set(pose)
-    put()
-    let travels = flight != nil || !x.still || !y.still || speed.value > 0.02 || squeeze.value > 0.01
-    let alive = (mood != .still && !calm) || blink < 1 || breath < 1 || ![speed, side, lean, squeeze, think, listen, level, exact].allSatisfy(\.still)
-    ticker.slow = !travels
+    } else {
+      if walks { leadX.step(time); leadY.step(time); x.goal = leadX.value; y.goal = leadY.value }
+      x.step(time); y.step(time)
+    }
+    if now - leaves < 0.36 { small = min(small, 0.32 + 0.68 * CGFloat(ramp(0, 0.34, Float(now - leaves)))) }
+    let travels = flight != nil || !x.still || !y.still || (walks && !(leadX.still && leadY.still))
+    let v = t > 0 ? V2(Float(x.value - before.x), Float(y.value - before.y)) / t : V2()
+    pace += (v - pace) * ease(t, 0.022)
+    if !travels && simd_length(pace) < 4 { pace = V2() }
+    wide.to(place == .out ? 1 : 0, t)
+    if calm { wide.jump(place == .out ? 1 : 0) }
+
+    var cue = Cue()
+    cue.carried = pace
+    cue.unit = Float(unit)
+    cue.works = place == .out
+    cue.listens = hears
+    cue.thinks = mood == .thinking
+    cue.level = level
+    cue.asleep = asleep
+    cue.calm = calm
+    cue.side = place == .out || !way.left ? -1 : 1
+    let feet = simd_mix(who.stands, who.working, V2(repeating: wide.value)), head = feet + V2(0, who.shape.plain ? 0 : 0.62)
+    let eyes = V2(Float(x.value), Float(y.value)) + head * Float(unit)
+    cue.heads = flight.map { V2(Float($0.to.x - x.value), Float($0.to.y - y.value)) } ?? V2(Float(x.goal - x.value), Float(y.goal - y.value))
+    cue.look = place == .beside ? V2(Float(mouse.x), Float(mouse.y)) - eyes : V2(Float(x.value), Float(y.value)) - eyes
+    // Something is over, or it has just come: as soon as it stands.
+    if !travels && place == .beside && who.act == nil {
+      if greets { greets = false; who.play(.greet) } else if let act = after { after = nil; who.play(act) }
+    }
+    if place == .home { greets = false; after = nil }
+
+    // On its way it is moved with every tick and drawn with every second one, as animators do it:
+    // drawing it costs five times as much as moving it.
+    put(travels, before: { hot, sight in who.prepare(sight, hot: hot) })
+    owed += t
+    between = travels && !between && !who.smooth
+    if !between {
+      who.step(owed, cue)
+      owed = 0
+      if who.fresh { picture() }
+    }
+
+    let alive = !who.still || !wide.still || ((mood == .thinking || hears) && !calm) || simd_length(pace) > 0
+    ticker.slow = frugal || (!travels && who.act == nil && who.bits.still)
     if !travels && !alive { idle() }
     return travels || alive
   }
 
-  private func put() {
-    let hot = figure.hot, own = view.frame.size
-    var at = NSPoint(x: x.value - origin.x - hot.x * scale, y: y.value - origin.y - (44 - hot.y) * scale)
-    if testing != nil { at.x = 2 - own.width } // tests stay off the screen, but for a hair
-    // Swelling and the figure's size have to leave its tip where it is.
-    let size = scale * swell
+  // The window is larger than the figure, which goes about in it; only when it gets to the edge
+  // the window is moved after it. Moving a window for every picture would cost more than the
+  // figure itself. What is left over from whole pixels is drawn once it has come to rest, so
+  // that the tip is where it says it is, exactly.
+  private var spot = V2(), sight = Sight(size: CGSize(width: 1, height: 1), scale: 2, unit: 1, middle: V2()), corner = CGPoint.zero
+  private static let yard: CGFloat = 170
+  private func put(_ travels: Bool = false, before: (V2, Sight) -> Void = { _, _ in }) {
+    let sharp = panel.backingScaleFactor
+    var want = CGPoint(x: x.value - hot.x, y: y.value - hot.y)
+    if let square = who.square(Float(unit * small), sharp) { // from square to square: those of the screen, or at work those that end at the place itself
+      let one = CGFloat(square) / sharp, from = place == .out ? flight?.to ?? CGPoint(x: x.goal, y: y.goal) : .zero
+      want = CGPoint(x: from.x + ((x.value - from.x) / one).rounded() * one - hot.x, y: from.y + ((y.value - from.y) / one).rounded() * one - hot.y)
+    }
+    let at = CGPoint(x: (want.x * sharp).rounded() / sharp, y: (want.y * sharp).rounded() / sharp)
+    spot = V2(Float(hot.x), Float(hot.y)) + (travels ? V2() : V2(Float(want.x - at.x), Float(want.y - at.y)))
+    let one = Float(unit * small)
+    sight = Sight(size: canvas, scale: sharp, unit: one, middle: spot + simd_mix(who.stands, who.working, V2(repeating: wide.value)) * one)
+    before(spot, sight)
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    figure.root.position = CGPoint(x: origin.x + 22 * scale - (22 - hot.x) * (scale - size), y: origin.y + 22 * scale + (22 - hot.y) * (scale - size))
-    figure.root.transform = CATransform3DMakeScale(size, size, 1)
+    if at.x < corner.x || at.y < corner.y || at.x + whole.width > corner.x + view.frame.width || at.y + whole.height > corner.y + view.frame.height {
+      // A little ahead of where it is going.
+      let ahead = CGPoint(x: max(-1, min(1, CGFloat(pace.x) / 900)) * Buddy.yard * 0.8, y: max(-1, min(1, CGFloat(pace.y) / 900)) * Buddy.yard * 0.8)
+      corner = CGPoint(x: (at.x - Buddy.yard + ahead.x).rounded(), y: (at.y - Buddy.yard + ahead.y).rounded())
+      panel.setFrameOrigin(testing == nil ? corner : CGPoint(x: 2 - view.frame.width, y: corner.y)) // tests stay off the screen, but for a hair
+    }
+    stage?.position = CGPoint(x: at.x - corner.x, y: at.y - corner.y)
+    if !tag.isHidden { tag.setFrameOrigin(CGPoint(x: at.x - corner.x + word.x, y: at.y - corner.y + word.y)) }
     CATransaction.commit()
-    if panel.frame.origin != at { panel.setFrameOrigin(at) }
   }
+  private func picture() { stage?.draw(sight) { [who, coat] in who.paint($0, coat) } }
 
-  // The figure's place in its window, with room for a word beside it.
-  private var origin = CGPoint(x: Buddy.pad, y: Buddy.pad)
+  // The exact place in its picture, with room around it for what flies about; and a word beside it.
+  private var hot = CGPoint.zero, canvas = CGSize(width: 10, height: 10), whole = CGSize.zero, word = CGPoint.zero
   private func arrange() {
-    var size = NSSize(width: 44 * scale + 2 * Buddy.pad, height: 44 * scale + 2 * Buddy.pad)
-    origin = CGPoint(x: Buddy.pad, y: Buddy.pad)
+    let room = who.room, left = ceil(CGFloat(room.x) * unit), right = ceil(CGFloat(room.y) * unit), up = ceil(CGFloat(room.z) * unit), down = ceil(CGFloat(room.w) * unit)
+    canvas = CGSize(width: left + right, height: up + down)
+    hot = CGPoint(x: left, y: down)
+    whole = canvas
     if !tag.text.isEmpty {
-      let word = tag.fit()
-      let low = max(0, word.height - 14 * scale)
-      size = NSSize(width: size.width + word.width + 8, height: size.height + low)
-      origin.y += low
-      tag.frame = NSRect(x: Buddy.pad + figure.reach.width * scale + (Settings.shape == .arrow ? 4 : 11), y: origin.y + 16 * scale - word.height, width: word.width, height: word.height)
+      let size = tag.fit()
+      word = CGPoint(x: hot.x + (who.shape.plain ? reach.width + 4 : 1.62 * unit), y: max(0, hot.y - 0.30 * unit - size.height))
+      tag.setFrameSize(size)
+      whole.width = max(whole.width, word.x + size.width + 4)
     }
     tag.isHidden = tag.text.isEmpty
+    let size = NSSize(width: whole.width + 2 * Buddy.yard, height: whole.height + 2 * Buddy.yard)
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
     panel.setContentSize(size)
     view.frame = NSRect(origin: .zero, size: size)
+    stage?.bounds = CGRect(origin: .zero, size: canvas)
+    corner.x = .infinity // it finds its place anew
     put()
-  }
-
-  // A ring that runs outwards from a click.
-  private func ring() {
-    guard !calm, let layer = view.layer else { return }
-    let ring = CAShapeLayer(), hot = figure.hot
-    ring.path = CGPath(ellipseIn: CGRect(x: -9, y: -9, width: 18, height: 18), transform: nil)
-    ring.position = CGPoint(x: origin.x + hot.x * scale, y: origin.y + (44 - hot.y) * scale)
-    ring.fillColor = nil
-    ring.strokeColor = Settings.tint.cg()
-    ring.lineWidth = 2
-    ring.opacity = 0
-    layer.insertSublayer(ring, at: 0)
-    let grow = CABasicAnimation(keyPath: "transform.scale"), fade = CABasicAnimation(keyPath: "opacity"), both = CAAnimationGroup()
-    grow.fromValue = 0.4
-    grow.toValue = 1.9
-    fade.fromValue = 0.9
-    fade.toValue = 0
-    both.animations = [grow, fade]
-    both.duration = 0.42
-    both.timingFunction = CAMediaTimingFunction(name: .easeOut)
-    CATransaction.begin()
-    CATransaction.setCompletionBlock { ring.removeFromSuperlayer() }
-    ring.add(both, forKey: "ring")
     CATransaction.commit()
+    if shown { picture() }
   }
 
   // ── Coming and going ──
 
   private(set) var shown = false
-  private var veiled = false
+  private var veiled = false, strike: Timer?
 
   // Is it to be seen now?
   private func look() {
     let on = !closed && (place == .out || (place == .home && flight != nil) || (place == .beside && !veiled && !covered(mouse)))
     guard on != shown else { return }
     shown = on
-    if on { put(); panel.present("pointer") }
-    NSAnimationContext.runAnimationGroup({ $0.duration = on ? 0.14 : 0.18; panel.animator().alphaValue = on ? 1 : 0 }, completionHandler: { [weak self] in if let self, !self.shown { self.panel.orderOut(nil); self.ticker.stop() } })
+    if on {
+      strike?.invalidate()
+      if stage == nil { let made = StageLayer(); made.bounds = CGRect(origin: .zero, size: canvas); view.layer?.insertSublayer(made, at: 0); stage = made }
+      put()
+      panel.present("pointer")
+      ticker.start()
+    }
+    NSAnimationContext.runAnimationGroup({ $0.duration = on ? 0.14 : 0.18; panel.animator().alphaValue = on ? 1 : 0 }, completionHandler: { [weak self] in if let self, !self.shown { self.panel.orderOut(nil); self.ticker.stop(); self.strikeLater() } })
+  }
+  // Out of sight it needs no memory either; but it may only be behind something of Glide's own for a moment.
+  private func strikeLater() {
+    strike?.invalidate()
+    let timer = Timer(timeInterval: place == .home ? 0.5 : 8, repeats: false) { [weak self] _ in guard let self, !self.shown else { return }; self.stage?.removeFromSuperlayer(); self.stage = nil; self.who = self.who.shape.performer() }
+    timer.tolerance = 1
+    RunLoop.main.add(timer, forMode: .common)
+    strike = timer
   }
 
   private func land() { look(); onHome(true) }
 
-  // Out of the way of films, and gone when macOS hides the mouse pointer. The mouse says when
-  // to look: a few times after it has come to rest, then rarely.
+  // Out of the way of films. The mouse says when to look: a few times after it has come to
+  // rest, then rarely.
   private var veil: Timer?, checks = 0
   private func veilLater() { checks = 0; if veil == nil { schedule(0.7) } }
   private func schedule(_ seconds: Double) {
@@ -296,58 +368,79 @@ final class Buddy {
     schedule(checks < 8 ? 0.8 : 4)
   }
   func check() { if place == .beside && !closed { checks = 0; cast(Date().timeIntervalSince(moved)); veilLater() } }
-  private var full = false
+  private var full = false, asking = false
   private func cast(_ still: Double) {
-    if checks == 0 || checks == 4 || checks % 15 == 0 { full = Buddy.fullScreen(Displays.at(mouse) ?? .zero) } // the slower question, asked less often
-    veiled = testing == nil && Veil.hides(cursorShown: Buddy.cursorShown, fullScreen: full, playing: full && Buddy.playing, still: still)
+    // The slower question, asked less often and not on this thread: another app has to answer it.
+    if testing == nil, !asking, checks == 0 || checks == 4 || checks % 15 == 0 {
+      asking = true
+      let display = Displays.at(mouse) ?? .zero
+      DispatchQueue.global(qos: .utility).async { [weak self] in
+        let full = Buddy.fullScreen(display)
+        DispatchQueue.main.async { guard let self else { return }; self.asking = false; if full != self.full { self.full = full; self.cast(Date().timeIntervalSince(self.moved)) } }
+      }
+    }
+    veiled = testing == nil && Veil.hides(fullScreen: full, playing: full && Buddy.playing, still: still)
     look()
   }
 
-  // Not in Swift's headers any more, but every Mac still has it.
-  private static let shows: (@convention(c) () -> UInt32)? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGCursorIsVisible").map { unsafeBitCast($0, to: (@convention(c) () -> UInt32).self) }
-  static var cursorShown: Bool { shows.map { $0() != 0 } ?? true }
   // Something keeps the display awake: a film, a call, a game.
   private static var playing: Bool {
     var all: Unmanaged<CFDictionary>?
     guard IOPMCopyAssertionsStatus(&all) == kIOReturnSuccess, let status = all?.takeRetainedValue() as? [String: Int] else { return false }
     return (status["PreventUserIdleDisplaySleep"] ?? 0) > 0 || (status["NoDisplaySleepAssertion"] ?? 0) > 0
   }
+  // The window in front has this display to itself. On one with a camera such a window can end
+  // below it, and is then as large as one that was only made as large as possible: that one
+  // is asked which of the two it is.
   static func fullScreen(_ display: CGRect) -> Bool {
     guard testing == nil, let front = NSWorkspace.shared.frontmostApplication?.processIdentifier, front != getpid(),
           let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return false }
+    let top = (Displays.all.first?.maxY ?? display.maxY) - display.maxY // windows count from the upper left of the main display
+    var close = false
     for window in list where window[kCGWindowOwnerPID as String] as? pid_t == front && window[kCGWindowLayer as String] as? Int == 0 {
-      guard let bounds = window[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds) else { continue }
-      if frame.width >= display.width - 1 && frame.height >= display.height - 40 && frame.minY <= 40 && frame.minX == display.minX { return true }
+      guard let bounds = window[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds),
+            frame.width >= display.width - 1, abs(frame.minX - display.minX) < 1 else { continue }
+      if frame.height >= display.height - 1 { return true }
+      if frame.height >= display.height - 40, abs(frame.maxY - top - display.height) < 1 { close = true }
     }
-    return false
+    guard close, AXIsProcessTrusted() else { return false }
+    let app = AXUIElementCreateApplication(front)
+    AXUIElementSetMessagingTimeout(app, 0.1)
+    var window: AnyObject?, whole: AnyObject?
+    guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &window) == .success, let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { return false }
+    AXUIElementSetMessagingTimeout(window as! AXUIElement, 0.1) // it does not take over the limit of its app
+    return AXUIElementCopyAttributeValue(window as! AXUIElement, "AXFullScreen" as CFString, &whole) == .success && whole as? Bool == true
   }
 
   // ── Being alive ──
 
-  private var life: Timer?
+  // It does something small now and then, less and less often, and after a minute and a half
+  // it falls asleep. In between nothing runs at all.
+  private var life: Timer?, bored = 0, stirred = Date()
   private static let lively = testing == nil || ProcessInfo.processInfo.environment["GLIDE_QA_MOUSE"] != nil
   private func idle() {
-    guard life == nil, !asleep, !calm, shown, Settings.shape != .arrow, Buddy.lively else { return }
-    let still = Date().timeIntervalSince(moved)
-    // After a minute and a half it falls asleep, and then nothing runs at all.
-    if still > 90 { doze(true); return }
-    let timer = Timer(timeInterval: Double.random(in: 3.4...7), repeats: false) { [weak self] _ in
+    guard life == nil, !asleep, shown, place == .beside, mood != .thinking, !hears, Buddy.lively else { return }
+    let still = Date().timeIntervalSince(stirred)
+    let timer = Timer(timeInterval: still > 78 ? 12 : Double.random(in: 5...8) * (1 + 0.45 * Double(bored)), repeats: false) { [weak self] _ in
       guard let self else { return }
       self.life = nil
-      guard self.shown, self.mood == .still else { return }
-      if Bool.random() || self.breathing == 0 { self.breathing = CACurrentMediaTime() }
-      self.blinking = CACurrentMediaTime() + 0.05
+      guard self.shown, self.mood != .thinking, !self.hears, self.place == .beside else { return }
+      if Date().timeIntervalSince(self.stirred) > 88 { self.asleep = true } else if !calm && !self.frugal { self.bored += 1; self.who.play(.idle) } else { self.bored += 1; self.idle(); return }
       self.ticker.start()
     }
     timer.tolerance = 1
     RunLoop.main.add(timer, forMode: .common)
     life = timer
   }
-  private func doze(_ on: Bool) {
-    guard asleep != on else { return }
-    asleep = on
+  // Something happens: it is awake.
+  private func rest() {
+    bored = 0
+    stirred = Date()
     life?.invalidate()
     life = nil
+    guard asleep else { return }
+    asleep = false
+    who.play(.wake)
     if shown { ticker.start() }
   }
 
@@ -355,14 +448,16 @@ final class Buddy {
     closed = true
     veil?.invalidate()
     life?.invalidate()
+    strike?.invalidate()
     ticker.stop()
     panel.orderOut(nil)
   }
 
-  // Tests: a pose that stays, and numbers.
+  // Tests: what it does, and numbers.
   func stage(_ message: [String: Any]) {
     if let at = message["mouse"] as? [Double], at.count == 2 { mouse(at: CGPoint(x: at[0], y: at[1])) }
-    if message["where"] != nil { FileHandle.standardError.write(Data("pointer at \(Int(x.value)) \(Int(y.value)) goal \(Int(x.goal)) \(Int(y.goal)) \(place) shown \(shown) ticking \(ticker.on)\n".utf8)) }
+    if let act = message["act"] as? String { if act == "sleep" { asleep = true } else if let end = ["done": true, "failed": false][act] { end ? self.end(done: true) : self.end(done: false) } else if let act = Act(rawValue: act) { who.play(act) }; if shown { ticker.start() } }
+    if message["where"] != nil { FileHandle.standardError.write(Data("pointer at \(Int(x.value.rounded())) \(Int(y.value.rounded())) goal \(Int(leadX.goal.rounded())) \(Int(leadY.goal.rounded())) \(place) shown \(shown) at \(Int(((stage?.position.x ?? 0) + hot.x).rounded())) \(Int(((stage?.position.y ?? 0) + hot.y).rounded())) ticking \(ticker.on) stage \(stage != nil)\n".utf8)) }
   }
 }
 

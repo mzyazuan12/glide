@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const test = require("node:test");
-const { Bar, stepText, isStop, isFiller, isUnfinished, voiceMode } = require("../src/bar");
+const { Bar, stepText, isStop, isFiller, isUnfinished } = require("../src/bar");
 const { createLiveHost } = require("../src/host");
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -36,7 +36,7 @@ function rig() {
   bar.receive({ type: "setup", model: "x:y" });
   // The app sends every guess at the sentence, and its final words when it is asked to close it.
   let last = "";
-  const say = (words, more = {}) => { bar.receive({ type: "voice", on: true, ...more }); for (const text of words) bar.receive({ type: "words", text }); last = words.at(-1); bar.receive({ type: "voice", on: false }); };
+  const say = (words) => { bar.receive({ type: "voice", on: true }); for (const text of words) bar.receive({ type: "words", text }); last = words.at(-1); bar.receive({ type: "voice", on: false }); };
   const pause = () => { const timer = timers.shift(), before = sent.length; clock += timer.ms; timer.run(); if (sent.slice(before).some((message) => message.type === "settle")) bar.receive({ type: "settled", text: last }); };
   return { bar, calls, sent, timers, say, pause, finish: (result) => end(result), named: (name) => calls.filter((call) => call[0] === name) };
 }
@@ -44,8 +44,8 @@ function rig() {
 test("a task is made ready while it is said, and starts when the words are in", async () => {
   const { bar, named, sent, say, pause } = rig();
   say(["Open", "Open Mail", "Open Mail and write", "Open Mail and write to Sam."]);
-  assert.deepEqual(named("run")[0][1], { task: "Open Mail", listening: true, spoken: false, maxSeconds: 300 });
-  assert.equal(named("hear").at(-1)[2], undefined, "still only getting ready");
+  assert.deepEqual(named("run")[0][1], { task: "Open Mail and write", listening: true, spoken: false, maxSeconds: 3600 });
+  assert.deepEqual(named("hear").at(-1), ["hear", "Open Mail and write to Sam.", { quiet: true }], "perhaps all of it, but not sure yet");
   pause();
   assert.deepEqual(named("hear").at(-1), ["hear", "Open Mail and write to Sam.", { final: true, spoken: true }]);
   assert.equal(named("run").length, 1);
@@ -64,6 +64,21 @@ test("a pause in the middle of a sentence is not its end", () => {
   assert.equal(timers[0].ms < 600, true);
   pause();
   assert.equal(named("hear").at(-1)[1], "Open Safari and go to the news.");
+});
+
+test("the last word can come a moment after the voice: then nobody waits for more", () => {
+  const { bar, timers } = rig();
+  bar.receive({ type: "voice", on: true });
+  bar.receive({ type: "words", text: "Write a shopping list for" });
+  bar.receive({ type: "voice", on: false });
+  assert.ok(timers.at(-1).ms > 1000);
+  bar.receive({ type: "words", text: "Write a shopping list for Sunday" });
+  assert.equal(timers.length, 1);
+  assert.ok(timers[0].ms < 600);
+  // More of the same does not push the end further away.
+  const [timer] = timers;
+  bar.receive({ type: "words", text: "Write a shopping list for Sunday." });
+  assert.equal(timers[0], timer);
 });
 
 test("somebody who goes on while the sentence is being closed is heard to the end", () => {
@@ -99,12 +114,7 @@ test("a noise that was no speech starts nothing", () => {
   const { bar, timers, sent, named } = rig();
   bar.receive({ type: "voice", on: true });
   bar.receive({ type: "voice", on: false });
-  assert.equal(timers.length, 1, "short speech gets a chance to return final words");
-  timers.shift().run();
-  bar.receive({ type: "settled", text: "" });
-  assert.equal(named("run").length, 0);
-  bar.receive({ type: "voice", on: true });
-  bar.receive({ type: "voice", on: false });
+  assert.equal(timers.length, 0, "nothing was heard");
   bar.receive({ type: "words", text: "And so on then" });
   timers.shift().run();
   assert.equal(sent.at(-1).type, "settle");
@@ -176,6 +186,51 @@ test("a question from the model is answered by typing or talking, even with one 
   }
 });
 
+test("the last words of a sentence that come after Stop start nothing", async () => {
+  const { bar, timers, named } = rig();
+  bar.receive({ type: "submit", text: "Sort the photos" });
+  bar.receive({ type: "voice", on: true });
+  bar.receive({ type: "words", text: "and open the calendar" });
+  bar.receive({ type: "voice", on: false });
+  timers.shift().run();
+  bar.receive({ type: "stop" });
+  await wait(0);
+  bar.receive({ type: "settled", text: "And open the calendar." });
+  assert.equal(named("run").length, 1);
+  assert.equal(named("steer").length, 0);
+});
+
+test("words sent while a sentence is being closed do not leave it deaf", () => {
+  for (const open of ["task", "question"]) {
+    const { bar, sent, timers, say } = rig();
+    bar.receive({ type: "submit", text: "Sort the photos" });
+    if (open === "question") bar.asking = true;
+    say(["use the blue one"]);
+    timers.shift().run(); // the key went down just now, so the app never answers this
+    bar.receive({ type: "submit", text: "use the blue one please" });
+    sent.length = 0;
+    say(["and the red one too."]);
+    timers.shift().run();
+    assert.equal(sent.at(-1).type, "settle", open);
+  }
+});
+
+test("what comes when the run is already over is the next task", async () => {
+  const { bar, named, finish } = rig();
+  bar.receive({ type: "submit", text: "Open the first one" });
+  bar.host.steer = bar.host.queue = () => false;
+  bar.receive({ type: "submit", text: "now the second one" });
+  assert.equal(named("run").length, 1);
+  finish({ status: "done", summary: "Open." });
+  await wait(0);
+  assert.equal(named("run").at(-1)[1].task, "now the second one");
+  // Stop also drops what was to come.
+  bar.receive({ type: "submit", text: "and the third", later: true });
+  bar.receive({ type: "stop" });
+  await wait(0);
+  assert.equal(named("run").length, 2);
+});
+
 test("without a usable model it asks for one", () => {
   const sent = [];
   const bar = new Bar({ createHost: () => { throw new Error("Set ANTHROPIC_API_KEY"); }, send: (message) => sent.push(message) });
@@ -185,6 +240,7 @@ test("without a usable model it asks for one", () => {
 });
 
 test("command lines are shown in plain words", () => {
+  assert.equal(stepText('text " and bread"'), "Type “and bread”");
   const shown = ["click 412,233", "click right", "click 5,5 x2", "text Hi Sam", "open Mail", "key cmd+shift+n", "scroll -400 at 5,5", "look", "move 5,5"].map(stepText);
   assert.deepEqual(shown, ["Click", "Right-click", "Double-click", "Type “Hi Sam”", "Open Mail", "Press ⌘⇧N", "Scroll", "", ""]);
   assert.equal(isFiller("Okay, thanks."), true);
@@ -224,10 +280,11 @@ test("with the real engine: words, task, change and end, on a pretend screen", a
   bar.receive({ type: "voice", on: true });
   bar.receive({ type: "words", text: "Open Mail and pick" });
   await until(() => Desk.last?.requests.some((request) => request.op === "open"));
-  assert.equal(Desk.last.requests.some((request) => request.op === "click"), false, "no clicks before the sentence is over");
+  await until(() => Desk.last.requests.some((request) => request.op === "click")); // the user is still speaking
   bar.receive({ type: "words", text: said = "Open Mail and pick a colour." });
   bar.receive({ type: "voice", on: false });
   await until(() => sent.some((message) => message.type === "step" && message.text === "Click"));
+  await until(() => told.some((text) => text.includes("finished speaking")));
   assert.match(told.find((text) => text.includes("finished speaking")), /may be misheard/);
   Desk.last.emit("cursor", { x: 10, y: 12, press: true });
   assert.deepEqual(sent.at(-1), { type: "cursor", x: 10, y: 12, press: true });
@@ -240,235 +297,4 @@ test("with the real engine: words, task, change and end, on a pretend screen", a
   const last = sent.findLast((message) => message.state === "finished");
   assert.deepEqual([last.outcome, last.text], ["done", "Used the blue one."]);
   bar.dispose();
-});
-
-test("music that never stops does not keep a sentence open", () => {
-  const { bar, named, sent, timers } = rig();
-  bar.receive({ type: "voice", on: true });
-  for (const text of ["Open", "Open Mail and", "Open Mail and write to Sam."]) bar.receive({ type: "words", text });
-  assert.equal(timers.length, 1, "one timer, begun again with every new word");
-  assert.ok(timers[0].ms >= 1200 && timers[0].ms <= 1500);
-  timers.shift().run();
-  assert.equal(sent.at(-1).type, "settle");
-  bar.receive({ type: "settled", text: "Open Mail and write to Sam." });
-  assert.deepEqual(named("hear").at(-1), ["hear", "Open Mail and write to Sam.", { final: true, spoken: true }]);
-  // The next thing somebody says over the same music.
-  bar.receive({ type: "words", text: "Oh, and tell him they are early." });
-  timers.shift().run();
-  bar.receive({ type: "settled", text: "Oh, and tell him they are early." });
-  assert.equal(named("steer").at(-1)[1], "Oh, and tell him they are early.");
-});
-
-test("a sentence that clearly goes on gets more time, also over music", () => {
-  const { bar, timers } = rig();
-  bar.receive({ type: "voice", on: true });
-  bar.receive({ type: "words", text: "Open Mail and" });
-  assert.ok(timers[0].ms > 2000);
-});
-
-test("two words start a known launch but ambiguous requests and fillers wait", () => {
-  for (const [text, ready] of [["Open Notes", true], ["Open Chrome", true], ["Open", false], ["Open a", false], ["Close it", false], ["okay yeah thanks", false]]) {
-    const { say, named, timers } = rig();
-    say([text]);
-    assert.equal(named("run").length, Number(ready), text);
-    if (ready) assert.equal(timers[0].ms, 230);
-  }
-});
-
-test("late words after voice detection change the pause only when the sentence boundary changes", () => {
-  const { bar, named, say, timers } = rig();
-  say(["Open Mail"]);
-  const first = timers[0];
-  bar.receive({ type: "words", text: "Open Mail" });
-  assert.equal(timers[0], first);
-  assert.equal(named("hear").length, 0);
-  bar.receive({ type: "words", text: "Open Mail and" });
-  assert.equal(timers.length, 1);
-  assert.ok(timers[0].ms > 1000);
-  bar.receive({ type: "words", text: "Open Mail and check the inbox." });
-  assert.equal(timers.length, 1);
-  assert.equal(timers[0].ms, first.ms);
-});
-
-test("typing stop during a voice launch cancels the pending task", () => {
-  const { bar, named, say, timers } = rig();
-  say(["Open Notes"]);
-  bar.receive({ type: "submit", text: "Stop." });
-  assert.equal(named("stop").length, 1);
-  assert.equal(named("hear").length, 0);
-  assert.equal(timers.length, 0);
-});
-
-test("a short utterance with no interim transcript still gets its final words", () => {
-  const { bar, timers, named } = rig();
-  bar.receive({ type: "voice", on: true });
-  bar.receive({ type: "voice", on: false });
-  timers.shift().run();
-  bar.receive({ type: "settled", text: "Search" });
-  assert.equal(named("run")[0][1].task, "Search");
-});
-
-test("a new phrase can end before the previous recogniser returns", () => {
-  const { bar, say, named, timers } = rig();
-  say(["Open Notes and write"]);
-  timers.shift().run();
-  say(["my", "my packing list"]);
-  bar.receive({ type: "settled", text: "Open Notes and write" });
-  assert.equal(bar.words, "Open Notes and write my packing list");
-  assert.equal(timers.length, 1);
-  assert.equal(timers[0].ms, 520);
-  timers.shift().run();
-  bar.receive({ type: "settled", text: "my packing list." });
-  assert.deepEqual(named("hear").filter(x => x[2]?.final).map(x => x[1]), ["Open Notes and write my packing list."]);
-  assert.equal(named("run").length, 1);
-});
-
-test("a stale final transcript cannot restart a stopped task", () => {
-  const { bar, say, named, timers } = rig();
-  say(["Read"]);
-  timers.shift().run();
-  bar.receive({ type: "stop" });
-  bar.receive({ type: "settled", text: "Read my calendar" });
-  assert.equal(named("run").length, 0);
-});
-
-test("only direct navigation clicks are prepared on a partial command", () => {
-  for (const [words, n] of [["Click Settings",1], ["tap on the search box",1], ["click on the",0],
-    ["click the Send button",0], ["click the Close tab button",0], ["click Settings or Help",0]]) {
-    const { say, named } = rig();
-    say([words]);
-    assert.equal(named("run").length, n, words);
-  }
-});
-
-test("standalone spoken questions use the final transcript once, without an early screen turn", () => {
-  const { say, pause, named } = rig();
-  say(["What", "What is", "What is photo", "What is photosynthesis?"]);
-  assert.deepEqual(named("run"), []);
-  pause();
-  assert.deepEqual(named("run"), [["run", { task: "What is photosynthesis?", listening: false, spoken: true, maxSeconds: 300 }]]);
-});
-
-test("the Mac gets a preview before completion and ignores late answer events", async () => {
-  const sent = [];
-  let fire, finish;
-  const bar = new Bar({ createHost(_settings, emit) {
-    fire = emit;
-    return { run: () => new Promise(resolve => { finish = resolve; }), dispose() {} };
-  }, send: message => sent.push(message) });
-  bar.receive({ type: "setup", model: "fake:model" });
-  bar.receive({ type: "submit", text: "What is gravity?" });
-  fire({ type: "answer", text: "Gravity" });
-  assert.deepEqual(sent.at(-1), { type: "answer", text: "Gravity" });
-  finish({ status: "done", summary: "Gravity attracts masses." });
-  await until(() => sent.at(-1).state === "finished");
-  fire({ type: "answer", text: "late" });
-  assert.equal(sent.at(-1).text, "Gravity attracts masses.");
-  bar.dispose();
-});
-
-// While the shortcut is held the app sends no pause and answers no "settle": only letting go
-// ends the sentence, and then all of it is submitted.
-test("a held shortcut sends everything that was said when it is let go, whatever pauses there were", () => {
-  const { bar, named, timers, sent } = rig();
-  bar.receive({ type: "voice", on: true });
-  bar.receive({ type: "words", text: "Open Notes and write" });
-  assert.equal(named("run").length, 1, "it gets ready while somebody talks");
-  while (timers.length) timers.shift().run(); // thinking for a while: the engine wants to close the sentence
-  assert.equal(sent.at(-1).type, "settle");
-  bar.receive({ type: "voice", on: true });
-  bar.receive({ type: "words", text: "Open Notes and write a list for the sea" });
-  bar.receive({ type: "submit", text: "Open Notes and write a list for the sea", later: false });
-  assert.deepEqual(named("hear").at(-1), ["hear", "Open Notes and write a list for the sea", { final: true }]);
-  assert.equal(named("run").length, 1, "one task, not two");
-  assert.equal(sent.at(-1).task, "Open Notes and write a list for the sea");
-  assert.equal(bar.words, "");
-});
-
-test("a held shortcut changes a task that runs, and answers a question", () => {
-  const { bar, named, sent } = rig();
-  bar.receive({ type: "submit", text: "Open Mail" });
-  bar.receive({ type: "voice", on: true });
-  bar.receive({ type: "words", text: "use the work account" });
-  bar.receive({ type: "submit", text: "use the work account", later: false });
-  assert.deepEqual(named("steer").at(-1).slice(0, 2), ["steer", "use the work account"]);
-  assert.equal(sent.at(-1).change, "use the work account");
-  assert.equal(named("run").length, 1);
-});
-
-const grow = (words) => words.split(" ").map((_, index, all) => all.slice(0, index + 1).join(" ")); // word by word, as it is heard
-
-test("voice mode: what people say to each other is left alone, a request starts at the pause", () => {
-  const { bar, calls, sent, timers, say, pause, named } = rig();
-  const always = { always: true };
-  for (const words of ["We had lunch at the lake", "How are you doing today", "Do you want some tea", "And then she laughed so much", "Are we late for the train", "That was a really good movie"]) {
-    calls.length = 0;
-    say(grow(words), always);
-    pause();
-    assert.deepEqual(calls, [], words);
-    assert.equal(sent.at(-1).type, "clear", words);
-  }
-  assert.equal(sent.some((message) => message.type === "meant"), false);
-  say(["Open", "Open Mail and write to Sam"], always);
-  assert.equal(sent.filter((message) => message.type === "meant").length, 1, "said once, with the first word that tells");
-  while (timers.length) pause();
-  assert.deepEqual(named("hear").at(-1), ["hear", "Open Mail and write to Sam", { final: true, spoken: true }]);
-});
-
-test("voice mode: while another app has the microphone only Glide's name counts", () => {
-  const always = { always: true }, { bar, say, pause, sent } = rig(), counted = () => sent.filter((message) => message.type === "meant").length;
-  bar.receive({ type: "busy" });
-  say(["Open the report and send it to Sam"], always);
-  pause();
-  assert.equal(counted(), 0);
-  bar.receive({ type: "busy" });
-  say(["Glide, open the report and read it"], always);
-  pause();
-  assert.equal(counted(), 1);
-  const later = rig();
-  later.bar.receive({ type: "busy" });
-  later.say(["Open the report and send it"], always);
-  later.pause();
-  later.say(["Open the report and read it"], always);
-  assert.equal(later.sent.filter((message) => message.type === "meant").length, 1, "not once the other app has let go");
-});
-
-test("voice mode: its name, the shortcut and the time after a task make any words count", async () => {
-  const always = { always: true };
-  const named = rig();
-  named.say(["Glide, the weather in Oslo"], always);
-  assert.equal(named.sent.at(-1).type === "meant" || named.sent.some((message) => message.type === "meant"), true);
-  const pressed = rig();
-  pressed.bar.receive({ type: "attend", on: true });
-  pressed.say(["the weather in Oslo"], always);
-  pressed.pause();
-  assert.equal(pressed.named("run").length, 1);
-  const after = rig();
-  after.bar.receive({ type: "submit", text: "Sort the photos" });
-  for (const words of ["We had lunch at the lake", "Then we went home", "And she said no"]) { after.say(grow(words), always); after.pause(); }
-  assert.equal(after.named("steer").length, 0, "talk in the room does not change a task");
-  after.say(["No, the blue one instead"], always);
-  after.pause();
-  assert.equal(after.named("steer").length, 1);
-  after.finish({ status: "done", summary: "Sorted." });
-  await wait(0);
-  after.say(["and the green one"], always);
-  assert.equal(after.sent.at(-1).type !== "clear", true);
-  assert.equal(after.sent.filter((message) => message.type === "meant").length, 2);
-});
-
-test("voice mode is switched by voice, and yes or no answers what waits", async () => {
-  for (const [words, on] of [["Turn off voice mode.", false], ["Glide, stop listening", false], ["Turn on voice mode", true], ["Stop the music", null], ["Start listening to the podcast", null]]) assert.equal(voiceMode(words), on, words);
-  const { bar, sent, say, pause, named } = rig();
-  say(["Turn off voice", "Turn off voice mode"], { always: true });
-  pause();
-  assert.deepEqual(sent.findLast((message) => message.type === "voice_mode"), { type: "voice_mode", on: false });
-  assert.equal(named("hear").some((call) => call[2]?.final), false, "it is no task");
-  await wait(0);
-  bar.receive({ type: "submit", text: "Send it" });
-  const heard = [];
-  bar.host.allow = (words) => { heard.push(words); return words === "Yes."; };
-  say(["Yes."]);
-  pause();
-  assert.deepEqual([heard, named("steer").length, sent.at(-1).state], [["Yes."], 0, "running"]);
 });

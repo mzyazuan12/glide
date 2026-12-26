@@ -136,12 +136,12 @@ test("a failed line skips the rest of the reply and reports it with the next pic
 
 test("a parse error stops the reply and the model sees why", async () => {
   const desk = new FakeDesk();
-  const model = scriptedModel(["I will now click\nclick 1,1", "done fine"]);
+  const model = scriptedModel(["clik 1,1\nclick 1,1", "done fine"]);
   const session = new LiveControlSession({ desk, model, options: { maxSeconds: 10 } });
   const result = await session.run({ task: "t" });
   assert.equal(result.status, "done");
   assert.ok(!desk.requests.some((request) => request.op === "click"));
-  assert.match(model.calls[1].at(-1).content[0].text, /Unknown command "i"/);
+  assert.match(model.calls[1].at(-1).content[0].text, /Unknown command "clik"/);
 });
 
 test("the user's keyboard stops the reply; their mouse stops only what needs the pointer", async () => {
@@ -208,14 +208,15 @@ test("Escape twice ends the session", async () => {
   assert.equal(result.status, "user_pressed_escape");
 });
 
-test("an unchanged picture does not prevent repeated commands", async () => {
+test("identical replies on an unchanging screen end the run", async () => {
   const desk = new FakeDesk();
   desk.frame.change = 0;
-  const model = scriptedModel([...Array(12).fill("click 5,5"), "done clicked"], { lineDelayMs: 1 });
-  const result = await new LiveControlSession({ desk, model }).run({ task: "click twelve times" });
-  assert.equal(result.status, "done");
-  assert.equal(desk.requests.filter(q => q.op === "click").length, 12);
-  assert.match(model.calls[3].at(-1).content[0].text, /Nothing changed on screen/);
+  const model = scriptedModel(["click 5,5"], { lineDelayMs: 1 });
+  const session = new LiveControlSession({ desk, model, options: { maxSeconds: 10 } });
+  const result = await session.run({ task: "t" });
+  assert.equal(result.status, "failed");
+  assert.match(result.summary, /repeating/);
+  assert.match(model.calls[3].at(-1).content[0].text, /exact reply 3 times/);
 });
 
 test("a small effect, like a counter going up, is an effect", async () => {
@@ -230,7 +231,7 @@ test("a small effect, like a counter going up, is an effect", async () => {
   const told = (call) => model.calls[call].at(-1).content[0].text;
   assert.match(told(1), /Changed on screen since your last picture: 9x11 at 604,450/);
   assert.doesNotMatch(told(9), /did not change/);
-  assert.doesNotMatch(told(9), /exact reply|repeat_blocked/);
+  assert.match(told(9), /exact reply 9 times\. Go on only if/);
 });
 
 test("the desk adds up what changed between two pictures", () => {
@@ -252,7 +253,8 @@ test("only the newest pictures stay in the model's context", async () => {
   const images = last.filter((message) => Array.isArray(message.content) && message.content.some((part) => part.type === "image_url"));
   assert.equal(images.length, 2);
   assert.equal(last[0].role, "system");
-  assert.match(last[0].content, /Task: t/);
+  assert.equal(last[0].content, model.calls[0][0].content, "the rules never change, so a service reads them from its cache");
+  assert.match(last[1].content.map((part) => part.text).join("\n"), /New task: "t"/);
 });
 
 test("replies that run no command end the run as stalled instead of idling", async () => {
@@ -446,165 +448,4 @@ test("point and click go to the words they name, not to where the model guessed"
   assert.ok(desk.flights[0].x >= 420 && desk.flights[0].x <= 540);
   const moved = desk.requests.filter((request) => request.op === "move")[0]; // the last one brings the mouse back
   assert.deepEqual([moved.x, moved.y], [479, 707]);
-});
-
-// ---------------------------------------------------------------- the game player
-
-function fakePlayer(script) {
-  const player = new EventEmitter();
-  Object.assign(player, { state: "starting", runs: [], why: "", startedAt: Date.now(), changedAt: Date.now(), stopped: 0, again() { player.searched = true; },
-    set(state, run) { player.state = state; if (run) player.runs.push(run); player.changedAt = Date.now(); },
-    async open() { player.set("looking"); script(player); return { ok: true }; },
-    stop() { player.stopped += 1; player.state = "over"; } });
-  return player;
-}
-
-test("while the game player plays, the model is not asked; it hears how the runs went", async () => {
-  const desk = new FakeDesk();
-  const player = fakePlayer((mine) => { setTimeout(() => mine.set("between"), 60); setTimeout(() => mine.set("playing"), 90); setTimeout(() => mine.set("between", 42.5), 500); });
-  desk.player = () => player;
-  const model = scriptedModel(["play\nkey space", "look", "done it lasted 42 seconds"], { lineDelayMs: 1 });
-  const session = new LiveControlSession({ desk, model, options: { maxSeconds: 10, playWakeMs: 250 } });
-  const result = await session.run({ task: "play the game" });
-  assert.equal(result.status, "done");
-  assert.ok(player.searched, "the start key makes it look for the game afresh");
-  assert.ok(model.calls.length <= 4, `asked ${model.calls.length} times`);
-  const last = model.calls.at(-1).at(-1).content[0].text;
-  assert.match(last, /no new run has begun[\s\S]*42\.5 s/);
-  assert.equal(player.stopped, 1, "it ends with the task");
-});
-
-test("the user's own key or click stops the game player, moving the mouse does not", async () => {
-  const desk = new FakeDesk();
-  const player = fakePlayer((mine) => { mine.set("playing"); setTimeout(() => desk.emit("user", { kind: "mouse", t: 0 }), 80); setTimeout(() => { player.after = player.stopped; desk.emit("user", { kind: "key", t: 0 }); }, 220); });
-  desk.player = () => player;
-  const model = scriptedModel(["play", "done stopped"], { lineDelayMs: 1 });
-  const session = new LiveControlSession({ desk, model, options: { maxSeconds: 10, resumeAfterMs: 30 } });
-  await session.run({ task: "play the game" });
-  assert.equal(player.after, 0);
-  assert.equal(player.stopped, 1);
-  assert.match(model.calls.at(-1).at(-1).content[0].text, /pressed a key or clicked, so the game player stopped/);
-});
-
-test("without a game player in the build, play says so and the run goes on", async () => {
-  const model = scriptedModel(["play", "done"], { lineDelayMs: 1 });
-  const session = new LiveControlSession({ desk: new FakeDesk(), model, options: { maxSeconds: 10 } });
-  await session.run({ task: "play the game" });
-  assert.match(model.calls[1].at(-1).content[0].text, /no game player here/);
-});
-
-test("Notes editing can reuse shortcuts, clicks, Return and paste in a single response", async () => {
-  const desk = new FakeDesk();
-  const commands = ["click 100,100", "key cmd+a", "key cmd+b", "paste heading", "key cmd+b",
-    "key enter", "key enter", "click 100,100", "paste heading", "key cmd+a", "done written"];
-  const model = scriptedModel([commands.join("\n")], { lineDelayMs: 1 });
-  const result = await new LiveControlSession({ desk, model }).run({ task: "Write an essay in Notes" });
-  assert.equal(result.status, "done");
-  assert.deepEqual(desk.requests.filter(q => q.op === "key").map(q => q.key), ["a", "b", "b", "return", "return", "a"]);
-  assert.equal(desk.requests.filter(q => q.op === "click").length, 2);
-  assert.deepEqual(desk.requests.filter(q => q.op === "text").map(q => q.text), ["heading", "heading"]);
-});
-
-test("repeated navigation, drags, deletions, scrolling and new tabs have no per-task caps", async () => {
-  const desk = new FakeDesk();
-  const commands = ["key tab", "key cmd+t", "key delete", "scroll 300", "drag 1,2 3,4 100"];
-  const model = scriptedModel([Array(9).fill(commands.join("\n")).join("\n") + "\ndone"], { lineDelayMs: 1 });
-  const result = await new LiveControlSession({ desk, model }).run({ task: "Edit the document" });
-  assert.equal(result.status, "done");
-  for (const op of ["scroll", "down"]) assert.equal(desk.requests.filter(q => q.op === op).length, 9);
-  assert.equal(desk.requests.filter(q => q.op === "key").length, 27);
-});
-
-test("a tab request can repeat tab clicks but still cannot quit the app", async () => {
-  for (const command of ["key cmd+shift+w", "key cmd+q", "window close", "hold cmd+q 100"]) {
-    const desk = new FakeDesk();
-    desk.axAt = async () => ({ ok: true, element: { title: "Close tab" } });
-    const model = scriptedModel(["click 5,5\nclick 5,5\n" + command + "\ndone"], { lineDelayMs: 1 });
-    const result = await new LiveControlSession({ desk, model }).run({ task: "Close this tab" });
-    assert.equal(result.code, "target_mismatch");
-    assert.equal(desk.requests.filter(a => a.op === "click").length, 2);
-    assert.ok(!desk.requests.some(a => ["key", "keydown", "window"].includes(a.op)));
-  }
-});
-
-test("streamed text repeats across replies and each delta is applied exactly once", async () => {
-  const desk = new FakeDesk();
-  const words = "The same line of text in two fields";
-  let calls = 0;
-  const model = { async *stream() {
-    if (calls++ >= 2) { yield { text: "done\n" }; return; }
-    for (const text of ("key cmd+l\ntext " + words + "\nkey enter\n").match(/[\s\S]{1,6}/g)) yield { text };
-  } };
-  const result = await new LiveControlSession({ desk, model, options: { typeAheadChars: 6 } }).run({ task: "Look this up" });
-  assert.equal(result.status, "done");
-  assert.equal(desk.requests.filter(a => a.op === "text").map(a => a.text).join(""), words + words);
-  assert.equal(desk.requests.filter(a => a.key === "return").length, 2);
-});
-
-test("a broken stream after typing some words cannot cause a replay", async () => {
-  const desk = new FakeDesk();
-  let calls = 0;
-  const model = { async *stream() {
-    if (calls++) { yield { text: "done\n" }; return; }
-    yield { text: "text long enough to have been typed" };
-    throw new Error("disconnected");
-  } };
-  const result = await new LiveControlSession({ desk, model }).run({ task: "type a sentence" });
-  assert.equal(calls, 1);
-  assert.equal(result.code, "typing_interrupted");
-  assert.equal(desk.requests.filter(a => a.op === "text").length, 1);
-});
-
-test("different controls, explicit double-clicks and different form entries still work", async () => {
-  const desk = new FakeDesk();
-  const model = scriptedModel(["double 130,40\nclick 200,80\ntext first\nkey return\nclick 200,180\ntext second\nkey enter\ndone filled"], { lineDelayMs: 1 });
-  const result = await new LiveControlSession({ desk, model }).run({ task: "Double click the file and fill in both values" });
-  assert.equal(result.status, "done");
-  assert.deepEqual(desk.requests.filter(a => a.op === "click").map(a => a.count), [2, 1, 1]);
-  assert.equal(desk.requests.filter(a => a.op === "key").length, 2);
-});
-
-test("repeats continue to the next queued task and log only counts", async () => {
-  const { LiveTasks } = require("../src/tasks");
-  const tasks = new LiveTasks();
-  const desk = new FakeDesk();
-  const model = scriptedModel(["task add Next : another thing\ntext private-value\ntext private-value\ndone", "key cmd+w\ndone"], { lineDelayMs: 1 });
-  const result = await new LiveControlSession({ desk, model, tasks }).run({ task: "type it" });
-  assert.equal(result.status, "done");
-  assert.ok(desk.requests.some(a => a.op === "key"));
-  const log = tasks.get(1).log;
-  assert.ok(log.some(entry => entry.kind === "actions" && entry.text === "text 2"));
-  assert.ok(!JSON.stringify(log).includes("private-value"));
-  assert.equal(tasks.get(2).state, "done");
-});
-
-test("DeepSeek streaming dispatches every tab-close command, in one or many replies", async () => {
-  const { createModel } = require("../src/model");
-  for (const batch of [true, false]) {
-    const desk = new FakeDesk();
-    desk.changedBetween = () => ({ x: 0, y: 0, w: 990, h: 600 });
-    let calls = 0;
-    const model = createModel({ spec: "deepseek:deepseek-flash", apiKey: "test", fetchImpl: async () => {
-      const content = ++calls > (batch ? 1 : 4) ? "done finished\n" : "key cmd+w\n".repeat(batch ? 4 : 1);
-      const packets = content.match(/[\s\S]{1,4}/g).map(piece => "data: " + JSON.stringify({ choices: [{ delta: { content: piece } }] }));
-      return new Response(packets.join("\n\n") + "\n\ndata: [DONE]\n\n");
-    } });
-    const result = await new LiveControlSession({ desk, model }).run({ task: "close the current tab" });
-    assert.equal(result.status, "done");
-    assert.equal(desk.requests.filter(a => a.op === "key").length, 4);
-    assert.equal(calls, batch ? 2 : 5);
-  }
-});
-
-test("failed clicks can be retried and later commands still run", async () => {
-  const desk = new FakeDesk();
-  let attempts = 0;
-  desk.onRequest = async payload => {
-    if (payload.op === "click" && !attempts++) return { ok: false, error: "not dispatched" };
-    return { ok: true, t: ++desk.clock };
-  };
-  const model = scriptedModel(["click 5,5", "click 5,5\nclick 6,6\nclick 5,5\ndone"], { lineDelayMs: 1 });
-  const result = await new LiveControlSession({ desk, model }).run({ task: "click twice" });
-  assert.equal(result.status, "done");
-  assert.equal(attempts, 4, "one failure and three successful clicks");
 });

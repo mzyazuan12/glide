@@ -62,13 +62,13 @@ final class Island: Sheet {
     layer?.addSublayer(shade)
     ground.backgroundColor = .black
     ground.cornerCurve = .continuous
-    ground.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+    ground.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner] // at the edge only the lower ones are round
     layer?.addSublayer(ground)
     for ear in ears { ear.fillColor = .black; layer?.addSublayer(ear) }
     clip.wantsLayer = true
     clip.layer?.masksToBounds = true
     clip.layer?.cornerCurve = .continuous
-    clip.layer?.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+    clip.layer?.maskedCorners = ground.maskedCorners
     addSubview(clip)
     canvas.wantsLayer = true
     clip.addSubview(canvas)
@@ -102,10 +102,12 @@ final class Island: Sheet {
   func show(_ next: Scene, at once: Bool = false) {
     let was = scene
     scene = next
+    measure(next)
     let target = size(next)
     let grows = target.height > tall.value + 1 || target.width > wide.value + 1
     // Opening has a little life in it; tucking away has none.
     let feel: (CGFloat, CGFloat) = grows ? (next.body > 0 && was.body > 0 ? (0.36, 0.9) : (0.4, 0.8)) : (0.32, 1)
+    say(next, was)
     wide.feel(feel.0, feel.1)
     tall.feel(feel.0, feel.1)
     wide.goal = target.width
@@ -117,7 +119,6 @@ final class Island: Sheet {
     front.goal = next.body > 0 && next.cover == .zero ? 0 : 1
     if !slides { front.jump(front.goal) }
     sign.kind = next.sign
-    say(next, was)
     stretch()
     if once || calm || !panel.isVisible { wide.jump(target.width); tall.jump(target.height); depth.jump(depth.goal); peek.jump(0); front.jump(front.goal) }
     lay()
@@ -129,17 +130,17 @@ final class Island: Sheet {
     if below <= 0 { return scene.wide ? notch.strip : notch.rest }
     return notch.size(row: CGSize(width: max(scene.row.width, scene.body > 0 ? Notch.open : 0), height: below))
   }
-  var width: CGFloat { size(scene).width } // it will have
 
   private var long: CGFloat = 0, high: CGFloat = 16 // of the words beside the camera
+  private func measure(_ next: Scene) {
+    guard !next.words.isEmpty, title.stringValue != next.words else { return }
+    if title.alphaValue > 0 && !calm { let change = CATransition(); change.type = .fade; change.duration = 0.16; title.layer?.add(change, forKey: "change") }
+    title.stringValue = next.words
+    let size = title.cell!.cellSize
+    (long, high) = (ceil(size.width) + 2, ceil(size.height))
+  }
   private func say(_ next: Scene, _ was: Scene) {
     let words = !next.words.isEmpty
-    if words && title.stringValue != next.words {
-      if title.alphaValue > 0 && !calm { let change = CATransition(); change.type = .fade; change.duration = 0.16; title.layer?.add(change, forKey: "change") }
-      title.stringValue = next.words
-      let size = title.cell!.cellSize
-      (long, high) = (ceil(size.width) + 2, ceil(size.height))
-    }
     NSAnimationContext.runAnimationGroup {
       $0.duration = calm ? 0 : words ? 0.2 : 0.1
       title.animator().alphaValue = words ? 1 : 0
@@ -278,7 +279,8 @@ final class Island: Sheet {
     glyph.setFrameOrigin(NSPoint(x: side - glyph.frame.width / 2, y: (line - glyph.frame.height) / 2))
     arrow.frame = NSRect(x: side - 8, y: (line - 18) / 2, width: 12, height: 18)
     // The words are there as soon as there is room for all of them, never as "Lis…".
-    let start = side + (scene.back ? 8 : 12), fits = max(1, min(long, (wide.goal - notch.gap) / 2 - start - 4)), room = (w - notch.gap) / 2 - start - 4
+    let start = side + (scene.back ? 8 : 12)
+    let most = (wide.goal - notch.gap) / 2 - start - 4, room = (w - notch.gap) / 2 - start - 4, fits = max(1, min(long, most))
     title.frame = NSRect(x: start, y: ((line - high) / 2).rounded(), width: fits, height: high)
     title.layer?.opacity = Float(min(1, max(0, (room / fits - 0.75) * 4)))
     sign.setFrameOrigin(NSPoint(x: w - side - sign.frame.width / 2, y: (line - sign.frame.height) / 2))
@@ -329,8 +331,10 @@ final class Island: Sheet {
   override func mouseDown(with event: NSEvent) {
     let at = convert(event.locationInWindow, from: nil)
     if event.modifierFlags.contains(.control) { menuFor(event); return }
-    if at.y <= notch.header { scene.back && at.x < box.minX + 130 ? goBack() : press() }
+    guard at.y - box.minY <= notch.header else { return }
+    scene.back && at.x < box.minX + 130 ? goBack() : press()
   }
+
   override func rightMouseDown(with event: NSEvent) { menuFor(event) }
   override func accessibilityPerformPress() -> Bool { press(); return true }
 
@@ -350,7 +354,7 @@ final class Glyph: NSView {
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
   func dress() {
     figure?.root.removeFromSuperlayer()
-    let made = Settings.shape.make(), scale: CGFloat = Settings.shape == .arrow ? 0.56 : Settings.shape == .orb ? 0.52 : 0.47
+    let made = Settings.shape.make(), scale: CGFloat = Settings.shape == .cat ? 1 : Settings.shape.plain ? 0.56 : 0.47
     made.tint = Settings.tint
     made.quiet()
     made.set(Pose())

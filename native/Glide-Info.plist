@@ -11,6 +11,7 @@
   <key>CFBundleShortVersionString</key><string>0.10.0</string>
   <key>CFBundleVersion</key><string>14</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSMultipleInstancesProhibited</key><true/>
   <key>LSUIElement</key><true/>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
   <key>NSAppleEventsUsageDescription</key><string>So Glide can do things in this app for you when you ask it to.</string>

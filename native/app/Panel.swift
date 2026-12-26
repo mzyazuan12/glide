@@ -16,32 +16,35 @@ struct Recent: Identifiable, Equatable {
 
 final class Panel: ObservableObject {
   enum Page: String, CaseIterable {
-    case home, ai, voice, words, look, shortcut, connections, permissions, about
-    var name: String { ["home": "Glide", "ai": "AI", "voice": "Voice", "words": "Words", "look": "Look", "shortcut": "Shortcut", "connections": "Connections", "permissions": "Permissions", "about": "About"][rawValue]! }
-    var symbol: String { ["home": "house", "ai": "sparkles", "voice": "waveform", "words": "character.book.closed", "look": "paintpalette", "shortcut": "keyboard", "connections": "link", "permissions": "hand.raised", "about": "info.circle"][rawValue]! }
+    case home, ai, voice, words, look, shortcut, permissions, about
+    var name: String { ["home": "Glide", "ai": "AI", "voice": "Voice", "words": "Words", "look": "Look", "shortcut": "Shortcut", "permissions": "Permissions", "about": "About"][rawValue]! }
+    var symbol: String { ["home": "house", "ai": "sparkles", "voice": "waveform", "words": "character.book.closed", "look": "paintpalette", "shortcut": "keyboard", "permissions": "hand.raised", "about": "info.circle"][rawValue]! }
   }
   @Published var page = Page.home
   @Published var forward = true
   @Published var recents: [Recent] = []
   @Published var opened: UUID?          // the recent whose answer is unfolded
+  @Published var undoable: UUID?        // the recent that can be taken back
   @Published var composer: CGFloat = 58 // the line to write in lies over this much of the first page
   @Published var room: CGFloat = 520    // how high a page may get
   @Published var setup = false          // the first-time setup has the panel
   @Published var news = ""              // a newer version
   @Published var updating = ""
   @Published var pressed = false        // the shortcut was pressed while its page is open
-  @Published var talk = Settings.talk   // voice mode
-  let choice = Choice(), access = Access(), links = Links(), keys = KeyState()
+  @Published var open = Settings.open   // voice mode
+  @Published var permission = Settings.permission
+  let choice = Choice(), access = Access(), keys = KeyState()
   lazy var steps = SetupState(self)
 
-  var onHeight: () -> Void = {}, onSave: () -> Void = {}, onLook: () -> Void = {}, onPlace: () -> Void = {}, onTalk: (Bool) -> Void = { _ in }
-  var onTask: (String) -> Void = { _ in }, onGo: (Page) -> Void = { _ in }, onUpdate: () -> Void = {}, onCheck: (@escaping (String) -> Void) -> Void = { _ in }, onSetup: () -> Void = {}, onQuit: (Bool) -> Void = { _ in }
+  var onHeight: () -> Void = {}, onSave: () -> Void = {}, onLook: () -> Void = {}, onPlace: () -> Void = {}, onVoice: (Bool) -> Void = { _ in }
+  var onTask: (String) -> Void = { _ in }, onUndo: () -> Void = {}, onGo: (Page) -> Void = { _ in }, onUpdate: () -> Void = {}, onCheck: (@escaping (String) -> Void) -> Void = { _ in }, onSetup: () -> Void = {}, onQuit: (Bool) -> Void = { _ in }
   var onDone: (String) -> Void = { _ in }
   var onAllowed: () -> Void = {}
 
   private(set) var heights: [String: CGFloat] = [:]
   private var name: String { setup ? "setup \(steps.step.rawValue)" : page.rawValue }
   static let foot: CGFloat = 58 // the buttons under a step of the setup
+  static let undoes = "Undo what Glide just did"
   var height: CGFloat { min(room, (heights[name] ?? (page == .home && !setup ? composer + 96 : 330)) + (setup ? Panel.foot : 0)) }
   func measured(_ name: String, _ height: CGFloat) {
     guard height > 1, abs((heights[name] ?? 0) - height) > 0.5 else { return }
@@ -93,8 +96,7 @@ struct PanelBody: View {
         case .words: page("words") { WordsPage() }
         case .look: page("look") { LookPage(panel: panel) }
         case .shortcut: page("shortcut") { ShortcutPage(panel: panel, keys: panel.keys) }
-        case .connections: page("connections") { ConnectionsPage(links: panel.links) }
-        case .permissions: page("permissions") { VStack(alignment: .leading, spacing: 14) { AccessView(access: panel.access); TerminalChoice(change: panel.choice.onChange) } }
+        case .permissions: page("permissions") { VStack(alignment: .leading, spacing: 14) { AccessView(access: panel.access); PermissionLevel(panel: panel, full: true); PrivateApps(panel: panel) } }
         case .about: page("about") { AboutPage(panel: panel) }
         }
       }
@@ -115,11 +117,12 @@ struct PanelBody: View {
 
 private struct Home: View {
   @ObservedObject var panel: Panel
-  private let ideas = ["Change my wallpaper to a mountain lake", "Open Notes and write a packing list for a weekend by the sea", "How much space is left on this Mac?"]
+  private let ideas = ["Open YouTube and search for rain sounds", "Open Notes and write a packing list for a weekend by the sea", "How much space is left on this Mac?"]
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       Color.clear.frame(height: panel.composer)
       VoiceMode(panel: panel, keys: panel.keys).padding(.horizontal, 14).padding(.top, 4).padding(.bottom, 8)
+      PermissionLevel(panel: panel).padding(.horizontal, 14).padding(.bottom, 8)
       if panel.recents.isEmpty {
         Text("Try").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.second).padding(.leading, 20).padding(.top, 6).padding(.bottom, 2)
         ForEach(ideas, id: \.self) { idea in Item(symbol: "arrow.turn.down.right", tone: .second, title: idea) { panel.onTask(idea) }.accessibilityHint("Starts this task") }
@@ -130,26 +133,14 @@ private struct Home: View {
   }
 }
 
-// The one switch for talking without any key.
 struct VoiceMode: View {
   @ObservedObject var panel: Panel
   @ObservedObject var keys: KeyState
   var body: some View {
-    let on = Binding(get: { panel.talk }, set: { panel.onTalk($0) }), press = keys.chord.action
-    HStack(spacing: 12) {
-      Image(systemName: panel.talk ? "waveform" : "mic.fill").font(.system(size: 14, weight: .semibold)).foregroundStyle(panel.talk ? Color.black : Color.first)
-        .frame(width: 32, height: 32).background(Circle().fill(panel.talk ? Color.white : Color.fill))
-      VStack(alignment: .leading, spacing: 2) {
-        Text("Voice mode").font(.system(size: 13, weight: .medium)).foregroundStyle(Color.first)
-        Hint(panel.talk ? "On. Just talk. Glide starts when you pause." : "Off. \(press) and say it.")
-      }
-      Spacer(minLength: 0)
-      Toggle("Voice mode", isOn: on).toggleStyle(Flip()).labelsHidden()
+    VStack(alignment: .leading, spacing: 8) {
+      Box { Row(name: "Listen") { Segments(all: [(false, "With the key"), (true, "Voice mode")], value: Binding(get: { panel.open }, set: { panel.onVoice($0) })) } }
+      Hint(panel.open ? "It listens all the time and shows what it does in a small bar. Just talk." : "\(keys.chord.action) and say it. Twice switches to voice mode, where you just talk.").padding(.horizontal, 4)
     }
-    .padding(.horizontal, 12).padding(.vertical, 10)
-    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.box))
-    .contentShape(Rectangle())
-    .accessibilityElement(children: .contain)
   }
 }
 
@@ -181,8 +172,11 @@ private struct RecentRow: View {
   private var look: (String, Color) { [.done: ("checkmark", Color.second), .answered: ("text.bubble", Color.second), .stopped: ("stop.fill", Color.third), .failed: ("exclamationmark.triangle", Color.alarm)][recent.end]! }
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Item(symbol: look.0, tone: look.1, title: recent.task, time: recent.at.formatted(date: .omitted, time: .shortened)) { withAnimation(.slide) { panel.opened = open ? nil : recent.id } }
-        .accessibilityLabel("\(recent.task), \(recent.end == .failed ? "failed" : recent.end == .stopped ? "stopped" : "done")")
+      HStack(spacing: 0) {
+        Item(symbol: look.0, tone: look.1, title: recent.task, time: recent.at.formatted(date: .omitted, time: .shortened)) { withAnimation(.slide) { panel.opened = open ? nil : recent.id } }
+          .accessibilityLabel("\(recent.task), \(recent.end == .failed ? "failed" : recent.end == .stopped ? "stopped" : "done")")
+        if panel.undoable == recent.id { Button("Undo") { panel.onUndo() }.buttonStyle(Push(small: true)).padding(.trailing, 20).accessibilityLabel(Panel.undoes) }
+      }
       if open {
         VStack(alignment: .leading, spacing: 10) {
           Text(recent.text.isEmpty ? "Done" : recent.text).font(.system(size: 13)).foregroundStyle(Color.first.opacity(0.86)).lineSpacing(3).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)

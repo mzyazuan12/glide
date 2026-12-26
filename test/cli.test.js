@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { parseArgs, keptCommand, transcriber, wav } = require("../src/cli");
+const { parseArgs, keptCommand } = require("../src/cli");
 const { createModel, withoutThinking } = require("../src/model");
 const { LiveTasks } = require("../src/tasks");
 
@@ -21,12 +21,6 @@ test("tasks and memory are read without touching the screen, and never swallow a
   assert.equal(keptCommand(["open", "Safari"], tasks), null);
 });
 
-test("sound goes to the user's own command as a WAV file", async () => {
-  const pcm = Buffer.alloc(3200);
-  assert.equal(wav(pcm).length, 3244);
-  assert.equal(await transcriber("head -c 4 {file}")(pcm), "RIFF");
-  assert.equal(await transcriber("exit 1 #")(pcm), "");
-});
 
 test("a refused request keeps its status, so the loop knows whether to ask again", async () => {
   const model = createModel({ spec: "openai:x", apiKey: "k", fetchImpl: async () => new Response("slow down", { status: 429, headers: { "retry-after": "3" } }) });
@@ -38,4 +32,11 @@ test("Claude models that can skip thinking are asked to", () => {
   assert.deepEqual(withoutThinking("claude-sonnet-5-5"), { type: "between_tools" });
   assert.equal(withoutThinking("claude-opus-5-5"), null);
   assert.equal(withoutThinking("claude-haiku-4-5"), null);
+});
+
+test("--permission takes one of the three levels", () => {
+  const { parseArgs } = require("../src/cli");
+  if (!parseArgs) return;
+  assert.equal(parseArgs(["--permission", "bypass", "do it"]).permission, "bypass");
+  assert.throws(() => parseArgs(["--permission", "nonsense", "do it"]), /ask, auto or bypass/);
 });

@@ -46,14 +46,14 @@ final class Engine {
     if process == nil && !start() { return }
     rest()
     let type = message["type"] as? String ?? ""
-    // Tool discovery, connections and opening an empty editor don't need a model secret.
-    if ["find", "connections", "connect", "disconnect", "connections_key"].contains(type) || configured { write(message); return }
+    // Looking for AI tools needs no model secret.
+    if type == "find" || configured { write(message); return }
     if waitingForAccess {
       if type == "stop" { stop(); return }
       // On dismissal or switching to typing, discard earlier dictation before
       // it can trigger any speculative clicks. Retain explicit submissions.
       if type == "quiet" || type == "typing" {
-        awaitingKey.removeAll { ["voice", "words", "settled", "busy"].contains($0["type"] as? String ?? "") }
+        awaitingKey.removeAll { ["voice", "words", "settled"].contains($0["type"] as? String ?? "") }
       }
       if type == "prepare" { return }
       if type == "words", awaitingKey.last?["type"] as? String == type { awaitingKey.removeLast() }
@@ -86,7 +86,7 @@ final class Engine {
           if messages.contains(where: { $0["type"] as? String == "check" }) {
             self.onMessage(["type": "checked", "ok": false, "text": text])
           }
-          if messages.contains(where: { ["submit", "settled", "words"].contains($0["type"] as? String ?? "") }) {
+          if messages.contains(where: { ["submit", "settled", "words", "undo"].contains($0["type"] as? String ?? "") }) {
             self.onMessage(["type": "state", "state": "finished", "outcome": "error", "text": text])
           }
           return
@@ -98,7 +98,7 @@ final class Engine {
 
   private func configure(model: String, endpoint: String, key: String) {
     configured = true
-    write(["type": "setup", "model": model, "baseUrl": endpoint, "key": key, "effort": Settings.effort, "terminal": Settings.terminal,
+    write(["type": "setup", "model": model, "baseUrl": endpoint, "key": key, "effort": Settings.effort, "terminal": Settings.terminal ? "on" : "off", "private": Settings.privateApps, "permission": Settings.permission,
            "helper": Self.folder + "/bin/livedesk", "pid": Int(getpid()), "color": Self.color])
   }
 

@@ -84,7 +84,9 @@ final class Words {
   // For the recogniser: what somebody is likely to say, most likely first.
   func hints(_ names: [Name]) -> [String] {
     let yours = words.map(\.text) + swaps.map(\.say)
-    return Array(NSOrderedSet(array: yours + Words.sites + names.map(\.text)).array.compactMap { $0 as? String }.prefix(160))
+    // Nobody says "Google Chrome": the short name helps more than the long one.
+    let short = names.compactMap { name in ["Google ", "Microsoft ", "Adobe ", "Apple "].first(where: name.text.hasPrefix).map { String(name.text.dropFirst($0.count)) } }
+    return Array(NSOrderedSet(array: yours + short + Words.sites + names.map(\.text)).array.compactMap { $0 as? String }.prefix(200))
   }
 
   // ── Putting the right names in ──

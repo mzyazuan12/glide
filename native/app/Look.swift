@@ -1,14 +1,29 @@
-// How Glide looks: white words on the black of the notch, one colour of your own,
-// and the few small controls.
+// How Glide looks: white words on the black of the notch, and the few small controls.
+// The only colour is the pointer's own.
 
 import AppKit
 
 var calm: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
 extension Settings {
-  static var tint: Tint { get { defaults.string(forKey: "tint").flatMap(Tint.init(hex:)) ?? Tint(hex: "FFD60A")! } set { defaults.set(newValue.hex, forKey: "tint") } }
-  static var shape: Shape { get { defaults.string(forKey: "shape").flatMap(Shape.init(rawValue:)) ?? .arrow } set { defaults.set(newValue.rawValue, forKey: "shape") } }
-  static var small: Bool { get { defaults.bool(forKey: "small") } set { defaults.set(newValue, forKey: "small") } }
+  static var shape: Shape {
+    get { defaults.string(forKey: "shape").flatMap(Shape.init(rawValue:)).flatMap { Shape.ready.contains($0) ? $0 : nil } ?? .usual }
+    set { defaults.set(newValue.rawValue, forKey: "shape") }
+  }
+  // The coat of a shape by its name, or "" for a colour of your own. Whoever mixed a colour before there
+  // were coats keeps it; one of the eight that were on offer then gives way to the coat designed for the shape.
+  static func coat(_ shape: Shape) -> String {
+    if let chosen = defaults.string(forKey: "coat." + shape.rawValue) { return chosen }
+    let mixed = defaults.string(forKey: "tint").map { !["FFD60A", "FF8A1F", "FF5A52", "FF6FB5", "A07BFF", "3D9BFF", "2FD6A3", "F4F5F7"].contains($0) } ?? false
+    return mixed ? "" : Palette.all(shape)[0].id
+  }
+  static func wear(_ id: String, _ shape: Shape) { defaults.set(id, forKey: "coat." + shape.rawValue) }
+  static var own: Tint { defaults.string(forKey: "tint").flatMap(Tint.init(hex:)) ?? Tint(hex: "FF6A3A")! }
+  static func look(_ shape: Shape) -> Palette { Palette.of(shape, coat(shape), own) }
+  // The colour it has now. Setting it makes it a colour of your own.
+  static var tint: Tint { get { look(shape).mark } set { defaults.set(newValue.hex, forKey: "tint"); wear("", shape) } }
+  static var size: Int { get { defaults.object(forKey: "size") as? Int ?? (defaults.bool(forKey: "small") ? 0 : 1) } set { defaults.set(min(2, max(0, newValue)), forKey: "size") } }
+  static var small: Bool { get { size == 0 } set { size = newValue ? 0 : 1 } }
 }
 
 // Words on black, from the most to the least important.
@@ -38,6 +53,25 @@ final class BubblePanel: NSPanel {
     panel.appearance = NSAppearance(named: .darkAqua)
     return panel
   }
+  // What Glide's own hand clicks or scrolls is never meant for Glide's own windows: it goes on
+  // to whatever lies behind. The windows let it through before it comes, but it can be quicker.
+  private var passing: [CGEvent] = [], passedAt = Date.distantPast
+  private(set) var passed = 0 // for the tests
+  static let clicks: Set<NSEvent.EventType> = [.leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp, .rightMouseDragged, .otherMouseDown, .otherMouseUp, .otherMouseDragged, .scrollWheel]
+  override func sendEvent(_ event: NSEvent) {
+    guard BubblePanel.clicks.contains(event.type), let cg = event.cgEvent, cg.getIntegerValueField(.eventSourceUserData) == agentTag else { super.sendEvent(event); return }
+    ignoresMouseEvents = true // until your own mouse comes to it again
+    if let copy = cg.copy() { passing.append(copy) }
+    guard [.leftMouseUp, .rightMouseUp, .otherMouseUp, .scrollWheel].contains(event.type) else { return }
+    let all = passing, again = Date().timeIntervalSince(passedAt) < 0.3 // it came back to us: once is enough
+    passing = []
+    passedAt = Date()
+    guard !again else { return }
+    passed += 1
+    guard testing == nil else { return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { all.forEach { $0.post(tap: .cghidEventTap) } }
+  }
+
   // Tests keep their windows behind the others and write down which one is which.
   func present(_ name: String) {
     guard !isVisible else { return }
@@ -55,17 +89,20 @@ final class Ticker: NSObject {
   static let slowed = testing == nil ? 1 : Double(ProcessInfo.processInfo.environment["GLIDE_QA_SLOW"] ?? "") ?? 1 // tests look at single pictures
   init(_ view: NSView, _ step: @escaping (CGFloat) -> Bool) { self.view = view; self.step = step }
   var on: Bool { timer != nil || link != nil }
-  // Half the pictures are enough when nothing travels.
+  // Never more than sixty times a second, also on a display that could do twice as many: nobody
+  // sees the difference, and everybody's battery does. Half of that when nothing travels.
+  @available(macOS 14.0, *) private var rate: CAFrameRateRange { slow ? CAFrameRateRange(minimum: 20, maximum: 40, preferred: 30) : CAFrameRateRange(minimum: 40, maximum: 60, preferred: 60) }
+  private static let linked = testing == nil || ProcessInfo.processInfo.environment["GLIDE_QA_LINK"] != nil
   var slow = false { didSet {
     guard slow != oldValue, #available(macOS 14.0, *), let link = link as? CADisplayLink else { return }
-    link.preferredFrameRateRange = slow ? CAFrameRateRange(minimum: 20, maximum: 40, preferred: 30) : .default
+    link.preferredFrameRateRange = rate
   } }
   func start() {
     guard !on else { return }
     last = CACurrentMediaTime()
-    if #available(macOS 14.0, *), testing == nil {
+    if #available(macOS 14.0, *), Ticker.linked {
       let made = view.displayLink(target: self, selector: #selector(tick))
-      if slow { made.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 40, preferred: 30) }
+      made.preferredFrameRateRange = rate
       made.add(to: .main, forMode: .common)
       link = made
     } else {
@@ -128,7 +165,7 @@ final class Sign: NSView {
     let names: [Kind: String] = [.microphone: "mic.fill", .tick: "checkmark", .problem: "exclamationmark", .ask: "questionmark", .news: "arrow.down"]
     if let name = names[kind] {
       image.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: kind == .microphone ? 13 : 12, weight: kind == .microphone ? .medium : .bold))
-      image.contentTintColor = kind == .microphone ? Ink.second : kind == .problem ? Ink.alarm : kind == .news ? Settings.tint.color : Ink.first
+      image.contentTintColor = kind == .microphone ? Ink.second : kind == .problem ? Ink.alarm : Ink.first
       image.layer?.pop(0.4)
     }
     image.isHidden = names[kind] == nil

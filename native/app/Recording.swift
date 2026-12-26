@@ -2,7 +2,7 @@ import AppKit
 import CoreAudio
 
 // Other apps that take in sound right now: a call, or an app you dictate to. What
-// is said then is probably meant for them, so voice mode waits for Glide's name.
+// is said then is probably meant for them, so voice mode takes nothing of it.
 enum Recording {
   private static func value<T>(_ id: AudioObjectID, _ what: AudioObjectPropertySelector, _ start: T) -> T? {
     var at = AudioObjectPropertyAddress(mSelector: what, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
@@ -23,7 +23,7 @@ enum Recording {
       var name: Unmanaged<CFString>?
       var named = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyBundleID, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain), length = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
       let id = AudioObjectGetPropertyData(process, &named, 0, nil, &length, &name) == noErr ? (name?.takeRetainedValue() as String? ?? "") : ""
-      guard !id.isEmpty, !id.hasPrefix("com.apple.") || ["com.apple.FaceTime", "com.apple.VoiceMemos", "com.apple.QuickTimePlayerX", "com.apple.WebKit.GPU"].contains(id) else { return nil }
+      guard !id.isEmpty, !id.hasPrefix("dev.glide."), !id.hasPrefix("com.apple.") || ["com.apple.FaceTime", "com.apple.VoiceMemos", "com.apple.QuickTimePlayerX", "com.apple.WebKit.GPU"].contains(id) else { return nil }
       return id
     }
   }

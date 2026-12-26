@@ -6,9 +6,10 @@ import AppKit
 import AVFoundation
 import ServiceManagement
 import SwiftUI
+import UniformTypeIdentifiers
 
 extension Color {
-  static var glide: Color { Color(nsColor: Settings.tint.color) }
+  static let glide = Color(white: 0.96) // what is on or chosen: white, whatever colour the pointer has
   static let first = Color(nsColor: Ink.first), second = Color(nsColor: Ink.second), third = Color(nsColor: Ink.third)
   static let box = Color(nsColor: Ink.box), fill = Color(nsColor: Ink.fill), over = Color(nsColor: Ink.over), alarm = Color(nsColor: Ink.alarm)
 }
@@ -40,7 +41,7 @@ struct Push: ButtonStyle {
 struct Flip: ToggleStyle {
   func makeBody(configuration: Configuration) -> some View {
     Capsule().fill(configuration.isOn ? Color.glide : Color.white.opacity(0.2)).frame(width: 36, height: 22)
-      .overlay(alignment: configuration.isOn ? .trailing : .leading) { Circle().fill(.white).padding(2).shadow(color: .black.opacity(0.35), radius: 1.5, y: 0.5) }
+      .overlay(alignment: configuration.isOn ? .trailing : .leading) { Circle().fill(configuration.isOn ? Color.black : .white).padding(2).shadow(color: .black.opacity(0.35), radius: 1.5, y: 0.5) }
       .contentShape(Capsule())
       .onTapGesture { withAnimation(.quick) { configuration.isOn.toggle() } }
       .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label } }
@@ -315,7 +316,7 @@ struct ChoiceView: View {
       } else {
         Row(name: "Model") { Pick(all: (choice.models.contains(choice.model) ? choice.models : choice.models + [choice.model]).map { ($0, $0 == "default" ? "The one set there" : $0) }, value: $choice.model) }
         Rule()
-        Row(name: "Thinking") { Segments(all: Settings.efforts.map { ($0.value, $0.name) }, value: $choice.effort) }
+        Row(name: "Reasoning") { Segments(all: Settings.efforts.map { ($0.value, $0.name) }, value: $choice.effort) }
       }
     }
     HStack(spacing: 10) {
@@ -328,12 +329,21 @@ struct ChoiceView: View {
 // ── What macOS has to allow ──────────────────────────────────────────────
 
 final class Access: ObservableObject {
-  enum Kind: String, CaseIterable { case screen, control, microphone }
+  enum Kind: String, CaseIterable { case screen, control, microphone, files }
   @Published var allowed: Set<Kind> = []
   @Published var asked: Set<Kind> = []
   private var timer: Timer?
 
   static var microphoneAllowed: Bool { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
+
+  // macOS has no question for this one. Its own list of permissions opens only for an app that
+  // has it, and trying puts Glide into the list in System Settings.
+  static var files: Bool {
+    let list = open(NSHomeDirectory() + "/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY)
+    guard list >= 0 else { return false }
+    close(list)
+    return true
+  }
 
   // macOS tells a running app about the screen only after a restart, a new
   // program at once. The helper is started again for every task anyway.
@@ -350,12 +360,13 @@ final class Access: ObservableObject {
   }
 
   func look() {
-    if let testing { allowed = testing.hasSuffix("+") ? [.control, .screen, .microphone] : [.control]; return }
+    if let testing { allowed = testing.hasSuffix("+") ? Set(Kind.allCases) : [.control]; return }
     DispatchQueue.global(qos: .userInitiated).async {
       var now: Set<Kind> = []
       if Access.screen() { now.insert(.screen) }
       if AXIsProcessTrusted() { now.insert(.control) }
       if Access.microphoneAllowed { now.insert(.microphone) }
+      if Access.files { now.insert(.files) }
       DispatchQueue.main.async { if now != self.allowed { withAnimation(calm ? nil : .spring(response: 0.32, dampingFraction: 0.7)) { self.allowed = now }; Shortcut.shared.check() } }
     }
   }
@@ -376,11 +387,12 @@ final class Access: ObservableObject {
     case .control: if !AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) { Access.page(kind) }
     case .microphone:
       if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined { AVCaptureDevice.requestAccess(for: .audio) { _ in DispatchQueue.main.async { self.look() } } } else { Access.page(kind) }
+    case .files: Access.page(kind)
     }
   }
 
   static func page(_ kind: Kind) {
-    let page = [Kind.screen: "Privacy_ScreenCapture", .control: "Privacy_Accessibility", .microphone: "Privacy_Microphone"][kind]!
+    let page = [Kind.screen: "Privacy_ScreenCapture", .control: "Privacy_Accessibility", .microphone: "Privacy_Microphone", .files: "Privacy_AllFiles"][kind]!
     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(page)")!)
   }
 }
@@ -391,8 +403,9 @@ struct AccessView: View {
     (.screen, "rectangle.dashed.badge.record", "Screen Recording", "To see what is on your screen, only while it works"),
     (.control, "cursorarrow", "Accessibility", "To move the pointer, click and type for you"),
     (.microphone, "mic", "Microphone", "If you want to talk. Speech stays on this Mac"),
+    (.files, "folder", "Full Disk Access", "To find, open and move files anywhere on your Mac"),
   ]
-  static func next(_ access: Access) -> Access.Kind? { [.screen, .control, .microphone].first { !access.allowed.contains($0) } }
+  static func next(_ access: Access) -> Access.Kind? { Access.Kind.allCases.first { !access.allowed.contains($0) } }
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       Box {
@@ -404,33 +417,87 @@ struct AccessView: View {
             VStack(alignment: .leading, spacing: 2) {
               Text(name).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.first)
               Hint(about)
-            }
-            Spacer(minLength: 0)
+            }.frame(maxWidth: .infinity, alignment: .leading)
             if on { Tick().accessibilityLabel("Allowed") } else { Button("Allow") { access.ask(kind) }.buttonStyle(Push(strong: AccessView.next(access) == kind, small: true)).guided(AccessView.next(access) == kind).accessibilityLabel("Allow \(name)") }
           }.padding(.horizontal, 14).padding(.vertical, 10)
         }
       }
-      if access.asked.contains(where: { !access.allowed.contains($0) }) { Hint("Turn on Glide in the list macOS shows. The tick appears here by itself. If it is on already, switch it off and on once.").padding(.horizontal, 4).transition(.opacity) }
+      let waits = access.asked.subtracting(access.allowed)
+      if !waits.isEmpty { Hint("Turn on Glide in the list macOS shows. The tick appears here by itself\(waits.contains(.files) ? ", for Full Disk Access once macOS has opened Glide again" : ""). If it is on already, switch it off and on once.").padding(.horizontal, 4).transition(.opacity) }
     }
   }
 }
 
-// Work that needs no window: Glide can do it with Terminal commands (src/shell.js).
-struct TerminalChoice: View {
-  let change: () -> Void
-  @State private var mode = Settings.terminal
-  private var about: String {
-    switch mode {
-    case "always": return "Glide runs what it needs without asking. Deleted files still go to the Trash, and it never uses an administrator password."
-    case "off": return "Glide does everything through windows. Some tasks take longer or cannot be done."
-    default: return "Looking things up, sorting files and changing simple settings just happens. Glide asks before anything that could lose, send or install something."
+// How much Glide does by itself. Only a click here changes it: neither a model nor
+// something that was heard can.
+struct PermissionLevel: View {
+  @ObservedObject var panel: Panel
+  var full = false // with its explanation, and Terminal commands
+  @State private var terminal = Settings.terminal
+  static func about(_ level: String) -> String {
+    switch level {
+    case "ask": return "Glide waits for your yes before it sends, pays, deletes, posts, installs or changes something."
+    case "bypass": return "Glide never asks and never waits. It also sends, pays, deletes and installs right away when a task needs it."
+    default: return "Glide does what you ask for. It checks with you only when something risky was not part of it."
     }
   }
   var body: some View {
+    let level = Binding(get: { panel.permission }, set: { guard $0 != "bypass" || Hand.pressed else { return }; panel.permission = $0; Settings.permission = $0; panel.choice.onChange() })
     VStack(alignment: .leading, spacing: 8) {
-      Box { Row(name: "Terminal commands") { Segments(all: [("ask", "Ask first"), ("always", "Always run"), ("off", "Off")], value: $mode) } }
-      Hint(about).padding(.horizontal, 4)
-    }.onChange(of: mode) { value in Settings.terminal = value; change() }
+      Box {
+        Row(name: "Permission") { Segments(all: Settings.permissions.map { ($0.value, $0.name) }, value: level) }
+        if full { Rule(); Row(name: "Terminal commands") { Toggle("Terminal commands", isOn: $terminal).toggleStyle(Flip()).labelsHidden() } }
+      }
+      if full || panel.permission == "bypass" { Hint(PermissionLevel.about(panel.permission)).padding(.horizontal, 4) }
+      if full { Hint(panel.permission == "bypass" ? "Three things stay off: administrator commands, erasing disks, and reading your saved passwords and keys. Esc twice stops Glide at any time." : "Deleted files go to the Trash.").padding(.horizontal, 4) }
+    }.onChange(of: terminal) { value in
+      guard value != Settings.terminal else { return }
+      guard !value || Hand.pressed else { terminal = false; return }
+      Settings.terminal = value
+      panel.choice.onChange()
+    }
+  }
+}
+
+// Apps that stay out of every picture, and that Glide never reads or uses.
+struct PrivateApps: View {
+  @ObservedObject var panel: Panel
+  @State private var apps = Settings.privateApps
+  private static func at(_ id: String) -> URL? { NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) }
+  private static func name(_ id: String) -> String { at(id).map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? id }
+  private func keep(_ next: [String]) { withAnimation(.easeOut(duration: 0.16)) { apps = next }; Settings.privateApps = next; panel.choice.onChange() }
+  // The ones that are open now, which is where somebody looks first.
+  private var open: [(id: String, name: String)] {
+    NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.processIdentifier != getpid() }.compactMap { app in app.bundleIdentifier.map { ($0, app.localizedName ?? $0) } }
+      .filter { one in !apps.contains(one.0) }.sorted { $0.1.localizedCaseInsensitiveCompare($1.1) == .orderedAscending }.map { (id: $0.0, name: $0.1) }
+  }
+  private func pick() {
+    let ask = NSOpenPanel()
+    ask.directoryURL = URL(fileURLWithPath: "/Applications")
+    ask.allowedContentTypes = [.application]
+    ask.prompt = "Keep private"
+    NSApp.activate(ignoringOtherApps: true)
+    ask.begin { answer in if answer == .OK, let url = ask.url, let id = Bundle(url: url)?.bundleIdentifier, !apps.contains(id) { keep(apps + [id]) } }
+  }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Box {
+        Row(name: "Private apps") {
+          Menu("Add") { ForEach(open, id: \.id) { one in Button(one.name) { keep(apps + [one.id]) } }; Divider(); Button("Other…") { pick() } }
+            .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Add a private app")
+        }
+        ForEach(apps, id: \.self) { id in
+          Rule(inset: 46)
+          HStack(spacing: 10) {
+            Image(nsImage: PrivateApps.at(id).map { NSWorkspace.shared.icon(forFile: $0.path) } ?? NSImage()).resizable().frame(width: 20, height: 20)
+            Text(PrivateApps.name(id)).font(.system(size: 13)).foregroundStyle(Color.first).lineLimit(1)
+            Spacer(minLength: 0)
+            Button { keep(apps.filter { $0 != id }) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Color.second).frame(width: 20, height: 20).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel("Remove \(PrivateApps.name(id))")
+          }.padding(.horizontal, 14).frame(height: 36)
+        }
+      }
+      Hint("Glide can't see these apps, and doesn't click or type in them. Good for a password manager or a bank.").padding(.horizontal, 4)
+    }
   }
 }
 
@@ -480,42 +547,3 @@ struct Guided: PreferenceKey {
   static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = nextValue() ?? value }
 }
 extension View { func guided(_ on: Bool = true) -> some View { anchorPreference(key: Guided.self, value: .bounds) { on ? $0 : nil } } }
-
-// The figure you chose, somewhere in a page. `run`: it moves its legs.
-struct FigureView: NSViewRepresentable {
-  var shape = Settings.shape, tint = Settings.tint, size: CGFloat = 44, run = false, point = false
-  final class Stand: Sheet {
-    var figure: Figure?, shape: Shape?, pose = Pose(), run = false, size: CGFloat = 44
-    lazy var ticker = Ticker(self) { [weak self] time in
-      guard let self, self.window != nil else { return false }
-      self.pose.pace += ((self.run ? 0.75 : 0) - self.pose.pace) * min(1, time * 7)
-      self.pose.phase += time * (1.1 + 2 * self.pose.pace)
-      self.figure?.set(self.pose)
-      return self.run || self.pose.pace > 0.01
-    }
-    override func viewDidMoveToWindow() { if window == nil { ticker.stop() } else if run { ticker.start() } }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-  }
-  func makeNSView(context: Context) -> Stand { let view = Stand(); view.wantsLayer = true; return view }
-  func updateNSView(_ view: Stand, context: Context) {
-    if view.shape != shape {
-      view.figure?.root.removeFromSuperlayer()
-      let made = shape.make()
-      view.figure = made
-      view.shape = shape
-      view.layer?.addSublayer(made.root)
-      made.root.isGeometryFlipped = false // the view counts downwards already
-    }
-    view.figure?.tint = tint
-    view.pose.point = point ? 1 : 0
-    view.figure?.set(view.pose)
-    if let figure = view.figure {
-      let scale = size / 44, middle = point ? CGPoint(x: 22, y: 22) : figure.middle
-      figure.root.transform = CATransform3DMakeScale(scale, scale, 1)
-      figure.root.position = CGPoint(x: size / 2 + (22 - middle.x) * scale, y: size / 2 + (22 - middle.y) * scale)
-    }
-    view.run = run && !calm
-    if view.run { view.ticker.start() }
-  }
-  func sizeThatFits(_ proposal: ProposedViewSize, nsView: Stand, context: Context) -> CGSize? { CGSize(width: size, height: size) }
-}

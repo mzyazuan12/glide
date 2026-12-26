@@ -16,11 +16,12 @@
 // screen capture leaves out, so the model never sees it. Its coordinates are
 // desktop points: map picture pixels with toPoint first.
 
-const { Player, playerFiles } = require("./player");
 const { EventEmitter } = require("node:events");
-const { execFile, spawn } = require("node:child_process");
+const { spawn } = require("node:child_process");
 const os = require("node:os");
+const path = require("node:path");
 const fs = require("node:fs");
+const { appPath } = require("./apps");
 
 const START_TIMEOUT_MS = 8000;
 const EDGE_SLACK_PX = 2;
@@ -57,12 +58,13 @@ function clamp(value, low, high) {
 }
 
 class LiveDesk extends EventEmitter {
-  constructor({ helperPath, frameDir, spawnImpl = spawn, excludePids = [] } = {}) {
+  constructor({ helperPath, frameDir, spawnImpl = spawn, excludePids = [], privateApps = [] } = {}) {
     super();
     if (!helperPath) throw new Error("Live control needs the input helper.");
     this.helperPath = helperPath;
     this.frameDir = frameDir || fs.mkdtempSync(`${os.tmpdir()}/glide-`);
     this.spawnImpl = spawnImpl;
+    this.privateApps = privateApps.filter((id) => typeof id === "string" && id); // by bundle id: never in a picture
     this.excludePids = excludePids.filter((pid) => Number.isInteger(pid) && pid > 0);
     this.child = null;
     this.buffer = "";
@@ -126,7 +128,7 @@ class LiveDesk extends EventEmitter {
       this.#write({
         op: "start", fps, maxEdge, quality, heartbeatMs, textDelayUs, display,
         displays: displays === "one" ? "one" : "all", agentCursor: Boolean(agentCursor), tellCursor: Boolean(tellCursor), cursorColor: String(cursorColor || "#ffd60a"),
-        dir: this.frameDir, excludePids: this.excludePids,
+        dir: this.frameDir, excludePids: this.excludePids, ...(this.privateApps.length ? { private: this.privateApps } : {}),
       });
     });
     return this.ready;
@@ -305,8 +307,26 @@ class LiveDesk extends EventEmitter {
     return this.request({ op: "tree", max, ms, ...(quick ? { quick } : {}) }, ms + (quick ? 60 : 4000));
   }
 
+  // The app in front: {ok, app, pid}.
+  front() { return this.request({ op: "app", do: "front" }, 600); }
+
+  // What the clipboard holds: {ok, count, text, html, length, types}. count goes up with every change.
+  clipboard() { return this.request({ op: "clipboard" }, 1500); }
+
+  putClipboard({ text, html = "" }) { return this.request({ op: "clipboard", text, ...(html ? { html } : {}) }, 1500); }
+
   // The front app, its focused element and the window's default button.
   focus(timeoutMs = 1200) { return this.request({ op: "focus" }, timeoutMs); }
+
+  // All that stands in the field with the keyboard, and what is selected there: {ok, text, at, length, selected}.
+  // With a piece {at, length} exactly that is selected first.
+  field(piece = null, timeoutMs = 2000) { return this.request({ op: "field", ...(piece || {}) }, timeoutMs); }
+
+  // The names of the open apps, the front one first; none from a helper that cannot say.
+  async apps(timeoutMs = 400) {
+    const got = await this.request({ op: "app", do: "list" }, timeoutMs).catch(() => null);
+    return Array.isArray(got?.apps) ? got.apps.map(({ name }) => String(name || "")).filter((name) => name && name !== "Glide") : [];
+  }
 
   // A sharp picture of one area (desktop points): {ok, path, w, h, area}.
   zoom({ x, y, w, h }, { maxEdge = 1400 } = {}) { return this.request({ op: "zoom", x, y, w, h, maxEdge }, 5000); }
@@ -322,37 +342,30 @@ class LiveDesk extends EventEmitter {
 
   paste(text, { html = "" } = {}) { return this.request({ op: "paste", text, ...(html ? { html } : {}) }, 12000); }
 
+  // The menu bar of the app in front (menus.js).
+  menu(request, timeoutMs = 1500) { return this.request(request, timeoutMs); }
   system(name) { return this.request({ op: "symbolic", name }, 3000); }
 
   record(file, { audio = false, mic = false } = {}) { return this.request({ op: "record", path: file, audio, mic }, 8000); }
 
   stopRecording() { return this.request({ op: "recordStop" }, 8000); }
 
-  // What the Mac plays, as "audio" events (16 kHz mono PCM16, base64).
-  listen(on) { return this.request({ op: "listen", on: Boolean(on) }, 2000); }
-
   // The user's typing arrives as "typed" events instead of in the front app.
-  // The game player (player.js) for the display the pictures show large. Null
-  // when this build has none.
-  player() {
-    const files = playerFiles(this.helperPath);
-    const large = (this.layout || []).find((region) => region.kind !== "thumb");
-    return files && new Player({ ...files, display: Number(large?.displayId) || 0, exclude: [...this.excludePids, ...(this.child?.pid ? [this.child.pid] : [])] });
-  }
-
   captureKeys(on) { return this.request({ op: "captureKeys", on: Boolean(on) }, 1500); }
 
   activateLast() { return this.request({ op: "activateLast" }, 2500); }
 
-  // Opens an app by name and brings it to the front.
-  openApp(name) {
-    return new Promise((resolve) => {
-      execFile("/usr/bin/open", ["-a", String(name)], { timeout: 15000 }, (error, _out, stderr) => {
-        if (!error) { resolve({ ok: true }); return; }
-        const missing = /unable to find application/i.test(String(stderr));
-        resolve({ ok: false, code: missing ? "app_missing" : "open_failed", error: missing ? `There is no app called "${name}" on this Mac.` : `"${name}" did not open.` });
-      });
-    });
+  // Opens an app by name and brings it to the front: { ok, app, cold }. cold: it did not run before.
+  async openApp(name) {
+    const open = (more) => this.request({ op: "app", do: "open", name, ...more }, 15000);
+    const running = await open();
+    if (running.code !== "app_missing") return running;
+    const file = await appPath(name);
+    if (!file) return running;
+    const called = await open({ name: path.basename(file, ".app") }); // "chrome" runs as Google Chrome
+    if (called.code !== "app_missing") return called;
+    const opened = await open({ path: file });
+    return opened.ok ? { ...opened, cold: true } : opened;
   }
 
   // A picture from about `ms` before the newest one, still on disk.
@@ -390,6 +403,17 @@ class LiveDesk extends EventEmitter {
       box = { x, y, w: right - x, h: bottom - y };
     }
     return box;
+  }
+
+  // Whether anything changed around a place (desktop points), or most of the screen did.
+  // Null when that cannot be said.
+  changedNear(from, to, at, reach = 170) {
+    const rows = this.spots.filter((row) => row.seq > from && row.seq <= to);
+    if (!rows.length || rows.some((row) => row.spot === undefined) || to - from > rows.length) return null;
+    const point = this.toPicture(at), scale = 1 / (this.pointsPerPixel() || 1), near = reach * scale, whole = (this.picture?.w || 1280) * (this.picture?.h || 800);
+    // Something new far away, a message at the bottom, is an effect. A video that ran before is none.
+    const before = this.spots.filter((row) => row.seq > from - 15 && row.seq <= from && row.spot && row.spot.w * row.spot.h <= whole * 0.2).map((row) => row.spot), within = (a, b) => a.x < b.x + b.w + 12 && a.x + a.w > b.x - 12 && a.y < b.y + b.h + 12 && a.y + a.h > b.y - 12;
+    return rows.some(({ spot }) => spot && (spot.w * spot.h > whole * 0.2 || !before.some((old) => within(spot, old)) || spot.x < point.x + near && spot.x + spot.w > point.x - near && spot.y < point.y + near && spot.y + spot.h > point.y - near));
   }
 
   // First frame captured after monotonic time `after` (helper clock), or the

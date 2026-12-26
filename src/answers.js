@@ -1,50 +1,28 @@
 "use strict";
 
-// Only standalone knowledge questions can bypass the desktop. A continuation,
-// a personal question, or a task combining a question and an action needs context.
-const QUESTION = /^(?:what(?:['’]s| is| are| does| causes?| makes?)|why (?:is|are|do|does)|how (?:do|does|many|much)|who (?:was|invented|wrote|discovered)|when (?:was|did)|define|explain|tell me about)\s+\S/i;
-const CONTEXT = /\b(?:that|these|those|this|it|here|there|above|below|last|next|previous|again|i|me|mine|my|our|you|your|we|us|they|them|his|her|their|screen|shown?|display|clipboard|selected|highlighted|button|error|code|window|website|page|image|video|photo|picture|screenshot|notes?|files?|folder|documents?|apps?|tabs?|messages?|mail|email|browser|history|calendar|system|battery|usage|storage|time|date|today|tomorrow|yesterday|now|currently|current|latest|recent|newest|live|weather|price|news|score|search|look|check|find|open|close|quit|click|tap|press|type|paste|copy|draw|write|create|make|launch|switch|play|move|rename|start|stop|add|read|remove|delete|upload|download|install|run|send|post|share|save|put|translate|then|also|remember)\b/i;
-
-function arithmetic(text) {
-  const match = /^(?:what(?:['’]s| is) |calculate )?(-?\d{1,7})\s*(\+|-|×|x|\*|\/|÷|plus|minus|times|divided by)\s*(-?\d{1,7})[?.!]?$/i.exec(text);
-  if (!match) return null;
-  const a = Number(match[1]), b = Number(match[3]);
-  switch (match[2].toLowerCase()) {
-    case "+": case "plus": return String(a + b);
-    case "-": case "minus": return String(a - b);
-    case "*": case "×": case "x": case "times": return String(a * b);
-    default: return b && Number.isInteger(a / b) ? String(a / b) : null;
-  }
-}
-
-// Dictation may briefly give "What is photo" for "What is photosynthesis".
-// Wait for the final noun before deciding whether to attach a screenshot.
-function questionInProgress(words) {
-  return arithmetic(words) != null || QUESTION.test(words) || /^(?:what(?:['’]s| is| are)|how (?:many|much)|tell me about)\s*$/i.test(words);
-}
-
-function directQuestion(task) {
-  const text = String(task || "").trim();
-  if (arithmetic(text) != null) return true;
-  return text.length <= 240 && QUESTION.test(text) &&
-    !/[?!;:\n]/.test(text.slice(0, -1)) && !CONTEXT.test(text.replace(/^tell me about /i, ""));
-}
-
-function answerMessages(task, options, preferences) {
-  const system = [
-    "Answer the question directly in plain text in the user's language. No tools, screen access or computer commands. Be concise unless asked for detail. State uncertainty honestly.",
-    options.extraRules, options.instructions, ...preferences,
-  ].filter(Boolean).join("\n");
-  return [{ role: "system", content: system }, { role: "user", content: [{ type: "text", text: task }] }];
-}
-
 // Only display answer text. Some local models include split reasoning tags
 // in the text channel. Withhold an incomplete opening tag across chunks.
 function visibleAnswer(raw, final = false) {
   const visible = raw.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "");
   const end = visible.lastIndexOf("<");
   const pending = !final && end >= 0 && "<think>".startsWith(visible.slice(end).toLowerCase());
-  return (pending ? visible.slice(0, end) : visible).trim();
+  return (pending ? visible.slice(0, end) : visible).replace(/\*\*([^*\n]+)\*\*/g, "$1").replace(/^#{1,4} /gm, "").trim(); // a caption is no web page
 }
 
-module.exports = { arithmetic, questionInProgress, directQuestion, answerMessages, visibleAnswer };
+// A whole sentence that only says yes. "Okay" and "right" are said to other
+// people all the time, so they are not enough to allow anything.
+const YES = /^(?:(?:glide|oh|um+|ok|okay|fine)[, ]+)*(?:yes|yeah|yep|yup|sure|allow(?: it| that)?|go ahead|go for it|do it|send it|you decide|your call|(?:it['’]?s )?up to you|as you (?:like|want|wish)|whatever you (?:think|like|want|prefer)(?: is (?:best|right))?|ja|oui|s[ií])(?:[,.! ]+(?:yes|please|sure|glide|allow(?: it| that)?|go ahead|do it|send it|that['’]?s (?:fine|ok|okay|right)|it['’]?s (?:fine|ok|okay)|of course|thanks))*[.! ]*$/i;
+
+const OKAY = /^(?:ok|okay|fine|alright|all right|that['’]?s (?:fine|ok|okay))[.! ]*$/i;
+// Typed under a question "okay" is a yes too. said: { text, spoken }, or null when nobody answered.
+const saysYes = (said) => Boolean(said) && (YES.test(said.text) || !said.spoken && OKAY.test(said.text));
+
+// A no with more behind it: "no, I still need it", "please don't", "better not", "I'd rather keep it". "No, the second one" begins with one as well.
+const NOT = /^(?:(?:glide|oh|um+|hmm+|well|please|actually|sorry|wait|hey|ok(?:ay)?|and|but|just|i['’]?d|i would|you|maybe)\s+)*(?:(?:no|nope|nah|nein|non|never)\b(?! (?:problem|worries|objections?|need to ask)\b)|don['’]?t\b(?! (?:forget|worry|mind|hesitate)\b)|do not\b(?! (?:forget|worry|mind|hesitate)\b)|(?:better|rather|absolutely|certainly|definitely|of course) (?:not|keep|leave)\b|rather you (?:didn['’]?t|did not)\b|not\b|(?:keep|leave) (?:it|that|this|them|those|everything)(?=$| (?:as|there|like|alone|how|where|the way|please|for now)\b))/i;
+const parts = (text) => String(text || "").split(/[,;.!?\n]+|\b(?:but|because)\b/i).map((part) => part.trim()).filter(Boolean);
+const saysNo = (text) => parts(text).some((part) => NOT.test(part));
+// Only that, and perhaps why: "no, the second one" gives something else to do.
+const BECAUSE = /^(?:i|it|it['’]?s|that|that['’]?s|this|he|she|they|we|there|thanks?|thank you|please|glide)\b(?!['’]?(?:m| am)? (?:mean|meant|said|want(?:ed)? (?!it|that|them|this|to keep)|prefer))/i;
+const refuses = (text) => saysNo(text) && parts(text).map((part) => part.replace(/^(?:(?:no|nope|nah|nein|non)\b\s*)+/i, "")).every((rest) => !rest || NOT.test(rest) || BECAUSE.test(rest));
+
+module.exports = { YES, saysYes, saysNo, refuses, visibleAnswer };

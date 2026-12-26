@@ -28,8 +28,13 @@ final class Glide: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     NSApp.mainMenu = menu
     guard testing == nil else { stage(); return }
     Shortcut.shared.act = { [weak self] act in self?.call(act) }
+    Shortcut.shared.near = { [weak self] on in self?.session.current?.near(on) }
     Shortcut.shared.start()
     session.open(.launch)
+    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3) {
+      let gone = Leftovers.sweep(Leftovers.folder)
+      if gone > 0 { journal("cache: removed \(gone) unfinished translations of a speech model") }
+    }
   }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     if item.action == #selector(closeGlide) { item.title = Shortcut.quitTitle }
@@ -65,10 +70,34 @@ final class Glide: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   private func stage() {
     let companion = session.make()
     signal(SIGUSR1, SIG_IGN)
+    // Tests: say in the log when the windows could not react for a moment.
+    if ProcessInfo.processInfo.environment["GLIDE_STALLS"] != nil {
+      Thread.detachNewThread {
+        while true {
+          let asked = Date(), back = DispatchSemaphore(value: 0)
+          DispatchQueue.main.async { back.signal() }
+          back.wait()
+          let ms = Int(Date().timeIntervalSince(asked) * 1000)
+          if ms > 40 { journal("stall: \(ms) ms") }
+          usleep(5000)
+        }
+      }
+    }
     let press = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
     press.setEventHandler { [weak self] in self?.call(.tap) }
     press.resume()
-    signals = [press]
+    // SIGUSR2: the key goes down and is held; the next one lets it go.
+    signal(SIGUSR2, SIG_IGN)
+    let held = DispatchSource.makeSignalSource(signal: SIGUSR2, queue: .main)
+    var down = false
+    held.setEventHandler { [weak self] in
+      down.toggle()
+      guard down else { self?.call(.holdEnded); return }
+      self?.session.current?.near(true)
+      DispatchQueue.main.asyncAfter(deadline: .now() + TapReader.limit) { self?.call(.holdBegan) }
+    }
+    held.resume()
+    signals = [press, held]
     companion.start(.launch)
     DispatchQueue.global().async { [weak self] in
       while let line = readLine() {

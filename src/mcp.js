@@ -26,7 +26,7 @@ const TOOLS = [
   {
     name: "start",
     title: "Start using the Mac with Glide",
-    description: "Begin a task on the user's real Mac screen with Glide: returns a picture of the screen and the commands you can use. The user sees a yellow pointer and their real mouse and keyboard are used, so start only when they asked for something to be done in their apps. Go on with act.",
+    description: "Begin a task on the user's real Mac screen with Glide: returns a picture of the screen and the commands you can use. The user sees Glide's pointer and their real mouse and keyboard are used, so start only when they asked for something to be done in their apps. Go on with act.",
     inputSchema: {
       type: "object",
       properties: { task: { type: "string", description: "What the user asked for, in their own words. Buttons such as Send or Delete need their OK on screen unless these words ask for it, so add nothing they did not say." } },
@@ -181,7 +181,7 @@ function createGlideTools({
     const capture = { fps: 12, maxEdge: 1280, quality: 0.6, textDelayUs: 250, displays: "all", agentCursor: true };
     marks?.stop();
     marks = null;
-    const desk = new Desk({ helperPath });
+    const desk = new Desk({ helperPath, privateApps: require("./host").keptPrivate() });
     const refuse = (message) => { desk.stop(); lock.free(); return problem(message); };
     try { await desk.start(capture); } catch (error) {
       return refuse(error.code === "screen_recording" || /Screen Recording/.test(error.message) ? whereToAllow("Screen Recording") : `Glide could not start: ${error.message}`);
@@ -194,7 +194,7 @@ function createGlideTools({
       model: createChatModel(state),
       // Nobody but the user can say yes to a risky click their words did not ask for.
       judge: wordsJudge,
-      options: { maxSeconds: 3600, maxReplies: 400, replyTimeoutMs: LONG_MS, stallMs: LONG_MS, askMs: 0, imagesKept: 1, exchangesKept: 1, extraRules: RULES, capture, ...options },
+      options: { maxSeconds: 3600, maxReplies: 400, replyTimeoutMs: LONG_MS, stallMs: LONG_MS, askMs: 0, extraRules: RULES, capture, ...options },
     });
     desk.on("user", (event) => { if (!event?.own) state.inputs.push({ kind: event?.kind, at: Date.now() }); });
     state.finished = state.session.run({ task: wanted })
@@ -226,7 +226,7 @@ function createGlideTools({
     const onlyAllowed = clicks.length === 1 && clicks[0].kind === "click" && Date.now() - clicks[0].at < ALLOW_CLICK_MS;
     await settled(state);
     if (state.result) return ending(state);
-    if (String(added || "").trim()) session.steering?.push(String(added).trim().slice(0, 2000));
+    if (String(added || "").trim()) session.said.push(String(added).trim().slice(0, 2000));
     if (state.request !== shown && !onlyAllowed) {
       return show(state, ["These commands were NOT run: the user used the Mac after your last picture. Plan again from this one."]);
     }

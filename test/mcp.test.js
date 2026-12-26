@@ -61,14 +61,14 @@ test("a task from start to done: picture out, commands in", async () => {
   const { tools, desks, lockFile } = world();
   const first = await tools.call("start", { task: "Write hello in Notes" });
   assert.equal(first.isError, undefined);
-  assert.match(words(first), /Task: Write hello in Notes/);
-  assert.match(words(first), /click \[X,Y\]/);
+  assert.match(words(first), /New task: "Write hello in Notes"/);
+  assert.match(words(first), /click X,Y/);
   assert.deepEqual(first.content.find((part) => part.type === "image"), { type: "image", data: Buffer.from("picture").toString("base64"), mimeType: "image/jpeg" });
   assert.ok(fs.existsSync(lockFile));
 
   const second = await tools.call("act", { commands: "open Notes\nclick 100,50\ntext hello\nlook" });
   assert.match(words(second), /3 commands/);
-  assert.doesNotMatch(words(second), /click \[X,Y\]/, "the commands are explained once");
+  assert.doesNotMatch(words(second), /click X,Y/, "the commands are explained once");
   const desk = desks[0];
   assert.ok(desk.ops().includes("open"));
   const at = desk.requests.find((request) => request.op === "click" || request.op === "move");

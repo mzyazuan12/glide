@@ -34,10 +34,15 @@ struct Beside {
 
   // `size`: what is drawn, hanging down and to the right from its tip. `cursor`: how large the user
   // has made the mouse pointer in System Settings, 1 to 4.
-  mutating func tip(mouse: CGPoint, size: CGSize, screen: CGRect, cursor: CGFloat = 1) -> CGPoint {
+  // `near`: where it is now, for somebody who runs to the nearer side and never through your mouse.
+  mutating func tip(mouse: CGPoint, size: CGSize, screen: CGRect, cursor: CGFloat = 1, near: CGFloat? = nil) -> CGPoint {
     let across = 12 * cursor + Beside.gap, down = 15 * cursor + Beside.gap, slack: CGFloat = 20
     // It changes sides at the edge and comes back a little later, so it never flickers between the two.
-    left = mouse.x + across + size.width + (left ? slack : 0) > screen.maxX - 4
+    let tight = mouse.x + across + size.width + (left && near == nil ? slack : 0) > screen.maxX - 4
+    if let near {
+      if near < mouse.x - 26 { left = true } else if near > mouse.x + 26 { left = false }
+      if tight { left = true } else if mouse.x - Beside.gap - 3 - size.width < screen.minX + 2 { left = false }
+    } else { left = tight }
     above = mouse.y - down - size.height - (above ? slack : 0) < screen.minY + 4
     let x = left ? mouse.x - Beside.gap - 3 - size.width : mouse.x + across
     let y = above ? mouse.y + Beside.gap + 3 + size.height : mouse.y - down
@@ -78,8 +83,9 @@ struct Flight {
 
 // Whether the pointer beside the mouse should be out of sight.
 enum Veil {
-  static func hides(cursorShown: Bool, fullScreen: Bool, playing: Bool, still: Double) -> Bool {
-    if !cursorShown { return true }
-    return fullScreen && (playing || still > 2.5) // a film, a game, a talk
+  // It belongs beside the mouse in every app, also in full screen, also while somebody types.
+  // Only a film or a game that has the whole display to itself is left alone, while the mouse rests.
+  static func hides(fullScreen: Bool, playing: Bool, still: Double) -> Bool {
+    fullScreen && playing && still > 3
   }
 }

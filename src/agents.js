@@ -20,14 +20,16 @@ const readline = require("node:readline");
 const { version } = require("../package.json");
 
 const ROLE = "You operate a Mac for the person who uses it. The first message holds the rules and the task. For a plain text question answer directly. For computer control use only the commands the first message describes, one per line. Use no tools of your own.";
-const START_MS = 20000;
-const END_MS = 4000; // a cut-off answer has this long to end
+const START_MS = 20000; // from its start until it takes a question
+const GREET_MS = 4000;  // a question waits so long at most for the greeting before it
+const END_MS = 4000;    // a cut-off answer has this long to end
+const HALF_FULL = 0.5;
 
 // models: the first one is used unless the user picks another.
 const AGENTS = {
   "claude-code": { name: "Claude Code", bins: ["claude"], models: ["haiku", "sonnet", "opus"], signIn: "Open Terminal, type claude and sign in there.", connect: claudeCode },
   codex: {
-    hello: true, // its first answer in a conversation takes four seconds, the next ones one
+    hello: true, // it starts for two seconds, and its first answer in a conversation is slower than the next ones
     name: "Codex", bins: ["codex"], models: ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"], signIn: "Open Codex or ChatGPT and sign in there.", connect: codex,
     more: ["/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin", "/Applications/Codex.app/Contents/Resources"],
     // The first Codex, written for Node, cannot be driven like this.
@@ -74,6 +76,7 @@ const findAgents = (options) => Object.keys(AGENTS).filter((id) => findAgent(id,
 const problem = (message, extra = {}) => Object.assign(new Error(message), extra);
 const signedOut = (agent) => problem(`${agent.name} isn't signed in. ${agent.signIn}`, { status: 401 });
 const usedUp = (agent, detail = "") => problem(`${agent.name} says its limit is reached for now.${detail ? ` ${detail}` : ""}`, { status: 402 });
+const stuck = (agent, status) => problem(`${agent.name} does not get through${status ? ` (${status}${status === 429 ? ", too many questions at once" : ""})` : ""}.`, status ? { status } : {});
 const misbehaved = (agent, what) => problem(`${agent.name} tried to use a tool of its own (${what}), so Glide closed it.`, { status: 400 });
 
 // A program that is spoken to one JSON object per line.
@@ -113,10 +116,10 @@ function program(file, args, { env = {}, onMessage, onClose }) {
 // JSON-RPC on top of it. onRequest answers what the tool asks of Glide.
 function calls({ onNotice, onRequest, onClose, ...options }, file, args) {
   const open = new Map();
-  let next = 0;
+  let next = 0, gone = null;
   const link = program(file, args, {
     ...options,
-    onClose(error) { for (const { reject } of open.values()) reject(error); open.clear(); onClose(error); },
+    onClose(error) { gone = error; for (const { reject } of open.values()) reject(error); open.clear(); onClose(error); },
     onMessage(message) {
       if (message.method && message.id != null) { link.post({ jsonrpc: "2.0", id: message.id, ...onRequest(message) }); return; }
       if (message.method) { onNotice(message.method, message.params || {}); return; }
@@ -128,27 +131,29 @@ function calls({ onNotice, onRequest, onClose, ...options }, file, args) {
   });
   return {
     ...link,
-    ask(method, params) { next += 1; const id = next; return new Promise((resolve, reject) => { open.set(id, { resolve, reject }); link.post({ jsonrpc: "2.0", id, method, params }); }); },
+    ask(method, params) { next += 1; const id = next; return new Promise((resolve, reject) => { if (gone) { reject(gone); return; } open.set(id, { resolve, reject }); link.post({ jsonrpc: "2.0", id, method, params }); }); },
     tell(method, params) { link.post({ jsonrpc: "2.0", method, ...(params ? { params } : {}) }); },
   };
 }
 
-// Each connector returns { ready, ask(parts, onText) -> Promise, cut(), close() }.
-// ask resolves when the answer is over, cut or not.
+// Each connector returns { ready, ask(parts, onText, onTrouble) -> Promise, cut(), close() }.
+// ask resolves when the answer is over, cut or not. onTrouble: its service did not answer, and
+// the tool now waits by itself before it tries once more, for half a minute at times.
 
 function claudeCode(agent, file, { model, effort, onClose }) {
   let turn = null;
   let count = 0;
-  let trouble = null;
+  let trouble = null, gone = null;
   const link = program(file, [
     "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
     "--model", model, "--effort", effort, "--system-prompt", ROLE,
     "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence",
   ], {
     env: agent.env,
-    onClose(error) { turn?.reject(error); turn = null; onClose(error); },
+    onClose(error) { gone = error; turn?.reject(error); turn = null; onClose(error); },
     onMessage(message) {
       if (message.type === "stream_event" && message.event?.type === "content_block_delta" && message.event.delta?.type === "text_delta") turn?.onText(message.event.delta.text);
+      else if (message.type === "system" && message.subtype === "api_retry") turn?.onTrouble(stuck(agent, message.error_status));
       else if (message.type === "assistant" && message.error) {
         const said = (message.message?.content || []).map((part) => part.text || "").join(" ").trim();
         trouble = message.error === "authentication_failed" ? signedOut(agent) : ["rate_limit", "billing_error"].includes(message.error) ? usedUp(agent, said.slice(0, 160)) : problem(`${agent.name}: ${said.slice(0, 200) || message.error}`);
@@ -163,18 +168,23 @@ function claudeCode(agent, file, { model, effort, onClose }) {
   });
   return {
     ready: Promise.resolve(),
-    ask(parts, onText) {
+    ask(parts, onText, onTrouble = () => {}) {
       const content = parts.map((part) => (part.text != null ? { type: "text", text: part.text } : { type: "image", source: { type: "base64", media_type: part.mime, data: part.data } }));
-      return new Promise((resolve, reject) => { turn = { resolve, reject, onText, wasCut: false }; link.post({ type: "user", message: { role: "user", content } }); });
+      return new Promise((resolve, reject) => { if (gone) { reject(gone); return; } turn = { resolve, reject, onText, onTrouble, wasCut: false }; link.post({ type: "user", message: { role: "user", content } }); });
     },
     cut() { if (!turn) return; turn.wasCut = true; count += 1; link.post({ type: "control_request", request_id: `cut${count}`, request: { subtype: "interrupt" } }); },
     close: link.close,
   };
 }
 
+// The account's limit for one minute, which all programs on it share. Codex calls that "Reconnecting" too.
+const tooMany = (error) => /"httpStatusCode":429\b|"rateLimitExceeded"|\b429 Too Many/i.test(JSON.stringify(error || ""));
+
+// An older or newer Codex passes over the names it does not know.
+const CODEX_OFF = ["shell_tool", "unified_exec", "apps", "plugins", "hooks", "memories", "multi_agent", "goals", "image_generation", "view_image", "browser_use", "in_app_browser", "computer_use", "sleep_tool", "tool_suggest", "model_catalog_in_context", "workspace_dependencies", "skill_mcp_dependency_install"];
 function codex(agent, file, { model, effort, onClose }) {
   let turn = null;
-  let threadId = "", begin = null;
+  let threadId = "", begin = null, short = false, full = 0;
   const over = (error) => { const ended = turn; turn = null; if (error) ended?.reject(error); else ended?.resolve(); };
   const link = calls({
     env: agent.env,
@@ -183,6 +193,12 @@ function codex(agent, file, { model, effort, onClose }) {
     onNotice(method, params) {
       if (!turn || (params.threadId && params.threadId !== threadId)) return;
       if (method === "item/agentMessage/delta") turn.onText(params.delta);
+      // Its connection broke. It would send the whole conversation again, with every picture:
+      // ten to thirty seconds. A fresh one has the rules, a few words and the newest picture to send.
+      else if (method === "error" && params.willRetry) { const mine = turn; full = 1; mine.wasCut = true; if (mine.id) stop(mine); over(tooMany(params.error) ? problem(`${agent.name}: too many requests in this minute`, { status: 429 }) : problem(`${agent.name}: the connection broke`)); }
+      // A long conversation is shortened by the tool itself. The rules stood at its beginning.
+      else if (method === "thread/tokenUsage/updated") full = (params.tokenUsage?.last?.totalTokens || 0) / (params.tokenUsage?.modelContextWindow || Infinity);
+      else if (/^item\//.test(method) && params.item?.type === "contextCompaction") short = true;
       else if (method === "item/started" && !["userMessage", "agentMessage", "reasoning"].includes(params.item?.type)) { over(misbehaved(agent, params.item?.type)); link.close(); }
       else if (method === "turn/completed") {
         const { status, error } = params.turn || {};
@@ -195,16 +211,19 @@ function codex(agent, file, { model, effort, onClose }) {
   const ready = (async () => {
     await link.ask("initialize", { clientInfo: { name: "glide", title: "Glide", version } });
     link.tell("initialized");
-    // The user's own connected services stay out of this.
+    // The user's own connected services, hooks and what it remembers of their projects stay out of this,
+    // and so do its tools and what it is told about them: that was more than half of every question.
     const servers = Object.keys((await link.ask("config/read", {}).catch(() => ({}))).config?.mcp_servers || {});
     begin = () => link.ask("thread/start", {
       model, ephemeral: true, sandbox: "read-only", approvalPolicy: "never", cwd: link.folder, baseInstructions: ROLE,
-      config: { web_search: "disabled", "features.shell_tool": false, "features.apps": false, "features.plugins": false, ...Object.fromEntries(servers.map((name) => [`mcp_servers.${name}.enabled`, false])) },
-    }).then(({ thread }) => { threadId = thread.id; });
+      config: { web_search: "disabled", "skills.include_instructions": false, include_permissions_instructions: false, include_apps_instructions: false, include_collaboration_mode_instructions: false, include_environment_context: false, ...Object.fromEntries(CODEX_OFF.map((name) => [`features.${name}`, false])), ...Object.fromEntries(servers.map((name) => [`mcp_servers.${name}.enabled`, false])) },
+    }).then(({ thread }) => { threadId = thread.id; short = false; full = 0; });
     await begin();
   })();
   return {
     ready,
+    full: () => full,
+    shortened() { const was = short; short = false; return was; },
     renew: () => ready.then(() => begin()), // a conversation that knows nothing of the last one, in the same program
     ask(parts, onText) {
       const input = parts.map((part) => (part.text != null ? { type: "text", text: part.text } : { type: "image", url: `data:${part.mime};base64,${part.data}` }));
@@ -278,60 +297,81 @@ function toParts(content) {
   }).filter(Boolean);
 }
 
-// The same face as createModel in model.js: stream() yields { text } pieces.
-function createAgentModel({ id, model = "", effort = "low", file = findAgent(id), agent = AGENTS[id] } = {}) {
+// The same face as createModel in model.js: stream() yields { text } pieces. A tool that does not get
+// through ends the answer at once: it would write it from its beginning later, and commands would run twice.
+function createAgentModel({ id, model = "", effort = "low", file = findAgent(id), agent = AGENTS[id], startMs = START_MS, greetMs = GREET_MS, endMs = END_MS } = {}) {
   if (!file) throw new Error(`${agent.name} isn't on this Mac.`);
   const chosen = model || agent.models[0];
-  let line = null; // the open tool: { link, used, system, ending }
+  let line = null; // the open tool: { link, used, system, ready, greeting, since, up, ending, gone }; system: the rules it has
 
-  function open() {
-    const mine = { used: false, system: "", ending: null, link: null, gone: null };
+  // greets: nobody waits yet, so a first answer is had now; the ones after it are quicker.
+  // system: the rules, which it reads then too.
+  function open(greets, system) {
+    const mine = { link: null, gone: null };
     mine.link = agent.connect(agent, file, { model: chosen, effort: effort || "low", onClose: (error) => { mine.gone = error; if (line === mine) line = null; } });
-    greet(mine, mine.link.ready);
+    start(mine, mine.link.ready, greets, system);
     return mine;
   }
 
-  // The slow first answer is had before there is a task.
-  function greet(mine, ready) {
-    mine.ready = agent.hello ? ready.then(() => mine.link.ask([{ text: "The first task comes next. Write only: look" }], () => {})) : ready;
+  // A new conversation. Greeted, its first word came after 1.35 s, not greeted after 1.7 (gpt-6.2-sol, medians of four).
+  function start(mine, ready, greets, system = "") {
+    mine.greeting = Boolean(greets && agent.hello);
+    Object.assign(mine, { used: false, system: "", ending: null, since: Date.now(), up: false });
+    const leave = () => mine.link.cut(); // it does not get through: the question tries for itself
+    mine.ready = ready.then(() => (mine.greeting && !mine.gone ? mine.link.ask([{ text: `${system}\n\nThe first task comes next. Write only: look`.trim() }], () => { mine.system = system; }, leave).catch((error) => { if (!mine.link.full?.()) throw error; }) : null)).then(() => { mine.up = true; mine.greeting = false; });
     mine.ready.catch(() => {}); // told by the first question
   }
+  // In the same program, once its last answer has ended.
+  function renew(mine, greets, system) { start(mine, Promise.resolve(mine.ending).then(() => (mine.gone ? null : mine.link.renew())), greets, system); }
 
-  // A task is over: the next one finds a fresh conversation that is warm already.
-  function rest() {
-    const mine = line;
-    if (!agent.hello || !mine?.used || !mine.link.renew) return;
-    mine.used = false;
-    mine.system = "";
-    greet(mine, Promise.resolve(mine.ending).then(() => mine.link.renew()));
-    mine.ending = null;
-  }
+  // The conversation is over: the next task finds a fresh one that is warm already.
+  function rest(system) { if (agent.hello && line?.used && line.link.renew) renew(line, true, system); }
 
   function dispose() { const mine = line; line = null; mine?.link.close(); }
+
+  // The tool, once it takes a question: it has started, and its last answer has ended. One that
+  // was closed on the way, because its answer did not end, is replaced. Null: nobody waits any more.
+  async function free(signal) {
+    for (;;) {
+      if (line && !line.up && Date.now() > line.since + startMs) dispose(); // it hangs since before anybody asked
+      const mine = line ||= open(false);
+      let timer, stop;
+      const hurry = mine.greeting && setTimeout(() => { mine.greeting = false; mine.link.cut(); }, greetMs); // the greeting itself hangs, or has not even begun
+      try {
+        await Promise.race([
+          Promise.all([mine.ending, Promise.race([
+            mine.ready,
+            new Promise((_, reject) => { timer = setTimeout(() => reject(problem(`${agent.name} did not start.`)), Math.max(0, mine.since + startMs - Date.now())); }),
+          ])]),
+          new Promise((resolve) => { stop = resolve; signal?.addEventListener?.("abort", stop, { once: true }); if (signal?.aborted) resolve(); }),
+        ]);
+      } catch (error) {
+        if (line === mine) dispose(); else mine.link.close();
+        throw error;
+      } finally { clearTimeout(timer); clearTimeout(hurry); signal?.removeEventListener?.("abort", stop); }
+      if (signal?.aborted) return null;
+      if (!mine.gone) return mine;
+    }
+  }
 
   async function* stream({ messages, signal } = {}) {
     const system = messages.filter((message) => message.role === "system").map((message) => message.content).join("\n\n");
     const talk = messages.filter((message) => message.role !== "system");
-    // Every task begins with a tool that knows nothing of the last one.
-    if (line?.used && talk.length === 1) dispose();
-    if (!line) line = open();
-    const mine = line;
-    let timer;
-    try {
-      await Promise.race([
-        Promise.all([mine.ready, mine.ending]),
-        new Promise((_, reject) => { timer = setTimeout(() => reject(problem(`${agent.name} did not start.`)), START_MS); }),
-      ]);
-    } catch (error) {
-      if (line === mine) dispose(); else mine.link.close();
-      throw error;
-    } finally { clearTimeout(timer); }
-    if (signal?.aborted) return;
+    // A conversation that begins knows nothing of the last one.
+    if (line?.used && talk.length === 1) { if (line.link.renew) renew(line, false); else dispose(); }
+    let mine = await free(signal);
+    // The fuller a conversation, the slower each answer, and at the end the tool shortens
+    // it in its own way. A fresh one is told the rules and what happened so far.
+    if (mine?.link.full?.() >= HALF_FULL) { renew(mine, false); mine = await free(signal); }
+    if (!mine) return;
     const parts = [];
-    if (system !== mine.system) parts.push({ text: `${mine.system ? "The rules and the task have changed. These replace the earlier ones:\n\n" : ""}${system}` });
+    if (mine.link.shortened?.()) mine.system = "";
+    if (system !== mine.system) parts.push({ text: `${mine.system ? "The rules have changed. These replace the earlier ones:\n\n" : ""}${system}` });
     // Opened again in the middle of a task: tell it what happened so far.
     if (!mine.used) for (const message of talk.slice(0, -1)) parts.push(...toParts(message.content).filter((part) => part.text).map((part) => ({ text: message.role === "assistant" ? `You wrote:\n${part.text}` : part.text })));
     parts.push(...toParts(talk.at(-1).content));
+    // The tool sets the pieces end to end: "rename it to passport" and "Picture 1" became "passportPicture 1".
+    for (const part of parts) if (part.text) part.text = `${part.text.trimEnd()}\n\n`;
     mine.used = true;
     mine.system = system;
 
@@ -339,12 +379,12 @@ function createAgentModel({ id, model = "", effort = "low", file = findAgent(id)
     let wake = () => {};
     let over = false;
     let failure = null;
-    const answer = mine.link.ask(parts, (text) => { pieces.push(text); wake(); }).catch((error) => { failure = error; }).then(() => { over = true; wake(); });
+    const answer = mine.link.ask(parts, (text) => { pieces.push({ text }); wake(); }, (trouble) => { pieces.push({ trouble }); wake(); }).catch((error) => { failure = error; }).then(() => { over = true; wake(); });
     const onAbort = () => wake();
     signal?.addEventListener?.("abort", onAbort, { once: true });
     try {
       for (;;) {
-        while (pieces.length) { if (signal?.aborted) return; yield { text: pieces.shift() }; }
+        while (pieces.length) { if (signal?.aborted) return; const { text, trouble } = pieces.shift(); if (trouble) throw trouble; yield { text }; }
         if (signal?.aborted) return;
         if (over) { if (failure) throw failure; return; }
         await new Promise((resolve) => { wake = resolve; if (pieces.length || over || signal?.aborted) resolve(); });
@@ -355,16 +395,16 @@ function createAgentModel({ id, model = "", effort = "low", file = findAgent(id)
         // Nobody reads the rest. The next question waits until it has ended.
         mine.link.cut();
         let late;
-        mine.ending = Promise.race([answer, new Promise((resolve) => { late = setTimeout(() => { mine.link.close(); resolve(); }, END_MS); })]).finally(() => clearTimeout(late));
+        mine.ending = Promise.race([answer, new Promise((resolve) => { late = setTimeout(() => { mine.link.close(); resolve(); }, endMs); })]).finally(() => clearTimeout(late));
       }
     }
   }
 
   return {
-    stream, dispose, rest, provider: id, model: chosen, early: Boolean(agent.hello),
-    checksWords: true,     // see safety.js: no second model call for risky clicks
+    stream, dispose, rest, keeps: true, provider: id, model: chosen, pace: [], early: Boolean(agent.hello),
     replyTimeoutMs: 30000, // the first answer includes starting the tool
-    async warm() { if (line?.used) dispose(); if (!line) line = open(); },
+    apart: () => createAgentModel({ id, model, effort, file, agent }), // a second conversation that this one knows nothing of
+    async warm({ greets = true, system = "" } = {}) { line ||= open(greets, system); },
   };
 }
 

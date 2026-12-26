@@ -15,6 +15,7 @@ final class Captions {
   private var page: NSScrollView?
   private(set) var visible = false
   var speaking: () -> Bool = { false } // it stays while its words are being said
+  var avoid: () -> CGRect = { .zero }  // the bar of voice mode
   static let side: CGFloat = 26, edge: CGFloat = 17, under: CGFloat = 40
 
   init() {
@@ -95,6 +96,8 @@ final class Captions {
     fit = min(screen.width * 0.6, size * 31)
     let width = fit + 2 * Captions.side + 8, height = step * CGFloat(CaptionPace.shown) + 2 * Captions.edge + Captions.under
     area = CGRect(x: (screen.midX - width / 2).rounded(), y: (screen.minY + max(24, screen.height * 0.105) - Captions.under).rounded(), width: width.rounded(), height: height.rounded())
+    let other = avoid()
+    if area.insetBy(dx: Captions.side, dy: 0).intersects(other) { area.origin.y = min(screen.maxY - height, other.maxY + 12 - Captions.under) }
     var frame = area
     if testing != nil { frame.origin.x = 2 - frame.width }
     panel.setFrame(frame, display: false)

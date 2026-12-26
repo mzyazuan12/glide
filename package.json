@@ -9,7 +9,7 @@
   "os": ["darwin"],
   "scripts": {
     "build": "./build.sh",
-    "test": "node --test test/*.test.js"
+    "test": "node --import ./test/tidy.js --test test/*.test.js"
   },
   "files": ["src", "native", "build.sh", "install.sh", "README.md", "LICENSE"]
 }

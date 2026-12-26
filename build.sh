@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Builds Glide (macOS 13+, Apple silicon or Intel). Needs the Xcode Command Line Tools.
 #   bin/livedesk   the helper: sees the screen, moves the mouse, types
-#   bin/player     the game player, started only while a game is played
 #   Glide.app      the app, with everything it needs inside except Node
 #
 #   ./build.sh release   also makes dist/Glide.zip, with Node inside, to give to others
@@ -35,25 +34,21 @@ seal "$work/livedesk" dev.glide.livedesk
 mv -f "$work/livedesk" "$root/bin/livedesk"
 echo "built bin/livedesk"
 
-# The game player: a program of its own, started only while a game is played.
-xcrun clang -mmacosx-version-min="$minimum" -fobjc-arc -fmodules -O2 -Wall \
-  "$root/native/player.m" \
-  -framework Accelerate -framework AppKit -framework CoreML -framework CoreMedia -framework CoreVideo -framework QuartzCore \
-  -framework CoreGraphics -framework Foundation -weak_framework ScreenCaptureKit \
-  -o "$work/player"
-seal "$work/player" dev.glide.player
-mv -f "$work/player" "$root/bin/player"
-rm -rf "$root/bin/runner-sight.mlmodelc"
-cp -R "$root/native/runner-sight.mlmodelc" "$root/bin/runner-sight.mlmodelc"
-echo "built bin/player"
-
 # The app. Its new speech recogniser needs macOS 26; an Xcode older than that
 # does not know it yet, so its description is added from native/speech26.swiftinterface.
 sdk="$(xcrun --sdk macosx --show-sdk-path)"
 sdk_version="$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1)"
 system="$(sw_vers -productVersion | cut -d. -f1)"
 arch="$(uname -m)"
-swift=(xcrun swiftc -O -swift-version 5 -target "$arch-apple-macos$minimum" "$root"/native/app/*.swift)
+# The pointers and the icon of the ready-made app are not in this repository. With them in
+# looks/ (or in the folder GLIDE_LOOKS names) they are built in; without them the pointer is
+# the flat arrow of native/plain.
+looks="${GLIDE_LOOKS:-$root/looks}"
+sources=("$root"/native/app/*.swift)
+if [ -d "$looks/app" ]; then sources+=("$looks"/app/*.swift -D LOOKS); figures="$looks/figures" icon="$looks/Glide.icns"
+elif [ "${1:-}" = release ]; then echo "A release needs the looks of the ready-made app in $looks." >&2; exit 1
+else sources+=("$root"/native/plain/*.swift); figures="$root/native/plain" icon="$root/native/Glide.icns"; fi
+swift=(xcrun swiftc -O -swift-version 5 -target "$arch-apple-macos$minimum" "${sources[@]}")
 built=""
 if [ "$sdk_version" -ge 26 ]; then
   "${swift[@]}" -D SPEECH26 -o "$work/Glide" && built=1
@@ -80,11 +75,31 @@ engine="$app/Resources/engine"
 mkdir -p "$app/MacOS" "$engine/bin"
 mv "$work/Glide" "$app/MacOS/Glide"
 cp "$root/native/Glide-Info.plist" "$app/Info.plist"
+# Two builds of one version can be told apart by the commit they were made from.
+build=$(git -C "$root" rev-list --count HEAD 2>/dev/null) && /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build" "$app/Info.plist"
 cp -R "$root/src" "$engine/src"
 cp "$root/package.json" "$root/LICENSE" "$engine/"
-cp "$root/bin/livedesk" "$root/bin/player" "$engine/bin/"
-cp -R "$root/bin/runner-sight.mlmodelc" "$engine/bin/runner-sight.mlmodelc"
-[ -f "$root/native/Glide.icns" ] && cp "$root/native/Glide.icns" "$app/Resources/Glide.icns"
+cp "$root/bin/livedesk" "$engine/bin/"
+cp "$icon" "$app/Resources/Glide.icns"
+# The figures: their models, and how they are drawn. Without Xcode's Metal compiler the
+# app compiles that itself when it first draws one.
+mkdir -p "$app/Resources/figures"
+cp "$figures"/*.fig "$app/Resources/figures/"
+shaders=("$figures/figures.metal")
+if [ -d "$looks/app" ]; then
+  # The drawn ones: all their poses in one picture, the plan of them, and two small stills.
+  cp "$looks"/figures/*.json "$looks"/figures/*.webp "$app/Resources/figures/"
+  shaders+=("$looks/figures/art.metal" "$looks/figures/glass.metal")
+fi
+if xcrun metal --version >/dev/null 2>&1; then
+  metal() { xcrun metal -std=macos-metal2.4 -mmacosx-version-min="$minimum" -O2 "$@"; }
+  metal "${shaders[@]}" -o "$app/Resources/figures/figures.metallib"
+  [ -d "$looks/app" ] && metal "$looks/figures/cobra.metal" -o "$app/Resources/figures/cobra.metallib"
+elif [ -d "$looks/app" ]; then
+  echo "the looks need Xcode's Metal compiler" >&2; exit 1
+else
+  cp "$figures/figures.metal" "$app/Resources/figures/"
+fi
 sign() {
   seal "$1" dev.glide.app
 }

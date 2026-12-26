@@ -8,7 +8,7 @@ import Foundation
 struct TapReader {
   enum Event { case down, up, other } // the key itself; anything else on the keyboard or the mouse
   enum Act: Equatable { case tap, holdBegan, holdEnded, holdCancelled }
-  static let limit = 0.3, pause = 0.36 // seconds
+  static let limit = 0.24, pause = 0.36 // seconds
   private enum State: Equatable { case idle, down(Double), held, spoiled, once(Double) }
 
   let taps: Int // 1, or 2 for a double tap

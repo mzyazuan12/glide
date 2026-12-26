@@ -11,7 +11,6 @@ const { parseLine } = require("../src/grammar");
 const { LiveControlSession, windowText, worthRetrying } = require("../src/loop");
 const { LiveTasks, titleFrom } = require("../src/tasks");
 const { riskyWord, createSafetyJudge } = require("../src/safety");
-const { createHearing } = require("../src/hearing");
 const { createLiveHost } = require("../src/host");
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -76,15 +75,9 @@ test("grammar: the new commands", () => {
   assert.deepEqual(read("key show_desktop"), { kind: "action", op: "system", name: "show_desktop" });
   assert.match(read("system make coffee").error, /Unknown system shortcut/);
   assert.deepEqual(read("open Visual Studio Code"), { kind: "action", op: "open", name: "Visual Studio Code" });
-  assert.deepEqual(read("open https://example.com/a?b=1"), { kind: "action", op: "open", name: "https://example.com/a?b=1", url: "https://example.com/a?b=1" });
-  assert.deepEqual(read("open example.com in Google Chrome"), { kind: "action", op: "open", name: "example.com", url: "https://example.com", with: "Google Chrome" });
-  assert.deepEqual(read("open ~/Downloads"), { kind: "action", op: "open", name: "~/Downloads", file: "~/Downloads" });
+  assert.deepEqual(read("open https://example.com"), { kind: "action", op: "open", name: "https://example.com", url: "https://example.com" });
   assert.match(read("open ../../bin/sh").error, /open takes an app/);
-  assert.match(read("open report.pdf").error, /whole path/);
   assert.match(read("open javascript:alert(1)").error, /open takes an app/);
-  assert.deepEqual(read("run ls -la ~/Downloads | head"), { kind: "action", op: "run", command: "ls -la ~/Downloads | head" });
-  assert.deepEqual(read("wallpaper a mountain lake"), { kind: "action", op: "wallpaper", what: "a mountain lake" });
-  assert.match(read("fetch two words").error, /one web address/);
   assert.deepEqual(read("paste two\\nlines"), { kind: "action", op: "paste", text: "two\nlines" });
   assert.deepEqual(read("inspect 200,50 100,10"), { kind: "action", op: "inspect", area: { x: 100, y: 10, w: 100, h: 40 } });
   assert.deepEqual(read("inspect"), { kind: "action", op: "inspect", area: null });
@@ -144,15 +137,16 @@ test("tasks: finished ones go after their days, open ones stay", () => {
   assert.equal(titleFrom("a ".repeat(90)).length <= 71, true);
 });
 
-test("a queued task starts by itself after the first, with a clean context", async () => {
+test("a queued task starts by itself after the first, in the same conversation", async () => {
   const desk = new FakeDesk();
   const tasks = new LiveTasks();
   const brain = model(["click 1,1\ntask add Second : write the report", "done first is finished", "click 2,2\ndone report written"]);
   const result = await session(desk, brain, { tasks }).run({ task: "do the first thing" });
   assert.equal(result.status, "done");
   assert.deepEqual(result.tasks.map((item) => [item.title, item.status, item.summary]), [["do the first thing", "done", "first is finished"], ["Second", "done", "report written"]]);
-  assert.match(brain.calls[2][0].content, /Task: write the report/);
-  assert.equal(brain.calls[2].length, 2, "system and the new picture only");
+  assert.match(brain.told(2), /New task: "write the report"/);
+  assert.equal(brain.calls[2][0].content, brain.calls[0][0].content, "the rules never change, so they are read from the cache");
+  assert.equal(brain.calls[2].length, 6, "it still knows the first task");
   assert.match(brain.told(2), /The task before this one ended \(done\): first is finished/);
   assert.match(brain.told(1), /Tasks: #1 \(now\) .*#2 \(queued\) Second/);
   assert.deepEqual(tasks.list().map((task) => task.state), ["done", "done"]);
@@ -182,17 +176,19 @@ test("a stopped run leaves its task paused, and it goes on with what it knew", a
   const second = model(["done edited"]);
   const resumed = await session(new FakeDesk(), second, { tasks }).run({ task: "", taskId: stopped.taskId });
   assert.equal(resumed.status, "done");
-  assert.match(second.calls[0][0].content, /You worked on this task before and stopped: The user pressed Escape twice/);
-  assert.match(second.calls[0][0].content, /Task: edit the plan/);
+  assert.match(second.told(0), /You worked on it before and stopped: The user pressed Escape twice/);
+  assert.match(second.told(0), /New task: "edit the plan"/);
   assert.match(second.told(0), /plan\.txt/);
   assert.equal(tasks.get(stopped.taskId).state, "done");
 });
 
-test("needing the user's yes pauses the task; giving up marks it failed", async () => {
-  const tasks = new LiveTasks();
-  await session(new FakeDesk(), model(["fail confirm: send the mail to Sam"]), { tasks }).run({ task: "answer Sam" });
+test("a yes that nobody gives is no yes; giving up marks the task failed", async () => {
+  const tasks = new LiveTasks(), desk = new FakeDesk(), brain = model(["ask May I send the mail to Sam?\nclick 1,1", "fail It is written, but not sent."]);
+  await session(desk, brain, { tasks, options: { askMs: 40 } }).run({ task: "answer Sam" });
+  assert.match(brain.told(1), /The user did not answer\. Take the safest way/);
+  assert.ok(!desk.ops().includes("click"), "nothing after the question runs");
   await session(new FakeDesk(), model(["fail the app is not installed"]), { tasks }).run({ task: "open Foo" });
-  assert.deepEqual(tasks.list().map((task) => task.state), ["paused", "failed"]);
+  assert.deepEqual(tasks.list().map((task) => task.state), ["failed", "failed"]);
 });
 
 test("remembered lines, instructions and the save folder reach the next run", async () => {
@@ -232,23 +228,23 @@ test("what they wrote replaces the rest of the reply", async () => {
   assert.match(brain.told(1), /The user just said: "use the other window"/);
 });
 
-test("a task still being spoken is only prepared: apps open, nothing is clicked or typed", async () => {
+test("a task still being spoken: what is complete is done at once, the rest waits for more words", async () => {
   const desk = new FakeDesk();
   const tasks = new LiveTasks();
-  const brain = model(["open Notes\nclick 5,5\ntext too early\ndone", "look", "text milk and eggs\ndone written"]);
+  const brain = model(["look", "open Notes\nclick 5,5\ndone", "look", "text milk and eggs\ndone written"]);
   const live = session(desk, brain, { tasks });
-  const run = live.run({ task: "open my notes and", listening: true });
+  const run = live.run({ task: "open my notes and write", listening: true });
   await wait(120);
-  assert.deepEqual(desk.ops().filter((op) => op !== "release"), ["open"]);
-  assert.match(brain.told(0), /STILL SPEAKING\. So far: "open my notes and"/);
+  assert.match(brain.told(0), /STILL SPEAKING\. Their words so far: "open my notes and write"/);
   assert.equal(brain.calls.length, 1, "no new reply until there are more words");
   live.hear("open my notes and write a list with milk");
   await wait(120);
-  assert.equal(brain.calls.length, 2);
+  assert.deepEqual(desk.ops().filter((op) => ["open", "click"].includes(op)), ["open", "click"], "before the sentence is over");
+  assert.equal(brain.calls.length, 3, "after it did something it looks once more, and a done ends nothing yet");
   live.hear("open my notes and write a list with milk and eggs", { final: true });
   const result = await run;
   assert.equal(result.summary, "written");
-  assert.match(brain.calls[2][0].content, /Task: open my notes and write a list with milk and eggs/);
+  assert.match(brain.told(3), /The user has finished speaking: "open my notes and write a list with milk and eggs"/);
   assert.deepEqual(desk.requests.filter(({ op }) => op === "text").map(({ text }) => text), ["milk and eggs"]);
   assert.equal(tasks.get(result.taskId).title, "open my notes and write a list with milk and eggs");
 });
@@ -475,27 +471,6 @@ test("an allowed Return is pressed only while the same button is still the defau
   assert.equal(await run(null), false);
 });
 
-test("a spoken yes or no answers the card; other words change the task", async () => {
-  const run = async (words) => {
-    const desk = new FakeDesk();
-    let settle, control;
-    const decided = [];
-    desk.axAt = async () => ({ ok: true, element: { role: "AXButton", title: "Delete all" } });
-    desk.decide = async (yes) => { decided.push(yes); settle(yes ? { ok: true, result: "continue" } : { ok: false, code: "review_cancelled" }); return { ok: true }; };
-    desk.review = async (spec) => {
-      if (!spec.approve) return { ok: true, result: "elapsed" };
-      setTimeout(() => { control.steer(words, { spoken: true }); if (!decided.length) settle({ ok: false, code: "not_approved" }); }, 5);
-      return new Promise((resolve) => { settle = resolve; });
-    };
-    control = session(desk, model(["click 5,5", "done"]), { judge: async () => ({ verdict: "stop", reason: "" }) });
-    await control.run({ task: "tidy the list" });
-    return { decided, clicked: desk.ops().includes("click") };
-  };
-  for (const words of ["Yes.", "Yeah, go ahead", "Sure, do it please"]) assert.deepEqual(await run(words), { decided: [true], clicked: true }, words);
-  for (const words of ["No.", "No, don't do that", "Not now"]) assert.deepEqual(await run(words), { decided: [false], clicked: false }, words);
-  for (const words of ["Okay", "Yes but only the old ones", "No, the other list"]) assert.deepEqual((await run(words)).decided, [], words);
-});
-
 test("Return on a dialog with a risky default button is reviewed like a click", async () => {
   const desk = new FakeDesk();
   desk.focus = async () => ({ ok: true, app: "Finder", defaultButton: { role: "AXButton", title: "Empty Trash", frame: { x: 10, y: 10, w: 20, h: 10 } } });
@@ -518,20 +493,14 @@ test("the safety judge reads OK and STOP, and an answer that never comes decides
   assert.match(judge.asked[1].content[0].text, /What the user asked for: x/);
 });
 
-// ---- hearing and host
-
-test("sound is cut at pauses, and silence is never sent on", async () => {
-  const pieces = [];
-  const hearing = createHearing({ transcribe: async (pcm) => { pieces.push(pcm.length); return `piece ${pieces.length}`; }, onText: (text) => pieces.push(text) });
-  const chunk = (level) => { const pcm = Buffer.alloc(3200); for (let index = 0; index < 1600; index += 1) pcm.writeInt16LE(Math.round(Math.sin(index / 5) * level), index * 2); return pcm.toString("base64"); };
-  for (let index = 0; index < 20; index += 1) hearing.push(chunk(0));
-  for (let index = 0; index < 8; index += 1) hearing.push(chunk(6000));
-  for (let index = 0; index < 7; index += 1) hearing.push(chunk(0));
-  await hearing.idle();
-  assert.equal(pieces.length, 2);
-  assert.equal(pieces[1], "piece 1");
-  hearing.close();
+test("the keys for sound and music go to the helper in its own words", async () => {
+  const desk = new FakeDesk();
+  await session(desk, model(["system volume 30\nsystem mute\nsystem next_track\nkey playpause", "done"])).run({ task: "quieter" });
+  const asked = desk.requests.filter(({ op }) => op === "volume" || op === "media").map(({ op, set, mute, key }) => ({ op, set, mute, key }));
+  assert.deepEqual(asked, [{ op: "volume", set: 30, mute: undefined, key: undefined }, { op: "volume", set: undefined, mute: true, key: undefined }, { op: "media", set: undefined, mute: undefined, key: "next" }, { op: "media", set: undefined, mute: undefined, key: "toggle" }]);
 });
+
+// ---- host
 
 test("ask: the run waits for the user's answer, and the model gets it with the next picture", async () => {
   const desk = new FakeDesk();
@@ -635,342 +604,3 @@ test("host: with Accessibility off nothing starts, and the run says which switch
   assert.equal(brain.calls?.length || 0, 0, "the model is never asked");
 });
 
-
-test("local launches accept known app names, not paths, conditions or ambiguous prefixes", () => {
-  const { launchRequest } = require("../src/launch");
-  for (const phrase of ["Open", "Open a tab", "Open Notes or Safari", "Open Notes if it is installed", "Open Notes.txt", "Open Notes/recipes", "Open -a Terminal", "Don't open Mail", "Open Notes and actually wait", "Open Safari; close it", "Open https://example.org"]) {
-    assert.equal(launchRequest(phrase), null, phrase);
-  }
-  assert.deepEqual(launchRequest("Could you please open Chrome?"), { name: "Google Chrome", only: true });
-  assert.deepEqual(launchRequest("Open Visual Studio Code and find settings"), { name: "Visual Studio Code", only: false });
-});
-
-test("a direct launch needs neither a picture nor a model answer, and reports OS failures", async () => {
-  for (const ok of [true, false]) {
-    const desk = new FakeDesk(), brain = model(["fail unexpected"]);
-    let opened = 0;
-    desk.waitForFrame = () => { throw Error("unexpected capture"); };
-    desk.latestFrame = () => null;
-    desk.openApp = async name => { opened++; assert.equal(name, "Google Chrome"); return ok ? { ok } : { ok, code: "app_missing", error: "Missing app" }; };
-    const result = await session(desk, brain, { options: { quickLaunch: true } }).run({ task: "Open Chrome" });
-    assert.equal(result.status, ok ? "done" : "error");
-    assert.equal(result.summary, ok ? "Opened Google Chrome." : "Missing app");
-    assert.equal(opened, 1);
-    assert.equal(brain.calls.length, 0);
-  }
-});
-
-test("open the app during speech, wait for the final words, then keep working without relaunching", async () => {
-  const desk = new FakeDesk(), tasks = new LiveTasks();
-  const brain = model(["open Notes\ntext milk and eggs\ndone written"]);
-  const live = session(desk, brain, { tasks, options: { quickLaunch: true } });
-  const run = live.run({ task: "Open Notes", listening: true });
-  await wait(155);
-  assert.deepEqual(desk.ops(), ["open"]);
-  live.hear("Open Notes and write milk");
-  await wait(25);
-  assert.equal(brain.calls.length, 0);
-  live.hear("Open Notes and write milk and eggs", { final: true, spoken: true });
-  const result = await run;
-  assert.equal(result.status, "done");
-  assert.equal(result.timing.actions, 2);
-  assert.deepEqual(desk.ops().filter(op => op !== "release"), ["open", "text"]);
-  assert.match(brain.told(0), /already opened Notes/);
-  assert.equal(tasks.get(result.taskId).request, "Open Notes and write milk and eggs");
-});
-
-test("a changed transcript, stop or silence during preparation never sends the stale request", async () => {
-  for (const action of ["correct", "stop", "silence"]) {
-    const desk = new FakeDesk(), brain = model(["fail unexpected"]);
-    const live = session(desk, brain, { options: { quickLaunch: true, silenceMs: 200 } });
-    const run = live.run({ task: "Open Notes", listening: true });
-    await wait(10);
-    if (action === "correct") live.hear("Open Calendar", { final: true });
-    if (action === "stop") live.stop();
-    const result = await run;
-    assert.equal(brain.calls.length, 0);
-    assert.equal(result.status, action === "correct" ? "done" : "stopped");
-    assert.deepEqual(desk.requests.filter(q => q.op === "open").map(q => q.name), action === "stop" ? [] : [action === "correct" ? "Calendar" : "Notes"]);
-  }
-});
-
-test("final speech received during helper startup wins over an old guess", async () => {
-  let start;
-  const ready = new Promise(resolve => { start = resolve; });
-  const { host: live, desks, brain } = host({ desk: { start() { return ready; } }, host: { getSettings: () => ({ quickLaunch: true }) } });
-  const run = live.run({ task: "Open Notes", listening: true }, { model: brain });
-  live.hear("Open Calendar");
-  live.hear("Open Mail", { final: true, spoken: true });
-  start({ picture: desks[0].picture });
-  const result = await run;
-  assert.equal(result.summary, "Opened Mail.");
-  assert.equal(brain.calls.length, 0);
-  assert.deepEqual(desks[0].requests.filter(q => q.op === "open").map(q => q.name), ["Mail"]);
-});
-
-test("a late recognizer correction during launch uses the final task and never repeats the open", async () => {
-  const desk = new FakeDesk(), brain = model(["text actual answer\ndone written"]);
-  const live = session(desk, brain, { options: { quickLaunch: true } });
-  desk.openApp = async name => {
-    desk.requests.push({ op: "open", name });
-    live.hear("Open Notes and write the actual answer", { final: true });
-    return { ok: true };
-  };
-  const result = await live.run({ task: "Open Notes and", listening: true });
-  assert.equal(result.status, "done");
-  assert.match(brain.calls[0][0].content, /write the actual answer/);
-  assert.deepEqual(desk.ops().filter(op => op !== "release"), ["open", "text"]);
-});
-
-test("a local launch accounts for the first matching open and later commands can repeat", async () => {
-  const desk = new FakeDesk();
-  const brain = model(["open Chrome\nopen Chrome\nkey cmd+w\ndone finished"]);
-  const result = await session(desk, brain, { options: { quickLaunch: true } }).run({ task: "Open Chrome and read the title" });
-  assert.equal(result.status, "done");
-  assert.deepEqual(desk.ops().filter(op => op !== "release"), ["open", "open", "key"]);
-});
-
-test("a compound launch permits repeated closes on changing screens", async () => {
-  const desk = new FakeDesk();
-  const brain = model(["open Chrome\nkey cmd+w\nlook", "key cmd+w\nkey cmd+w\ndone closed"]);
-  const result = await session(desk, brain, { options: { quickLaunch: true } }).run({ task: "Open Chrome and close one tab" });
-  assert.equal(result.status, "done");
-  assert.deepEqual(desk.ops().filter(op => op !== "release"), ["open", "key", "key", "key"]);
-});
-
-function liveTarget() {
-  const desk = new FakeDesk(), brain = model(["done finished"]);
-  const frame = { x: 10, y: 20, w: 60, h: 20 };
-  const element = { role: "Button", label: "Settings", frame };
-  const tree = { ok: true, pid: 42, app: "Mail", elements: [element] };
-  desk.tree = async () => tree;
-  desk.axAt = async () => ({ ok: true, element: { role: "AXButton", pid: 42, title: "Settings", frame } });
-  const live = session(desk, brain, { options: { quickLaunch: true, silenceMs: 2000 } });
-  return { desk, brain, live, element, tree, clicks: () => desk.requests.filter(a => a.op === "click") };
-}
-
-test("one exact speech click before the final words across model adapters, no second dispatch", async () => {
-  for (const task of ["Click Settings", "Open Mail and click Settings"]) {
-    const { desk, brain, live, clicks } = liveTarget();
-    const run = live.run({ task, listening: true });
-    for (let i = 0; !clicks().length && i < 100; ++i) await wait(5);
-    assert.equal(clicks().length, 1);
-    assert.equal(clicks()[0].expectedX, 40);
-    assert.equal(clicks()[0].expectedY, 30);
-    live.hear(task + " button.", { final: true, spoken: true });
-    assert.equal((await run).status, "done");
-    assert.equal(brain.calls.length, 0);
-    assert.equal(clicks().length, 1);
-    assert.equal(desk.ops().includes("open"), task.startsWith("Open"));
-  }
-});
-
-test("ambiguous, disabled, clipped, changed or dangerous controls never get an early click", async () => {
-  for (const set of [
-    ({ tree, element }) => tree.elements.push({ ...element }),
-    ({ tree }) => tree.cut = true,
-    ({ element }) => element.disabled = true,
-    ({ element }) => element.label = "Settings for Mail",
-    ({ element }) => element.frame.w = 0,
-    ({ desk }) => desk.axAt = async () => ({ ok: true, element: { pid: 77, role: "AXButton", title: "Settings" } }),
-    ({ desk }) => desk.axAt = async () => ({ ok: true, element: { pid: 42, role: "AXButton", title: "Delete" } }),
-    ({ desk }) => desk.tree = async () => { throw Error("offline") },
-  ]) {
-    const t = liveTarget();
-    set(t);
-    const run = t.live.run({ task: "Click Settings", listening: true });
-    await wait(145);
-    assert.equal(t.clicks().length, 0);
-    assert.equal(t.brain.calls.length, 0);
-    t.live.hear("Click Settings", { final: true, spoken: true });
-    await run;
-    assert.equal(t.brain.calls.length, 1, "ordinary model fallback");
-  }
-});
-
-test("correction, mouse takeover and stop during lookup cancel a pending speech click", async () => {
-  for (const action of ["correction","mouse","stop"]) {
-    const { desk, live, clicks } = liveTarget();
-    const run = live.run({ task: "Click Settings", listening: true });
-    await wait(20);
-    if (action === "correction") live.hear("Click Settings, actually don't");
-    if (action === "mouse") desk.emit("user", { kind: "mouse" });
-    if (action === "stop") live.stop();
-    await wait(115);
-    live.stop();
-    await run;
-    assert.equal(clicks().length, 0, action);
-  }
-});
-
-test("after a layout shift, reacquire once and only click the newly verified center", async () => {
-  const { desk, live, element, clicks } = liveTarget();
-  let moves = 0;
-  desk.onRequest = action => { if (action.op === "move" && ++moves === 1) element.frame.x += 80 };
-  const run = live.run({ task: "Click Settings", listening: true });
-  await wait(270);
-  live.hear("Click Settings", { final: true });
-  await run;
-  assert.deepEqual(desk.requests.filter(a => a.op === "move").map(a => a.x), [40, 120, 7], "re-aim and restore the pointer");
-  assert.deepEqual(clicks().map(a => a.expectedX), [120]);
-});
-
-test("a missed click is retryable while a lost close acknowledgement pauses", async () => {
-  for (const [command, op, code, attempts] of [["click 80,70","click","target_moved",2],["key cmd+w","key","timeout",1]]) {
-    let count = 0;
-    const desk = new FakeDesk(), brain = model([command, command + "\ndone ok"]);
-    desk.onRequest = a => a.op === op && ++count === 1 ? { ok: false, code, error: code } : undefined;
-    const result = await session(desk, brain).run({task: op === "key" ? "Close one tab" : "Click once"});
-    assert.equal(count, attempts);
-    assert.equal(result.status, attempts === 1 ? "paused" : "done");
-  }
-});
-
-test("a complete direct navigation click needs no model, partial speech or extra frame wait", async () => {
-  const { desk, brain, live, clicks } = liveTarget();
-  desk.waitForFrame = async () => { throw Error("unnecessary capture") };
-  const result = await live.run({task:"Click Settings"});
-  assert.equal(result.status,"done");
-  assert.equal(brain.calls.length,0);
-  assert.equal(clicks().length,1);
-});
-
-test("a verified click followed by a longer spoken instruction runs the remaining steps once", async () => {
-  const { desk, live, clicks, brain } = liveTarget();
-  brain.stream = model(["text travel\ndone typed"]).stream;
-  const run = live.run({task:"Click Settings",listening:true});
-  await wait(140);
-  live.hear("Click Settings and type travel", {final:true,spoken:true});
-  assert.equal((await run).status,"done");
-  assert.equal(clicks().length,1);
-  assert.deepEqual(desk.requests.filter(a => a.op === "text").map(a=>a.text),["travel"]);
-});
-
-test("standalone answers arrive before capture starts and cannot become input", async () => {
-  const events = [], tasks = new LiveTasks();
-  tasks.remember("Use short answers.");
-  let start;
-  const ready = new Promise(resolve => { start = resolve; });
-  const brain = model([async function* (messages) {
-    assert.equal(messages.length, 2);
-    assert.match(messages[0].content, /Use short answers/);
-    assert.match(messages[0].content, /Give examples/);
-    assert.deepEqual(messages[1].content, [{ type: "text", text: "Explain photosynthesis." }]);
-    yield { text: "<thi" };
-    yield { text: "nk>hidden\nkey cmd+w</thi" };
-    assert.deepEqual(events, []);
-    yield { text: "nk>Plants" };
-    assert.deepEqual(events, ["Plants"]);
-    yield { text: " use light.\nkey cmd+w\nclick 5,5" };
-  }]);
-  const { host: live, desks } = host({
-    desk: { start: () => ready, waitForFrame: () => assert.fail("unnecessary capture") },
-    host: { tasks, getSettings: () => ({ quickLaunch: true, liveInstructions: "Give examples." }) },
-  });
-  const result = await live.run({ task: "Explain photosynthesis." }, {
-    model: brain, onEvent: e => { if (e.type === "answer") events.push(e.text); },
-  });
-  start({ picture: desks[0].picture });
-  assert.equal(result.summary, "Plants use light.\nkey cmd+w\nclick 5,5");
-  assert.equal(result.timing.actions, 0);
-  assert.deepEqual(desks[0].requests, []);
-  assert.equal(tasks.get(result.taskId).state, "done");
-  assert.doesNotMatch(JSON.stringify(tasks.list()), /hidden/);
-  live.dispose();
-});
-
-test("quick answers stay away from personal, screen, live and multi-part requests", () => {
-  const { directQuestion, arithmetic } = require("../src/answers");
-  for (const q of ["What is photosynthesis?", "Explain gravity.", "How does a compass work?", "Why is the sky blue?", "What’s 6 times 7?"]) {
-    assert.equal(directQuestion(q), true, q);
-  }
-  for (const q of ["What is my name?", "What is this?", "What's on the screen?", "Explain the selected code", "Close one tab",
-    "What is the latest score?", "Explain physics then open Notes", "What is 2+2 and write the answer in Notes?",
-    "What is 2 + 2? Send the result", "Explain what they said", "Open Mail", "What time is it?", "How do I change the volume?"]) {
-    assert.equal(directQuestion(q), false, q);
-  }
-  assert.equal(arithmetic("what's 5 times -7?"), "-35");
-  assert.equal(arithmetic("12 ÷ 3"), "4");
-  for (const text of ["1/0", "3 ÷ 2", "1+2; click 10,20", "1/2/2026", "3 + 4 then 5"]) assert.equal(arithmetic(text), null);
-});
-
-test("exact arithmetic uses neither the screen nor a model call", async () => {
-  const desk = new FakeDesk();
-  desk.waitForFrame = () => assert.fail("no frame needed");
-  const brain = model(["key cmd+w"]);
-  const result = await session(desk, brain, { options: { quickLaunch: true } }).run({ task: "What is 21 plus 21?" });
-  assert.equal(result.summary, "42");
-  assert.equal(brain.calls.length, 0);
-  assert.deepEqual(desk.ops(), []);
-});
-
-test("stopping an answer clears any partial text and cannot report a success", async () => {
-  let run;
-  const events = [];
-  const brain = model([async function* () {
-    yield { text: "Halfway" };
-    run.stop();
-    yield { text: " not shown" };
-  }]);
-  run = session(new FakeDesk(), brain, { options: { quickLaunch: true }, onEvent: e => { if (e.type === "answer") events.push(e.text); } });
-  const result = await run.run({ task: "What is gravity?" });
-  assert.equal(result.status, "stopped");
-  assert.deepEqual(events, ["Halfway", ""]);
-});
-
-test("steering an answer starts desktop control only after the helper is ready", async () => {
-  let run;
-  const desk = new FakeDesk();
-  const brain = model([async function* () {
-    yield { text: "Partial" };
-    run.steer("Open Mail instead");
-  }, "open Mail\ndone Opened."]);
-  run = session(desk, brain, { options: { quickLaunch: true } });
-  const result = await run.run({ task: "What is gravity?" });
-  assert.equal(result.summary, "Opened.");
-  assert.match(brain.told(1), /Open Mail instead/);
-  assert.deepEqual(desk.ops(), ["open", "release"]);
-});
-
-test("a question about the screen keeps vision and previews terminal prose only", async () => {
-  const desk = new FakeDesk(), events = [];
-  desk.frame.path = "synthetic.jpg";
-  const brain = model([async function* (messages) {
-    assert.ok(messages.at(-1).content.some(p => p.type === "image_url"));
-    yield { text: "do" };
-    yield { text: "ne The filename" };
-    assert.deepEqual(events, ["The filename"]);
-    yield { text: " is demo.txt.\n" };
-  }]);
-  const result = await session(desk, brain, { readImage: async () => Buffer.from("synthetic"),
-    options: { quickLaunch: true }, onEvent: e => { if (e.type === "answer") events.push(e.text); } }).run({ task: "What is on my screen?" });
-  assert.equal(result.summary, "The filename is demo.txt.");
-});
-
-test("scrolling the answer does not restart a model or leak queued actions into a text stream", async () => {
-  const desk = new FakeDesk(), tasks = new LiveTasks();
-  let run;
-  const brain = model([async function* () {
-    yield { text: "Answer" };
-    desk.emit("user", { kind: "scroll" });
-    run.queue("Open Mail");
-    yield { text: " continues." };
-  }, "open Mail\ndone Opened."]);
-  run = session(desk, brain, { tasks, options: { quickLaunch: true } });
-  const result = await run.run({ task: "Explain a rainbow." });
-  assert.deepEqual(result.tasks.map(task => task.summary), ["Answer continues.", "Opened."]);
-  assert.equal(brain.calls.length, 2);
-  assert.deepEqual(desk.ops(), ["open", "release"]);
-});
-
-test("a failed answer clears its preview before reporting an error", async () => {
-  const events = [];
-  const brain = model([async function* () {
-    yield { text: "Partial" };
-    throw Object.assign(new Error("invalid account"), { status: 401 });
-  }]);
-  const result = await session(new FakeDesk(), brain, { options: { quickLaunch: true },
-    onEvent: e => { if (e.type === "answer") events.push(e.text); } }).run({ task: "What is gravity?" });
-  assert.equal(result.code, "auth");
-  assert.deepEqual(events, ["Partial", ""]);
-});

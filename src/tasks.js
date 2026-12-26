@@ -16,6 +16,7 @@ const LIMITS = Object.freeze({
   notesPerTask: 20,
   noteCharacters: 300,
   logPerTask: 40,
+  didPerTask: 150,
   preferences: 30,
   preferenceCharacters: 4000,
 });
@@ -101,11 +102,11 @@ class LiveTasks {
     return this.data.tasks.filter((task) => !wanted || wanted.has(task.state));
   }
 
-  create({ request, title = "", state = "queued" }) {
+  create({ request, title = "", state = "queued", by = "" }) {
     const at = this.now();
     const task = {
       id: this.data.nextId++, title: line(title, 120) || titleFrom(request), request: String(request || "").trim().slice(0, 4000),
-      state, reason: "", summary: "", created: at, changed: at, notes: [], log: [],
+      state, reason: "", summary: "", created: at, changed: at, notes: [], log: [], ...(by ? { by } : {}), // "model": not the words of the user
     };
     this.data.tasks.push(task);
     this.#trim();
@@ -120,6 +121,7 @@ class LiveTasks {
     const task = this.get(id);
     if (!task) return null;
     if (state === "active") for (const other of this.data.tasks) if (other !== task && other.state === "active") { other.state = "queued"; other.changed = this.now(); }
+    if (state === "active") task.begun = this.now();
     task.state = state;
     task.reason = line(reason, 400);
     task.ended = line(ended, 40);
@@ -194,6 +196,24 @@ class LiveTasks {
     this.#save();
   }
 
+  // ---- what can be undone
+
+  // One step that changed something.
+  did(id, text) {
+    const task = this.get(id);
+    if (!task) return;
+    task.did = [...(task.did || []), line(text, 200)].slice(-LIMITS.didPerTask);
+    this.#save();
+  }
+
+  // The last task that ran, when its steps can still be taken back.
+  undoable() {
+    const last = this.data.tasks.filter((task) => task.begun && task.state !== "active" && task.state !== "queued").sort((a, b) => a.begun - b.begun).at(-1);
+    return last && last.by !== "undo" && last.did?.some((step) => !step.startsWith("[")) && !last.undone ? last : null;
+  }
+
+  setUndone(id) { const task = this.get(id); if (task) { task.undone = true; this.#save(); } }
+
   // ---- what the user asked to remember
 
   preferences() { return this.data.preferences.map((item) => item.text); }
@@ -242,4 +262,4 @@ class LiveTasks {
   }
 }
 
-module.exports = { LiveTasks, TASK_LIMITS: LIMITS, titleFrom };
+module.exports = { LiveTasks, titleFrom };

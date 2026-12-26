@@ -26,6 +26,7 @@ final class Shortcut {
   static let changed = Notification.Name("glide.shortcut")
 
   var act: (TapReader.Act) -> Void = { _ in }
+  var near: (Bool) -> Void = { _ in } // the key is down, and may be held; or it meant something else
   var typed: () -> Void = {} // a key was pressed anywhere; which one is not looked at
 
   // ── What you see of it ──
@@ -178,6 +179,7 @@ final class Shortcut {
     if combination && event == .down { reader = TapReader() }
     let now = CACurrentMediaTime()
     if let done = reader.take(event, at: now) { journal("shortcut: \(done)"); act(done) }
+    if event == .down { if reader.deadline != nil { near(true) } } else if event == .other { near(false) }
     if combination && event == .up { reader = TapReader(taps: Settings.chord.taps) }
     timer?.invalidate()
     timer = nil

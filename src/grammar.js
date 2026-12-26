@@ -7,6 +7,8 @@
 //
 // Pure: no I/O. parseLine(text, { picture }) -> { kind, ... } | { error }.
 
+const { modelSetting } = require("./own"), { formatted, plainOf } = require("./field");
+
 const BUTTONS = new Set(["left", "right", "middle"]);
 const SPEED_WORDS = new Map([["fast", Infinity], ["instant", Infinity], ["balanced", null], ["slow", 400], ["deliberate", 400]]);
 const MAX_TEXT = 2000;
@@ -21,61 +23,57 @@ const SYSTEM_SHORTCUTS = [
   "next_window", "active_window", "menu_bar", "dock", "toolbar", "floating_window", "status_menus", "keyboard_navigation",
   "zoom", "zoom_in", "zoom_out", "invert_colors", "more_contrast", "less_contrast", "dock_hiding", "character_viewer",
   "voiceover", "previous_input_source", "next_input_source", "look_up", "help",
+  "previous_window", "notification_center", "control_center", "quick_note", "apps", "brightness_up", "brightness_down",
 ];
 
-const APPS_HELP = [
-  "apps WHAT YOU WANT    the direct tools of the user's connected apps that fit, with their inputs; the answer comes with the next picture",
-  'use TOOL {"input":"value"}   run one of those tools, its inputs as JSON on this line; the result comes with the next picture',
-];
+// The keys of the top row that no combination of other keys stands for, as the helper takes them.
+const SOUND = {
+  play: { op: "media", key: "play" }, pause: { op: "media", key: "pause" }, playpause: { op: "media", key: "toggle" }, next_track: { op: "media", key: "next" }, previous_track: { op: "media", key: "previous" },
+  volume_up: { op: "volume", by: 6 }, volume_down: { op: "volume", by: -6 }, mute: { op: "volume", mute: true }, unmute: { op: "volume", mute: false },
+};
+const soundOf = (name) => { const level = /^volume_(\d{1,3})%?$/.exec(name); return level ? { op: "volume", set: Math.min(100, Number(level[1])) } : SOUND[name]; };
 
 const GRAMMAR_HELP = [
-  "move X,Y [SPEED]      pointer to picture pixel X,Y (SPEED: fast, slow or pixels per second)",
-  "move +DX,-DY          pointer by an offset in picture pixels",
-  "nudge DX,DY           raw mouse delta in points (games that lock the pointer)",
-  "click [X,Y] [\"WORDS\"] [right|middle] [x2|x3]   WORDS: what is written on it, copied from the picture, whenever there is anything: click 640,300 \"Save as\". They are looked up on the real screen, so the click lands even when X,Y is a little off",
-  "double X,Y            double-click",
-  "down [left|right|middle] / up [button]",
-  "drag X1,Y1 X2,Y2 [MS]",
-  "stroke X,Y X,Y X,Y … [curve]   one press of the button drawn through all the points (2 to 60), for drawing and handwriting in an app; curve rounds it. Repeat the first point at the end to close a shape",
-  "scroll DY [at X,Y]    scroll down by DY picture pixels (negative scrolls up)",
-  "scroll DX,DY [at X,Y] scroll both ways, x first like every other pair",
-  "key COMBO             tap a key or chord: key enter, key cmd+t, key shift+tab",
-  "hold KEY[+KEY] [MS]   keep a key down, or several together; released after MS if given",
-  "let KEY               let a held key go",
-  "release               let every held key and button go",
-  "text LITERAL          type the rest of the line exactly (\\n for Enter, \\t for Tab)",
-  "paste LITERAL         put long text in at once through the clipboard; fails when the app did not take it",
-  `system NAME           a macOS shortcut by name: ${SYSTEM_SHORTCUTS.slice(0, 9).join(", ")}…`,
-  "open NAME             open an app, a web address, a file or folder, or a settings page: open Notes, open https://apple.com, open ~/Downloads, open wallpaper settings. A web address can name the browser: open https://apple.com in Safari",
-  "run COMMAND           a Terminal command (zsh with the Mac's own BSD tools, in the home folder), without opening Terminal. What it prints comes with the next picture. rm moves to the Trash; cp and mv never replace a file",
-  "fetch ADDRESS         the words of a web page, read without opening it; they come with the next picture",
-  "image WORDS           finds a good free photo of that on the web and saves it; the next picture says where",
-  "wallpaper WORDS       sets the desktop picture to one it finds for one to four telling words (London rain); or: wallpaper FILE, wallpaper old (the one from before)",
+  "open NAME             an app, a web address, a file, a folder: open Notes, open youtube.com, open ~/Downloads. An address opens a new tab by itself, so no cmd+t before it; add in NAME for another browser",
+  "click X,Y [\"WORDS\"] [right|middle] [x2|x3] [shift|cmd|alt|ctrl]   WORDS are the words on it, copied from the picture, whenever it has any: the click then lands on them even when X,Y is a little off",
+  "click \"WORDS\"         no place needed: Glide waits for those words and clicks them, so the next steps on a page or menu that is only just opening fit in this reply",
+  "wait \"WORDS\"          goes on as soon as those words are on the screen, and comes back when nothing moves there any more. Better than sleep. Only for something slow, such as an upload, add the time: wait \"WORDS\" 15000",
+  "key COMBO             key enter, key cmd+t, key shift+tab. The shortcuts of the app in front are listed when it comes to the front",
+  "menu \"NAME\"           a command from the menu bar of the app in front, by its name: menu \"Export as PDF…\", menu \"Sort By > Name\"",
+  "text LITERAL          types the rest of the line exactly (\\n for Enter, \\t for Tab)",
+  "paste                 puts in what copy took, with its formatting",
+  "paste LITERAL         puts long text in at once; paste html <b>Hi</b> keeps bold, sizes, fonts, colours, lists, tables, links",
+  "copy                  copies what is selected and tells you exactly what was taken. In a text field: key cmd+a, copy",
+  "copy \"FIRST WORDS\" to \"LAST WORDS\"   copies exactly that part of a page, such as a whole email or article, however long, without scrolling. 3 to 6 words each, as they stand in the text; the last ones are the end of the text itself (a signature), not of the buttons under it. You are told how the page goes on after it",
+  "replace \"OLD\" \"NEW\" [all|N]   changes just that in the text field with the keyboard; \"\" as NEW deletes it",
+  "select \"WORDS\" [N]    marks exactly that in the field, for bold, a font or a size",
+  "scroll DY [at X,Y]    down by DY picture pixels, negative is up; scroll DX,DY for both ways",
+  "drag X1,Y1 X2,Y2 [MS] / move X,Y / double X,Y / down [BUTTON] / up [BUTTON]",
+  "stroke X,Y X,Y … [curve]   one press of the button drawn through 2 to 400 points, for drawing in an app",
+  "hold KEY[+KEY] [MS] / let KEY / release   keys kept down, for games and for clicking with a key held",
   "window PLACE          the front window: left, right, top, bottom, topleft, topright, bottomleft, bottomright, leftthird, middlethird, rightthird, full, center, minimize, close, fullscreen, or X1,Y1 X2,Y2",
-  "sleep MS              wait",
-  "wait until T          wait until monotonic time T (seconds, from the message header)",
-  "confirm MS X,Y LABEL  show the user what you are about to do at X,Y for MS ms before doing it",
-  "peek N                show display N (from the header) large in the next picture",
-  "inspect [X1,Y1 X2,Y2] a sharp close-up of that area (or everything) with the next picture, for print too small to read",
-  "read [WORDS]          the front window's text and controls as a list with their picture positions (only lines with WORDS, if given)",
-  "motion on / motion off   while on, every picture comes with one from a moment earlier, so you can judge speed and direction",
-  "point X,Y \"WORDS\" : TEXT          point the user at the thing at X,Y: your pointer goes there, outlines it and puts TEXT beside it. WORDS are the words written on it, copied exactly from the picture (for a plain icon, its name): they are looked up on the real screen, so the outline fits even when X,Y is a little off",
-  "label X,Y [COLOR] : TEXT          free text with its top-left corner at X,Y (ink: the user sees it, you do not)",
-  "arrow X1,Y1 X2,Y2 [COLOR] / line X1,Y1 X2,Y2 [COLOR]",
-  "circle X,Y R [COLOR] / rect X1,Y1 X2,Y2 [COLOR] / arc X,Y R START END (degrees, clockwise from the right)",
-  "polyline X,Y X,Y … [COLOR] straight pieces / pen X,Y X,Y … a drawn curve through the points",
-  "platter X1,Y1 X2,Y2 [COLOR]       a card to write on; put labels on it with: label X,Y plain size 16 : TEXT",
-  "                      any shape: width N; circle and rect: fill COLOR; label: size N, plain, [[sf:NAME]] for a system symbol",
-  "erase [ID]            remove ink (all when no ID); add id NAME to any ink line to name it",
-  "play / play off       the built-in game player: it sees every picture and presses the keys itself, in games where a figure runs or rides away from you on three lanes (Subway Surfers and the like)",
-  "look                  stop this reply and wait for the next picture",
-  "note TEXT             keep a short note across pictures (note clear N drops one)",
-  "say TEXT              one short line to the user",
-  "ask QUESTION | CHOICE | CHOICE   ask the user and wait; the answer comes with the next picture (choices only when there are a few clear ones)",
-  "done TEXT             the task is finished: what you did",
-  "fail TEXT             you cannot finish: why",
-  "# TEXT                a private comment (ignored)",
-].join("\n");
+  "quit NAME             quits an app; quit NAME force when it hangs",
+  `system NAME           a shortcut of macOS by name: ${SYSTEM_SHORTCUTS.slice(0, 9).join(", ")}…; also play, pause, next_track, previous_track, mute, unmute, volume_up, volume 30`,
+  "run COMMAND           a Terminal command (zsh, home folder) without opening Terminal; what it prints comes with the next picture. The quickest way for files, folders and settings. rm moves to the Trash",
+  "start COMMAND         the same for a program that goes on by itself, in a Terminal window of its own: start cd ~/Desktop/shop && npm start",
+  "file WORDS            finds a file by what the user calls it, and chooses it in an open window for choosing files. To give a site a file: click \"Upload\", then file holiday photo",
+  "fetch ADDRESS         the words of a web page, read without opening it",
+  "read [WORDS]          the front window's text and controls as a list with their places (only lines with WORDS, if given); also what is scrolled out of sight on many pages",
+  "inspect [X1,Y1 X2,Y2] a sharp close-up with the next picture, for small print",
+  "look                  ends the reply; the next picture comes at once. peek N shows display N large. motion on / motion off adds an earlier picture to each, for things that move",
+  "sleep MS / wait until T   a fixed time, or until monotonic time T from the header",
+  "point X,Y \"WORDS\" : TEXT   shows the user the thing at X,Y: your pointer flies there, outlines it and puts TEXT beside it. wait click goes on when they have clicked it",
+  "label X,Y [COLOR] : TEXT / arrow X1,Y1 X2,Y2 / line / circle X,Y R / rect X1,Y1 X2,Y2 / arc X,Y R START END / polyline X,Y X,Y … / pen X,Y X,Y … / platter X1,Y1 X2,Y2   ink that only the user sees; with [COLOR], width N, fill COLOR, id NAME; label also size N, plain. erase [ID] takes it away",
+  "confirm MS X,Y LABEL  shows the user what you are about to do there, for MS ms, before you do it",
+  "glide SETTING VALUE   changes Glide itself when the user asks: voice on|off (voice mode), follows, login on|off, color NAME, figure NAME, size small|medium|large, thinking low|medium|high, page NAME, update, restart, quit",
+  "note TEXT             keeps something you will need later in the task: a name, a number, how far you are",
+  "say TEXT              one short line to the user while you go on working",
+  "ask QUESTION | CHOICE | CHOICE   asks the user and waits; the answer comes with the next picture",
+  "answer TEXT           the whole reply when only words were wanted",
+  "done TEXT             everything that was asked for is finished: what you did, in one sentence",
+  "fail TEXT             it cannot be done: why",
+  "ignore                what was Heard was not said to you",
+].join("\n").replace(/ {3,}/g, "  "); // the columns are for whoever reads this file
 
 // Only when the run has a task list behind it (tasks.js).
 const TASK_HELP = [
@@ -137,12 +135,46 @@ function unescapeText(text) {
   return String(text).replace(/\\(n|t|\\)/g, (match, code) => (code === "n" ? "\n" : code === "t" ? "\t" : "\\"));
 }
 
+// Small models write one thing in many ways: click(640, 300), click [640,300], click on
+// 640 300, scroll down 500, key cmd t. What can mean only one thing is taken that way.
+const POINTING = /^(?:move|moveto|mouse|click|rightclick|double|doubleclick|dblclick|drag|scroll|down|up)$/i, CALLED = /^(?:move|click|rightclick|double|doubleclick|drag|scroll|key|press|hold|wait|sleep|open|text|type|done)$/i;
+function tidy(line) {
+  let text = line;
+  text = text.replace(/^((?:click|double|rightclick|wait)\b[^'"]*)'([^'"]{1,120})'/i, '$1"$2"').replace(/^(left|right|middle|double|triple)[- ]click\b/i, (_all, how) => ({ left: "click", middle: "click middle", right: "rightclick", double: "double", triple: "click x3" })[how.toLowerCase()])
+    .replace(/^(click (?:middle|x3))\s+(.+)$/i, (_all, head, rest) => `click ${rest} ${head.slice(6)}`).replace(/^(?:navigate|goto|go|browse|visit)(?: to)?\s+(?=(?:https?:\/\/|(?:[\w-]+\.)+[a-z]{2,}))/i, "open ");
+  const called = /^([A-Za-z]+)\(([\s\S]*)\);?$/.exec(text);
+  if (called && CALLED.test(called[1])) text = `${called[1]} ${called[2].trim()}`;
+  const [, verb = "", gap = "", rest = ""] = /^([A-Za-z]+)(\s+)([\s\S]*)$/.exec(text) || [];
+  if (/^scroll$/i.test(verb)) {
+    const way = /^(?:the page )?(down|up|left|right)\b[\s,]*(?:by )?(\d+)?(?: ?(?:px|pixels))?(?:\s+(at\s[\s\S]*))?$/i.exec(rest);
+    if (way) { const by = Number(way[2] || 600), side = /left|right/i.test(way[1]), sum = /up|left/i.test(way[1]) ? -by : by; return `scroll ${side ? `${sum},0` : sum}${way[3] ? ` ${way[3].replace(/(\d+)\s*[,\s]\s*(\d+)/, "$1,$2")}` : ""}`; }
+  }
+  if (/^(?:key|press|hotkey)$/i.test(verb)) {
+    const keys = rest.trim().replace(/^the\s+|\s+keys?$/gi, "").replace(/^["'](.*)["']$/, "$1").replace(/^(cmd|command|ctrl|control|alt|option|opt|shift|fn)-(?=\S)/i, "$1+").split(/[\s+]+/).filter(Boolean);
+    if (/\+\s*\+$/.test(rest.trim())) return text;
+    if (keys.length > 1 && keys.length < 6 && keys.slice(0, -1).every((key) => normalizeModifier(key.toLowerCase()))) return `${verb} ${keys.join("+")}`;
+    return keys.length === 1 ? `${verb} ${keys[0]}` : text;
+  }
+  if (!POINTING.test(verb)) return text;
+  const quoted = [];
+  let tail = rest.replace(/["“”][^"“”]*["“”]/g, (all) => `\u0001${quoted.push(all) - 1}\u0002`)
+    .replace(/[([{]\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)\s*[)\]}]/g, "$1,$2")
+    .replace(/\bx\s*[:=]\s*(\d+(?:\.\d+)?)\s*[,\s]\s*y\s*[:=]\s*(\d+(?:\.\d+)?)/gi, "$1,$2");
+  if (/^drag$/i.test(verb)) tail = tail.replace(/^from\s+/i, "").replace(/\s+(?:to|->|→)\s+/i, " ").replace(/^(\d+)\s+(\d+)\s+(\d+)\s+(\d+)(?=\s|$)/, "$1,$2 $3,$4");
+  else if (!/^scroll$/i.test(verb)) tail = tail.replace(/^(?:on|at|to)\s+(?=\d)/i, "").replace(/^(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)(?=\s|$)/, "$1,$2").replace(/^(\u0001\d+\u0002)\s+(?:at|on|@)?\s*(\d+(?:\.\d+)?\s*,\s*\d+(?:\.\d+)?)/i, "$2 $1");
+  return `${verb}${gap}${tail}`.replace(/\u0001(\d+)\u0002/g, (_all, index) => quoted[index]);
+}
+// The words on a thing, out of "the Save button" and "on Save as".
+const wordsOf = (tokens) => tokens.join(" ").replace(/^(?:[:#-]|\/\/).*$/, "").replace(/^(?:(?:on|at|the|for)\s+)+/i, "").replace(/\s+(?:button|link|icon|tab|field|menu|checkbox|option)$/i, "").trim();
+
+const unknown = (verb) => ({ error: `Unknown command "${verb}". Commands: move, nudge, click, double, down, up, drag, stroke, scroll, key, hold, let, release, text, sleep, copy, paste, replace, select, open, window, menu, system, inspect, read, motion, point, label, arrow, circle, rect, arc, polyline, pen, platter, erase, look, note, say, done, fail.` });
+
 function parseLine(line, { picture = null } = {}) {
   const text = String(line ?? "").replace(/\r$/, "");
   const trimmed = text.trim();
-  if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("//") || /^```/.test(trimmed)) return { kind: "skip" };
+  if (!trimmed || /^<\/?[a-z][^>]*>(?:[^<]{0,40}<\/[a-z][^>]*>)?$/i.test(trimmed) || trimmed.startsWith("#") || trimmed.startsWith("//") || /^```/.test(trimmed)) return { kind: "skip" };
   // Models sometimes bullet or number their lines.
-  const body = trimmed.replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, "");
+  const body = tidy(trimmed.replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, "").replace(/^(note|look|click|key|wait|answer|done|fail):(?=\s|$)/, "$1"));
   const match = /^([A-Za-z]+)(?:\s+([\s\S]*))?$/.exec(body);
   if (!match) return { error: `Not a command: "${trimmed.slice(0, 80)}". Start each line with a command.` };
   const verb = match[1].toLowerCase();
@@ -187,9 +219,12 @@ function parseLine(line, { picture = null } = {}) {
       const times = rest.find((token) => /^x[123]$/i.test(token));
       if (times) count = Number(times.slice(1));
       const button = verb === "rightclick" ? "right" : parseButton(rest);
-      const unknown = rest.filter((token) => !BUTTONS.has(token.toLowerCase()) && !/^x[123]$/i.test(token));
-      if (unknown.length) return { error: `Unexpected "${unknown[0]}" in click. Use click [X,Y] [right|middle] [x2].` };
-      return { kind: "action", op: "click", point, button, count, ...(words && point ? { words } : {}) };
+      const mods = [...new Set(rest.flatMap((token) => { const all = token.toLowerCase().split("+").map(normalizeModifier); return all.every(Boolean) ? all : []; }))];
+      const unknown = rest.filter((token) => !BUTTONS.has(token.toLowerCase()) && !/^x[123]$/i.test(token) && !token.toLowerCase().split("+").every(normalizeModifier));
+      if (!words && unknown.length && !unknown.some((token) => /^[+-]?\d+,/.test(token))) words = wordsOf(unknown).slice(0, 80);
+      else if (unknown.some((token) => /\d,\d/.test(token))) return { error: `Unexpected "${unknown[0]}" in click. Use click [X,Y] ["WORDS"] [right|middle] [x2].` };
+      if (!point && /^(?:here|there|it|this|that|again|now)$/i.test(words)) words = "";
+      return { kind: "action", op: "click", point, button, count, ...(words ? { words } : {}), ...(mods.length ? { mods } : {}) };
     }
     case "down": case "up": {
       const unknown = tokens.filter((token) => !BUTTONS.has(token.toLowerCase()));
@@ -214,7 +249,7 @@ function parseLine(line, { picture = null } = {}) {
         if (at.error) return at;
         points.push(at.point);
       }
-      if (points.length < 2 || points.length > 60) return { error: "Use stroke with 2 to 60 points: stroke X1,Y1 X2,Y2 X3,Y3 [curve]." };
+      if (points.length < 2 || points.length > 400) return { error: "Use stroke with 2 to 400 points: stroke X1,Y1 X2,Y2 X3,Y3 [curve]." };
       return { kind: "action", op: "stroke", points, curve };
     }
     case "scroll": {
@@ -231,23 +266,31 @@ function parseLine(line, { picture = null } = {}) {
       // wrote "scroll 0,3000" meaning down when pairs were DY,DX).
       const dy = amounts[2] != null ? Number(amounts[2]) : Number(amounts[1]);
       const dx = amounts[2] != null ? Number(amounts[1]) : 0;
-      if (Math.abs(dy) > 20000 || Math.abs(dx) > 20000) return { error: "Scroll amount is too large." };
-      return { kind: "action", op: "scroll", dy, dx, at };
+      // "scroll 50000" means to the end.
+      const most = (amount) => Math.max(-100000, Math.min(100000, amount));
+      return { kind: "action", op: "scroll", dy: most(dy), dx: most(dx), at };
     }
     case "system": case "shortcut": case "key": case "press": case "hotkey": {
       const combo = restRaw.trim().toLowerCase();
       const name = combo.replace(/[\s-]+/g, "_");
+      const sound = soundOf(name);
+      if (sound) return { kind: "action", op: "sound", name, request: sound };
       if (verb === "system" || verb === "shortcut" || (SYSTEM_SHORTCUTS.includes(name) && name.includes("_"))) {
-        if (!SYSTEM_SHORTCUTS.includes(name)) return { error: `Unknown system shortcut "${combo.slice(0, 40)}". Use one of: ${SYSTEM_SHORTCUTS.join(", ")}.` };
+        if (!SYSTEM_SHORTCUTS.includes(name)) return { error: `Unknown system shortcut "${combo.slice(0, 40)}". Use one of: ${[...SYSTEM_SHORTCUTS, ...Object.keys(SOUND), "volume 30"].join(", ")}.` };
         return { kind: "action", op: "system", name };
       }
       if (!combo || /\s/.test(combo.replace(/\s*\+\s*/g, "+"))) return { error: "Use key COMBO, such as key enter or key cmd+shift+t (one chord per line)." };
-      const parts = combo.replace(/\s*\+\s*/g, "+").split("+").filter(Boolean);
+      const plus = /\+\s*\+$/.test(combo) || combo === "+"; // cmd++ makes things bigger
+      const parts = [...combo.replace(/\s*\+\s*/g, "+").split("+").filter(Boolean), ...(plus ? ["+"] : [])];
       const key = parts.pop();
       const mods = parts.map((part) => normalizeModifier(part));
       if (mods.some((mod) => !mod)) return { error: `Unknown modifier in "${combo}". Use cmd, ctrl, alt, shift or fn.` };
       if (!key) return { error: "key needs a key after the modifiers." };
       return { kind: "action", op: "key", key: normalizeKey(key), mods };
+    }
+    case "menu": {
+      const name = restRaw.replace(/["“”]/g, "").trim();
+      return name && name.length < 160 ? { kind: "action", op: "menu", name } : { error: "menu needs the name of a command in the menu bar." };
     }
     case "hold": {
       const key = tokens[0];
@@ -277,11 +320,25 @@ function parseLine(line, { picture = null } = {}) {
       if (value.length > MAX_TEXT) return { error: `text is limited to ${MAX_TEXT} characters per line.` };
       return { kind: "action", op: "text", text: unescapeText(value) };
     }
+    case "copy": {
+      if (!tokens.length) return { kind: "action", op: "copy" };
+      const part = /^(?:from\s+)?["“”](.+?)["“”]\s*(?:to|until|through|-|–|—|…|\.{2,3})?\s*["“”](.+)["“”]$/i.exec(restRaw.trim());
+      return part ? { kind: "action", op: "copy", first: part[1].trim(), last: part[2].trim() } : { error: 'write copy "FIRST WORDS" to "LAST WORDS", or just copy for what is selected.' };
+    }
     case "paste": {
+      if (!restRaw.trim()) return { kind: "action", op: "key", key: "v", mods: ["cmd"] };
       let value = /^\S+\s([\s\S]*)$/.exec(body)?.[1] ?? "";
       if (/^"[\s\S]*"$/.test(value) && value.length >= 2) value = value.slice(1, -1);
       if (!value) return { error: "paste needs the text after it." };
+      if (/^html\s*:?\s*</i.test(value)) { const html = formatted(value.replace(/^html\s*:?\s*/i, "")); return { kind: "action", op: "paste", text: plainOf(html), html }; }
       return { kind: "action", op: "paste", text: unescapeText(value) };
+    }
+    case "replace": case "select": {
+      if (!/^["“]/.test(restRaw.trim())) return unknown(verb); // "Select the whole line" is a sentence
+      const quoted = String.raw`["“]((?:[^"“”\\]|\\.)*)["”]`, [, old = "", text, which] = new RegExp(verb === "select" ? `^${quoted}()(?:\\s+(\\d+))?$` : `^${quoted}\\s*(?:with|by|->|→)?\\s*${quoted}(?:\\s+(all|\\d+))?$`, "i").exec(restRaw.trim()) || [];
+      if (!old) return { error: verb === "select" ? 'Use select "WORDS" [N], with a \\ before a quote inside them.' : 'Use replace "OLD" "NEW" [all|N], with a \\ before a quote inside them.' };
+      const plain = (value) => unescapeText(value.replace(/\\"/g, '"'));
+      return { kind: "action", op: verb, old: plain(old), ...(verb === "replace" ? { text: plain(text) } : {}), ...(/^all$/i.test(which || "") ? { all: true } : Number(which) > 0 ? { nth: Number(which) } : {}) };
     }
     case "inspect": case "zoom": {
       if (!tokens.length) return { kind: "action", op: "inspect", area: null };
@@ -293,9 +350,6 @@ function parseLine(line, { picture = null } = {}) {
       if (area.w < 4 || area.h < 4) return { error: "That area is too small; give two opposite corners." };
       return { kind: "action", op: "inspect", area };
     }
-    case "play":
-      if (/^(off|stop)$/i.test(restRaw.trim())) return { kind: "action", op: "playOff" };
-      return { kind: "action", op: "play" };
     case "motion":
       if (!/^(on|off)$/i.test(restRaw.trim())) return { error: "Use motion on or motion off." };
       return { kind: "motion", on: /^on$/i.test(restRaw.trim()) };
@@ -309,16 +363,24 @@ function parseLine(line, { picture = null } = {}) {
       if (!name || name.length > 80 || /^[-.~]|[\/:]/.test(name)) return { error: "open takes an app, a web address, a file or a settings page." };
       return { kind: "action", op: "open", name };
     }
-    case "run": {
+    case "quit": {
+      const [, name = "", force] = /^(.*?)(\s+force)?$/i.exec(restRaw.trim().replace(/^"(.*)"$/, "$1").replace(/\.app$/i, "")) || [];
+      return name && name.length < 80 && !/[\/:]/.test(name) ? { kind: "action", op: "quit", name, ...(force ? { force: true } : {}) } : { error: "quit takes the name of an app." };
+    }
+    case "glide": {
+      const change = modelSetting(restRaw);
+      return change.error ? { error: change.error } : { kind: "action", op: "glide", ...change };
+    }
+    case "file": {
+      const words = restRaw.trim().replace(/^(["'`“])(.*)["'`”]$/, "$2").trim().slice(0, 400);
+      return words ? { kind: "action", op: "file", words } : { error: "file needs the words the file is called by." };
+    }
+    case "run": case "start": {
       const command = restRaw.trim().replace(/^`+(.*?)`+$/, "$1");
-      return command && command.length < 4000 ? { kind: "action", op: "run", command } : { error: "run takes one command on one line." };
+      return command && command.length < 4000 ? { kind: "action", op: verb, command } : { error: `${verb} takes one command on one line.` };
     }
     case "fetch":
       return /^\S{4,2000}$/.test(restRaw.trim()) ? { kind: "action", op: "fetch", url: restRaw.trim() } : { error: "fetch takes one web address." };
-    case "image": case "wallpaper": {
-      const what = restRaw.trim().replace(/^"(.*)"$/, "$1");
-      return what && what.length < 500 ? { kind: "action", op: verb, what } : { error: `${verb} needs words for what should be on the picture.` };
-    }
     case "read":
       return { kind: "action", op: "read", words: restRaw.trim().slice(0, 80) };
     case "angle": {
@@ -335,13 +397,6 @@ function parseLine(line, { picture = null } = {}) {
       if (!(Number.isInteger(index) && index >= 1)) return { error: "Use forget N with the number of a remembered line." };
       return { kind: "memory", op: "forget", index };
     }
-    case "apps":
-      return restRaw.trim() ? { kind: "action", op: "apps", words: restRaw.trim().slice(0, 400) } : { error: "apps needs what you want to do." };
-    case "use": {
-      const [, slug, raw] = /^([A-Za-z][A-Za-z0-9_-]{2,120})\s*(\{[\s\S]*\})?\s*$/.exec(restRaw.trim()) || [];
-      if (!slug) return { error: "Write use TOOL {\"input\":\"value\"} on one line." };
-      try { return { kind: "action", op: "use", slug: slug.toUpperCase(), inputs: raw ? JSON.parse(raw) : {} }; } catch { return { error: "The inputs of use have to be JSON on one line." }; }
-    }
     case "recall":
       return restRaw.trim() ? { kind: "action", op: "recall", words: restRaw.trim().slice(0, 120) } : { error: "recall needs words to look for." };
     case "wait":
@@ -351,7 +406,12 @@ function parseLine(line, { picture = null } = {}) {
         if (!(at >= 0)) return { error: "Use wait until T with the monotonic time in seconds from the header." };
         return { kind: "action", op: "waitUntil", at };
       }
-      const ms = tokens[0] != null ? parseNumber(tokens[0].replace(/ms$/i, "")) : 300;
+      if (verb === "wait" && /^(?:for )?(?:(?:a|the|their|my|user'?s?|the user'?s?|the user to) )?click\b/i.test(restRaw.trim())) return { kind: "action", op: "waitClick", ms: 90000 };
+      const shown = verb === "wait" && /^(?:for\s+)?["“”]([^"“”]{1,80})["“”](?:\s+(\d+)\s*(ms|s)?)?$/i.exec(restRaw.trim());
+      if (shown) return { kind: "action", op: "waitFor", words: shown[1].trim(), ...(shown[2] ? { timed: true } : {}), ms: Math.min(20000, shown[2] ? Number(shown[2]) * (/^s$/i.test(shown[3] || "") ? 1000 : 1) : 6000) };
+      if (verb === "wait" && /^\d+(?:\.\d+)?\s*s(?:ec(?:onds?)?)?$/i.test(restRaw.trim())) return { kind: "action", op: "sleep", ms: Math.min(MAX_SLEEP_MS, Math.round(parseFloat(restRaw) * 1000)) };
+      let ms = tokens[0] != null ? parseNumber(tokens[0].replace(/ms$/i, "")) : 300;
+      if (verb === "wait" && ms > 0 && ms <= 20 && !/ms$/i.test(tokens[0] || "")) ms *= 1000; // nobody waits for two thousandths of a second
       if (!(ms >= 0 && ms <= MAX_SLEEP_MS)) return { error: `Use sleep MS with 0 to ${MAX_SLEEP_MS} ms.` };
       return { kind: "action", op: "sleep", ms };
     }
@@ -394,17 +454,21 @@ function parseLine(line, { picture = null } = {}) {
       const [text = "", ...choices] = restRaw.split("|").map((part) => part.trim());
       return text ? { kind: "ask", text: text.slice(0, 240), choices: choices.filter(Boolean).slice(0, 4).map((choice) => choice.slice(0, 60)) } : { error: "ask needs a question." };
     }
+    case "ignore": return { kind: "ignore" };
     case "say": case "tell":
       return restRaw.trim() ? { kind: "say", text: restRaw.trim().slice(0, 400) } : { error: "say needs text." };
+    case "answer":
+      return { kind: "answer", text: restRaw.trim().slice(0, 4000) };
     case "done": case "finish": case "finished":
-      return { kind: "done", text: restRaw.trim().slice(0, 800) };
+      return { kind: "done", text: restRaw.trim().slice(0, 4000) };
     case "fail": case "stuck": case "giveup":
-      return { kind: "fail", text: restRaw.trim().slice(0, 800) };
+      return { kind: "fail", text: restRaw.trim().slice(0, 4000) };
     default:
-      return { error: `Unknown command "${verb}". Commands: move, nudge, click, double, down, up, drag, stroke, scroll, key, hold, let, release, text, sleep, paste, open, window, system, inspect, read, motion, point, label, arrow, circle, rect, arc, polyline, pen, platter, erase, look, note, say, done, fail.` };
+      return verb.startsWith("look") ? { kind: "look" } : unknown(verb); // some models write on without a space
   }
 }
 
+const VERBS = [...unknown("").error.replace(/^.*Commands: |\.$/g, "").split(", "), "type", "write", "press", "wait", "confirm", "run", "start", "file", "fetch", "quit", "copy", "ask"];
 // The way of a stroke: the points themselves, or a round line through them
 // (Catmull-Rom), in steps short enough to look round.
 function strokePath(points, curve = false) {
@@ -570,21 +634,21 @@ function moveDurationMs(distance, speed, preset = "balanced") {
 
 // The words of a `text` line that is still being written, as far as they are
 // certain: a trailing space (it may be the line's end) or half an escape
-// stays back, and a quoted text waits for its closing quote.
+// stays back, and a quoted text waits for its closing quote. With a capital
+// it may be a thought ("Type the note, then ..."), which shows at its end.
 function partialText(line) {
-  const match = /^\s*(?:text|type|write)\s([\s\S]*)$/i.exec(String(line || ""));
+  const match = /^\s*(?:text|type|write)\s([\s\S]*)$/.exec(String(line || ""));
   if (!match || /^"/.test(match[1])) return "";
   return unescapeText(match[1].replace(/[\s\\]+$/, "")).slice(0, MAX_TEXT);
 }
 
-module.exports = { APPS_HELP,
+module.exports = {
+  VERBS,
   GRAMMAR_HELP,
   TASK_HELP,
   SYSTEM_SHORTCUTS,
   parseLine,
-  parsePair,
   moveDurationMs,
   strokePath,
   partialText,
-  normalizeKey,
 };

@@ -39,7 +39,7 @@ struct Service: Identifiable {
   ]
   static func name(_ id: String) -> String { (ears + voices).first { $0.id == id }?.name ?? id }
   static func key(_ id: String) throws -> String {
-    if testing != nil { return "test-key" }
+    if testing != nil { return ProcessInfo.processInfo.environment["GLIDE_QA_KEY"] ?? "test-key" }
     switch Credentials.login.key("speech " + id) {
     case .value(let key): return key
     case .missing where id == own: return ""
@@ -56,14 +56,18 @@ struct Service: Identifiable {
   }
   static func own(_ path: String, _ base: String) -> String { (base.hasSuffix("/") ? String(base.dropLast()) : base) + path }
 
-  static func check(_ response: URLResponse, _ id: String) throws {
+  // `said`: what the service answered instead, if it says why.
+  static func check(_ response: URLResponse, _ id: String, _ said: Data = Data()) throws {
     let code = (response as? HTTPURLResponse)?.statusCode ?? 0
     guard code != 200 else { return }
+    let all = (try? JSONSerialization.jsonObject(with: said)) as? [String: Any]
+    let why = ((all?["error"] as? [String: Any])?["message"] ?? all?["message"] ?? all?["error"]) as? String ?? ""
+    if why.range(of: #"(reference|voice)\b.*not found|(unknown|invalid|no such) voice"#, options: [.regularExpression, .caseInsensitive]) != nil { throw Problem("\(name(id)) does not know this voice. Check the voice ID.") }
     switch code {
     case 401, 403: throw Problem("\(name(id)) did not accept the key.")
     case 402: throw Problem("\(name(id)) wants credit on your account first.")
     case 429: throw Problem("\(name(id)) says it is asked too often. Wait a moment.")
-    default: throw Problem("\(name(id)) could not do it (error \(code)).")
+    default: throw Problem("\(name(id)) could not do it (\(why.isEmpty ? "error \(code)" : String(why.prefix(120)))).")
     }
   }
 }
@@ -175,7 +179,9 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
   private var mac: AVSpeechSynthesizer?
   private var engine: AVAudioEngine?, player: AVAudioPlayerNode?
   private var job: Task<Void, Never>?
-  private static let rate = 24000.0
+  private var rate = 24000.0 // what the service says, 24 kHz if it says nothing
+  private static var onlyFree = Date.distantPast // the paid voice wants credit: until then the free one speaks
+  private static var onlyFiles: Set<String> = [] // models that send no raw sound
 
   func say(_ text: String, with id: String = Settings.voice, failed: ((String) -> Void)? = nil, done: ((Double) -> Void)? = nil) {
     hush()
@@ -256,19 +262,33 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
   }
   func speechSynthesizer(_ mac: AVSpeechSynthesizer, didFinish words: AVSpeechUtterance) { DispatchQueue.main.async { if self.mac === mac { self.mac = nil; self.completed() } } }
 
-  // Raw speech is 24 kHz, signed 16-bit mono. Compressed audio uses AVAudioPlayer.
-  static func request(_ id: String, _ text: String, free: Bool = false) throws -> URLRequest {
+  // Fish Audio's voices are found by a number like this. With one of them, or with nothing
+  // chosen at all, OpenRouter speaks with Fish: it is the one that begins to talk soonest,
+  // and it has a free version for accounts without credit.
+  static func isFish(_ voice: String) -> Bool { voice.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil }
+  static func routed() -> (model: String, voice: String) {
+    let model = Settings.own("voice openrouter model"), voice = Settings.own("voice openrouter")
+    if !model.isEmpty { return (model, voice.isEmpty && model.hasPrefix("elevenlabs/") ? "george" : voice) }
+    return voice.isEmpty || isFish(voice) ? ("fish-audio/s3-pro", voice) : ("elevenlabs/eleven-v3", voice)
+  }
+
+  // Raw speech is signed 16-bit mono. Compressed audio uses AVAudioPlayer.
+  static func request(_ id: String, _ text: String, free: Bool = false, file: Bool = false) throws -> URLRequest {
     let key = try Service.key(id), chosen = Settings.own("voice \(id)")
     let url: String, headers: [String: String], body: [String: Any]
     switch id {
-    case "openrouter", "groq":
-      let router = id == "openrouter"
-      url = router ? "https://openrouter.ai/api/v1/audio/speech" : "https://api.groq.com/openai/v1/audio/speech"
+    case "openrouter":
+      url = "https://openrouter.ai/api/v1/audio/speech"
       headers = ["Authorization": "Bearer \(key)"]
-      let model = Settings.own("voice \(id) model")
-      body = ["model": model.isEmpty ? (router ? "elevenlabs/eleven-v3" : "canopylabs/orpheus-v1-english") : model,
-              "input": text, "voice": chosen.isEmpty ? (router ? "george" : "hannah") : chosen,
-              "response_format": router && Settings.own("router format") == "pcm" ? "pcm" : "mp3"]
+      let (model, voice) = routed()
+      var all: [String: Any] = ["model": free && !model.hasSuffix(":free") ? model + ":free" : model, "input": text, "response_format": file ? "mp3" : "pcm"]
+      if !voice.isEmpty { all["voice"] = voice }
+      body = all
+    case "groq":
+      url = "https://api.groq.com/openai/v1/audio/speech"
+      headers = ["Authorization": "Bearer \(key)"]
+      let model = Settings.own("voice groq model")
+      body = ["model": model.isEmpty ? "canopylabs/orpheus-v1-english" : model, "input": text, "voice": chosen.isEmpty ? "hannah" : chosen, "response_format": "mp3"]
     case "xai":
       url = "https://api.grok.com/v1/tts"
       headers = ["Authorization": "Bearer \(key)"]
@@ -319,35 +339,56 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
   }
 
   @MainActor private func stream(_ text: String, _ id: String, _ first: () -> Void) async throws {
-    let request = try await Task.detached(priority: .userInitiated) { try Voice.request(id, text) }.value
-    try Task.checkCancellation()
-    if id == "groq" || (id == "openrouter" && Settings.own("router format") != "pcm") {
-      let (data, response) = try await URLSession.shared.data(for: request)
+    let model = id == "openrouter" ? Voice.routed().model : id, fish = id == "fish" || model.hasPrefix("fish-audio/")
+    var free = fish && Date() < Voice.onlyFree
+    let ask = { (free: Bool, file: Bool) in try await Task.detached(priority: .userInitiated) { try Voice.request(id, text, free: free, file: file) }.value }
+    func whole() async throws {
+      let (data, response) = try await URLSession.shared.data(for: try await ask(free, true))
       try Task.checkCancellation()
-      try Service.check(response, id)
+      try Service.check(response, id, data)
       guard let audio = try? AVAudioPlayer(data: data), audio.duration > 0 else { throw Problem("The service did not return playable audio.") }
       if testing != nil { audio.volume = 0 }
       filePlayer = audio
       guard audio.play() else { throw Problem("Could not start the voice.") }
       first()
+      if testing != nil { FileHandle.standardError.write(Data("said \(id) file \(String(format: "%.2f", audio.duration))\n".utf8)) }
       while audio.isPlaying { try await Task.sleep(nanoseconds: 40_000_000) }
       try Task.checkCancellation()
       close()
       completed()
-      return
     }
-    var (bytes, response) = try await URLSession.shared.bytes(for: request)
-    if id == "fish", (response as? HTTPURLResponse)?.statusCode == 402 { (bytes, response) = try await URLSession.shared.bytes(for: Voice.request(id, text, free: true)) }
+    if id == "groq" || Voice.onlyFiles.contains(model) { try await whole(); return }
+    var (bytes, response) = try await URLSession.shared.bytes(for: try await ask(free, false))
+    var code: Int { (response as? HTTPURLResponse)?.statusCode ?? 0 }
+    if fish, !free, code == 402 {
+      free = true
+      Voice.onlyFree = Date().addingTimeInterval(600)
+      (bytes, response) = try await URLSession.shared.bytes(for: try await ask(true, false))
+    }
     try Task.checkCancellation()
-    try Service.check(response, id)
+    if code != 200 {
+      var said = Data()
+      for try await byte in bytes { said.append(byte); if said.count > 4000 { break } }
+      do { try Service.check(response, id, said) } catch {
+        // It may only not know this kind of sound: then the whole of it as a file.
+        guard id == "openrouter", [400, 415, 422].contains(code), !((error as? Problem)?.text ?? "").contains("voice ID") else { throw error }
+        try await whole()
+        Voice.onlyFiles.insert(model)
+        return
+      }
+    }
+    // "audio/pcm;rate=44100": played at another speed it would be somebody else's voice.
+    let kind = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? ""
+    rate = kind.range(of: #"rate=\d+"#, options: .regularExpression).flatMap { Double(kind[$0].dropFirst(5)) }.flatMap { (8000...96000).contains($0) ? $0 : nil } ?? 24000
+    let soon = Int(rate * 0.08) * 2, piece = Int(rate * 0.1) * 2
     guard !["audio/mpeg", "application/json", "text/html", "audio/ogg", "audio/flac"].contains(response.mimeType ?? "") else {
       throw Problem("The voice did not return PCM audio. Check the model and format.")
     }
     var part = [UInt8](), began = false, heard = 0
-    part.reserveCapacity(9600)
+    part.reserveCapacity(piece)
     for try await byte in bytes {
       part.append(byte)
-      guard part.count >= (began ? 4800 : 3840) else { continue }
+      guard part.count >= (began ? piece : soon) else { continue }
       try Task.checkCancellation()
       if !began { if part.starts(with: Array("RIFF".utf8)) { part.removeFirst(44) }; try open(); began = true; first() }
       heard += play(part)
@@ -356,17 +397,17 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     try Task.checkCancellation()
     if !began { guard part.count > 1000 else { throw Problem("\(Service.name(id)) sent no sound.") }; if part.starts(with: Array("RIFF".utf8)) { part.removeFirst(44) }; try open(); first() }
     heard += play(part)
-    guard let player, let end = AVAudioPCMBuffer(pcmFormat: AVAudioFormat(standardFormatWithSampleRate: Voice.rate, channels: 1)!, frameCapacity: 2400) else { return }
-    end.frameLength = 2400 // a breath of silence, so the last sound is not cut
+    guard let player, let end = AVAudioPCMBuffer(pcmFormat: AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!, frameCapacity: AVAudioFrameCount(rate / 10)) else { return }
+    end.frameLength = AVAudioFrameCount(rate / 10) // a breath of silence, so the last sound is not cut
     await player.scheduleBuffer(end, completionCallbackType: .dataPlayedBack)
-    if testing != nil { FileHandle.standardError.write(Data("said \(id) \(heard)\n".utf8)) }
+    if testing != nil { FileHandle.standardError.write(Data("said \(id) \(heard) at \(Int(rate))\n".utf8)) }
     if !Task.isCancelled { close(); completed() }
   }
 
   private func open() throws {
     let engine = AVAudioEngine(), player = AVAudioPlayerNode()
     engine.attach(player)
-    engine.connect(player, to: engine.mainMixerNode, format: AVAudioFormat(standardFormatWithSampleRate: Voice.rate, channels: 1))
+    engine.connect(player, to: engine.mainMixerNode, format: AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1))
     if testing != nil { engine.mainMixerNode.outputVolume = 0 } // tests are silent
     try engine.start()
     player.play()
@@ -376,7 +417,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
   private func play(_ bytes: [UInt8]) -> Int {
     let count = bytes.count / 2
     guard count > 0 else { return 0 }
-    guard let player, let buffer = AVAudioPCMBuffer(pcmFormat: AVAudioFormat(standardFormatWithSampleRate: Voice.rate, channels: 1)!, frameCapacity: AVAudioFrameCount(count)), let out = buffer.floatChannelData?[0] else { return count }
+    guard let player, let buffer = AVAudioPCMBuffer(pcmFormat: AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!, frameCapacity: AVAudioFrameCount(count)), let out = buffer.floatChannelData?[0] else { return count }
     buffer.frameLength = AVAudioFrameCount(count)
     for index in 0..<count { out[index] = Float(Int16(bitPattern: UInt16(bytes[2 * index]) | UInt16(bytes[2 * index + 1]) << 8)) / 32768 }
     player.scheduleBuffer(buffer, completionHandler: nil)

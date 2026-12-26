@@ -14,6 +14,7 @@ import Security
 final class Update {
   struct Release { let version: String, zip: URL, digest: String }
   static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+  static let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
 
   private(set) var found: Release?
   private(set) var busy = false

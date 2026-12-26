@@ -55,47 +55,83 @@ struct WordsPage: View {
 struct LookPage: View {
   @ObservedObject var panel: Panel
   @State private var shape = Settings.shape
-  @State private var tint = Settings.tint
-  @State private var small = Settings.small
+  @State private var coat = Settings.coat(Settings.shape)
+  @State private var own = Settings.own
+  @State private var size = Settings.size
   @State private var follows = Settings.follows
   @State private var over: Shape?
+  @State private var play = Play()
+  private var look: Palette { Palette.of(shape, coat, own) }
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
-      Playground(shape: shape, tint: tint, small: small)
-      HStack(spacing: 8) {
-        ForEach(Shape.allCases, id: \.self) { one in
-          Button { shape = one } label: {
-            VStack(spacing: 5) {
-              FigureView(shape: one, tint: tint, size: 42, run: over == one)
-              Text(one.name).font(.system(size: 11.5, weight: .medium)).foregroundStyle(shape == one ? Color.first : Color.second)
+      Preview(shape: shape, look: look, size: size, play: play).frame(height: 204)
+        .overlay(alignment: .bottom) {
+          HStack(spacing: 6) { ForEach(Play.Kind.allCases, id: \.self) { kind in Button(kind.rawValue) { play = Play(kind: kind, number: play.number + 1) }.buttonStyle(Try()) } }.padding(.bottom, 10)
+        }
+      if Shape.ready.count > 1 {
+        VStack(spacing: 8) {
+          ForEach(Array(stride(from: 0, to: Shape.ready.count, by: 3)), id: \.self) { row in
+            HStack(spacing: 8) {
+              ForEach(Shape.ready[row..<min(row + 3, Shape.ready.count)], id: \.self) { tile($0) }
+              ForEach(0..<max(0, row + 3 - Shape.ready.count), id: \.self) { _ in Color.clear.frame(maxWidth: .infinity).frame(height: 54) }
             }
-            .frame(maxWidth: .infinity).frame(height: 78)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(shape == one ? Color.white.opacity(0.16) : over == one ? Color.fill : Color.box))
-            .contentShape(Rectangle())
-          }.buttonStyle(.plain).onHover { over = $0 ? one : over == one ? nil : over }.accessibilityLabel(one.name).accessibilityAddTraits(shape == one ? .isSelected : [])
+          }
         }
       }
-      HStack(spacing: 0) {
-        ForEach(Tint.presets, id: \.hex) { preset in
-          let color = Tint(hex: preset.hex)!, on = color == tint
-          Button { tint = color } label: {
-            Circle().fill(Color(nsColor: color.color)).frame(width: 22, height: 22)
-              .padding(3).overlay(Circle().strokeBorder(Color.white, lineWidth: 1.8).opacity(on ? 1 : 0)).contentShape(Circle())
-          }.buttonStyle(.plain).help(preset.name).accessibilityLabel(preset.name).accessibilityAddTraits(on ? .isSelected : [])
-          Spacer(minLength: 0)
-        }
-        Well(tint: $tint, own: !Tint.presets.contains { $0.hex == tint.hex })
-      }.padding(.horizontal, 14).frame(height: 46).background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.box))
+      if Palette.all(shape).count > 1 {
+        HStack(spacing: 0) {
+          ForEach(Palette.all(shape), id: \.id) { one in
+            Button { coat = one.id } label: { Swatch(look: one, on: coat == one.id) }.buttonStyle(.plain).help(one.name).accessibilityLabel(one.name).accessibilityAddTraits(coat == one.id ? .isSelected : [])
+            Spacer(minLength: 0)
+          }
+          Well(tint: Binding(get: { own }, set: { own = $0; coat = "" }), own: coat.isEmpty)
+        }.padding(.horizontal, 14).frame(height: 46).background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.box))
+      }
       Box {
-        Row(name: "Size") { Segments(all: [(true, "Small"), (false, "Medium")], value: $small) }
+        Row(name: "Size") { Segments(all: [(0, "Small"), (1, "Medium"), (2, "Large")], value: $size) }
         Rule()
         Row(name: "At rest") { Segments(all: [(true, "Follows my mouse"), (false, "Stays in the notch")], value: $follows) }
       }
     }
     .onChange(of: shape) { Settings.shape = $0; panel.onLook() }
-    .onChange(of: tint) { Settings.tint = $0; panel.onLook() }
-    .onChange(of: small) { Settings.small = $0; panel.onLook() }
+    .onChange(of: coat) { if Palette.all(shape).count > 1 { Settings.wear($0, shape); if $0.isEmpty { Settings.tint = own } }; panel.onLook() }
+    .onChange(of: own) { Settings.tint = $0; panel.onLook() }
+    .onChange(of: size) { Settings.size = $0; panel.onLook() }
     .onChange(of: follows) { Settings.follows = $0; panel.onPlace() }
+  }
+  private func tile(_ one: Shape) -> some View {
+    let on = shape == one
+    return Button { shape = one; coat = Settings.coat(one) } label: {
+      HStack(spacing: 8) {
+        FigureView(shape: one, look: on ? look : Settings.look(one), size: 42, run: over == one)
+        Text(one.name).font(.system(size: 13, weight: .medium)).foregroundStyle(on ? Color.first : Color.second)
+        Spacer(minLength: 0)
+      }
+      .padding(.leading, 10).frame(maxWidth: .infinity).frame(height: 54)
+      .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(on ? Color.white.opacity(0.16) : over == one ? Color.fill : Color.box))
+      .contentShape(Rectangle())
+    }.buttonStyle(.plain).onHover { over = $0 ? one : over == one ? nil : over }.accessibilityLabel(one.name).accessibilityAddTraits(on ? .isSelected : [])
+  }
+}
+// A coat as a small ball of its two main colours.
+private struct Swatch: View {
+  let look: Palette, on: Bool
+  var body: some View {
+    ZStack {
+      Circle().fill(Color(nsColor: look.show[0].color))
+      Circle().fill(Color(nsColor: look.show[1].color)).mask(alignment: .bottomTrailing) { Rectangle().frame(width: 30, height: 30).rotationEffect(.degrees(45)).offset(x: 14, y: 14) }
+      Circle().fill(LinearGradient(colors: [.white.opacity(0.38), .clear], startPoint: .top, endPoint: .center))
+      Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
+    }
+    .frame(width: 23, height: 23).padding(3).overlay(Circle().strokeBorder(Color.white, lineWidth: 1.8).opacity(on ? 1 : 0)).contentShape(Circle())
+  }
+}
+private struct Try: ButtonStyle {
+  @State private var over = false
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label.font(.system(size: 11.5, weight: .medium)).foregroundStyle(Color.black.opacity(over ? 0.9 : 0.66))
+      .padding(.horizontal, 10).frame(height: 24).background(Capsule().fill(Color.white.opacity(over ? 0.72 : 0.42)))
+      .contentShape(Capsule()).scaleEffect(configuration.isPressed && !calm ? 0.96 : 1).onHover { over = $0 }
   }
 }
 
@@ -133,77 +169,6 @@ private struct Well: View {
         .padding(3).overlay(Circle().strokeBorder(Color.white, lineWidth: 1.8).opacity(own ? 1 : 0)).contentShape(Circle())
     }.buttonStyle(.plain).help("Another colour").accessibilityLabel("Another colour").onDisappear { Colors.shared.close() }
   }
-}
-
-// A little ground on which it follows your mouse, or strolls about by itself.
-private struct Playground: NSViewRepresentable {
-  let shape: Shape, tint: Tint, small: Bool
-  final class Ground: Sheet {
-    var figure: Figure = Arrow(), shape: Shape?, scale: CGFloat = 1
-    private var pose = Pose(), x = Spring(0, response: 0.3, damping: 0.8), y = Spring(0, response: 0.3, damping: 0.8), side = Spring(1, response: 0.28, damping: 0.86), time = 0.0, hand: CGPoint?
-    lazy var ticker = Ticker(self) { [weak self] time in self?.step(time) ?? false }
-    private func step(_ dt: CGFloat) -> Bool {
-      guard window?.isVisible == true, bounds.width > 40 else { return false }
-      time += Double(dt)
-      // A round of ten seconds: there, a rest, back, a rest.
-      let part = (time / 4.6).truncatingRemainder(dividingBy: 2), left = bounds.width * 0.2, right = bounds.width * 0.74
-      let goal = hand.map { CGPoint(x: $0.x + 12, y: $0.y + 14) } ?? CGPoint(x: part < 1 ? right : left, y: bounds.midY - 17 * scale)
-      if hand == nil { x.feel(0.95, 1); y.feel(0.6, 1) } else { x.feel(0.25, 0.8); y.feel(0.25, 0.8) }
-      x.goal = min(max(goal.x, 6), bounds.width - 44); y.goal = min(max(goal.y, 6), bounds.height - 40)
-      if x.value == 0 { x.jump(left); y.jump(goal.y) }
-      let old = x.value
-      x.step(dt); y.step(dt)
-      let speed = dt > 0 ? (x.value - old) / dt : 0
-      if abs(speed) > 40 { side.goal = speed > 0 ? -1 : 1 } else if hand != nil { side.goal = 1 }
-      side.step(dt)
-      pose.pace += (min(1, abs(speed) / 420) - pose.pace) * min(1, dt * 10)
-      pose.phase += dt * (1.1 + 2.6 * pose.pace)
-      pose.face = side.value
-      pose.lean = max(-0.2, min(0.2, -speed / 4000))
-      let blink = (time / 3.1).truncatingRemainder(dividingBy: 1) * 3.1 / 0.17
-      pose.blink = blink < 1 ? CGFloat(sin(Double.pi * blink)) : 0
-      pose.breath = CGFloat(0.5 - 0.5 * cos(time * 2.4))
-      place()
-      return true
-    }
-    func place() {
-      figure.set(pose)
-      CATransaction.begin()
-      CATransaction.setDisableActions(true)
-      figure.root.transform = CATransform3DMakeScale(scale, scale, 1)
-      figure.root.position = CGPoint(x: x.value + (22 - figure.hot.x) * scale, y: y.value + (22 - figure.hot.y) * scale)
-      CATransaction.commit()
-    }
-    func dress(_ shape: Shape, _ tint: Tint, _ small: Bool) {
-      if self.shape != shape { figure.root.removeFromSuperlayer(); figure = shape.make(); figure.root.isGeometryFlipped = false; layer?.addSublayer(figure.root); self.shape = shape }
-      figure.tint = tint
-      scale = small ? 0.74 : 1
-      if calm { x.jump(bounds.midX - 14); y.jump(bounds.midY - 17); place() } else { place(); ticker.start() }
-    }
-    override func layout() { super.layout(); if calm { x.jump(bounds.midX - 14); y.jump(bounds.midY - 17); place() } else { ticker.start() } }
-    override func viewDidMoveToWindow() { if window == nil { ticker.stop() } }
-    override func updateTrackingAreas() { trackingAreas.forEach(removeTrackingArea); addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)) }
-    override func mouseMoved(with event: NSEvent) { hand = convert(event.locationInWindow, from: nil); ticker.start() }
-    override func mouseExited(with event: NSEvent) { hand = nil }
-  }
-  func makeNSView(context: Context) -> Ground {
-    let view = Ground()
-    view.wantsLayer = true
-    view.layer?.cornerRadius = 14
-    view.layer?.cornerCurve = .continuous
-    view.layer?.masksToBounds = true
-    let ground = CAGradientLayer()
-    ground.colors = [CGColor(srgbRed: 0.93, green: 0.94, blue: 0.96, alpha: 1), CGColor(srgbRed: 0.78, green: 0.83, blue: 0.9, alpha: 1), CGColor(srgbRed: 0.2, green: 0.24, blue: 0.33, alpha: 1)]
-    ground.locations = [0, 0.5, 0.5]
-    ground.startPoint = CGPoint(x: 0, y: 0.5)
-    ground.endPoint = CGPoint(x: 1, y: 0.5)
-    ground.frame = CGRect(x: 0, y: 0, width: 600, height: 84)
-    view.layer?.addSublayer(ground)
-    view.setAccessibilityLabel("Preview")
-    return view
-  }
-  func updateNSView(_ view: Ground, context: Context) { view.dress(shape, tint, small); (view.layer?.sublayers?.first as? CAGradientLayer)?.frame = CGRect(x: 0, y: 0, width: 436, height: 84) }
-  func sizeThatFits(_ proposal: ProposedViewSize, nsView: Ground, context: Context) -> CGSize? { CGSize(width: proposal.width ?? 436, height: 84) }
 }
 
 // ── Shortcut ─────────────────────────────────────────────────────────────
@@ -328,98 +293,6 @@ struct ShortcutPage: View {
   }
 }
 
-// ── Connections ──────────────────────────────────────────────────────────
-
-// Apps Glide can work with directly, through Composio. The engine does it; this only shows it.
-final class Links: ObservableObject {
-  struct App: Identifiable, Equatable { let id: String, name: String; var connected: Bool; let icon: URL? }
-  @Published var apps: [App] = []
-  @Published var ready: Bool? // nil: not known yet
-  @Published var problem = ""
-  @Published var busy: Set<String> = []
-  var send: ([String: Any]) -> Void = { _ in }
-
-  func ask() { send(["type": "connections"]) }
-  func take(_ message: [String: Any]) {
-    withAnimation(.quick) {
-      ready = message["ready"] as? Bool ?? false
-      problem = message["error"] as? String ?? ""
-      if let all = message["apps"] as? [[String: Any]] {
-        apps = all.compactMap { one in
-          guard let id = one["id"] as? String, !id.isEmpty else { return nil }
-          return App(id: id, name: one["name"] as? String ?? id.capitalized, connected: one["connected"] as? Bool ?? false, icon: (one["icon"] as? String).flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil })
-        }.sorted { ($0.connected ? 0 : 1, $0.name.lowercased()) < ($1.connected ? 0 : 1, $1.name.lowercased()) }
-      }
-      busy = []
-    }
-  }
-  func set(_ app: String, _ on: Bool) {
-    busy.insert(app)
-    if on { Settings.never.removeAll { $0 == app } }
-    send(["type": on ? "connect" : "disconnect", "app": app])
-    DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in self?.busy.remove(app) } // the browser was closed
-  }
-}
-
-struct ConnectionsPage: View {
-  @ObservedObject var links: Links
-  @State private var key = ""
-  @State private var search = ""
-  private var shown: [Links.App] { search.isEmpty ? links.apps : links.apps.filter { $0.name.localizedCaseInsensitiveContains(search) } }
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Hint("With a connected app Glide works directly, without clicking through it. The connection is made by Composio, in your browser.").padding(.horizontal, 4)
-      if links.ready == false {
-        Box {
-          VStack(alignment: .leading, spacing: 9) {
-            Text("Composio key").font(.system(size: 13, weight: .medium)).foregroundStyle(Color.first)
-            HStack(spacing: 8) {
-              Entry("Paste your key", text: $key, secret: true).onSubmit(save)
-              if key.isEmpty { Button("Get a key") { NSWorkspace.shared.open(URL(string: "https://composio.dev")!) }.buttonStyle(Push(small: true)) } else { Button("Save", action: save).buttonStyle(Push(strong: true, small: true)) }
-            }
-            Hint("You need it once. It is kept by Glide on this Mac.")
-          }.padding(14)
-        }
-      }
-      if !links.problem.isEmpty { Text(links.problem).font(.system(size: 12)).foregroundStyle(Color.alarm).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4) }
-      if links.apps.count > 8 { Entry("Find an app", text: $search) }
-      if !shown.isEmpty {
-        Box {
-          ForEach(Array(shown.enumerated()), id: \.element.id) { index, app in
-            if index > 0 { Rule(inset: 52) }
-            HStack(spacing: 12) {
-              Badge(app: app)
-              VStack(alignment: .leading, spacing: 1) {
-                Text(app.name).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.first).lineLimit(1)
-                if app.connected { Hint("Connected") }
-              }
-              Spacer(minLength: 0)
-              Button(links.busy.contains(app.id) ? (app.connected ? "Removing…" : "In your browser…") : app.connected ? "Disconnect" : "Connect") { links.set(app.id, !app.connected) }
-                .buttonStyle(Push(small: true)).disabled(links.busy.contains(app.id) || (links.ready == false && !app.connected)).accessibilityLabel(app.connected ? "Disconnect \(app.name)" : "Connect \(app.name)")
-            }.padding(.horizontal, 14).frame(height: 46)
-          }
-        }
-      } else if links.ready == nil { Hint("Asking which apps there are…").padding(.horizontal, 4) } else if !search.isEmpty { Hint("No app with that name.").padding(.horizontal, 4) }
-    }.onAppear { links.ask() }
-  }
-  private func save() {
-    let text = key.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty else { return }
-    links.send(["type": "connections_key", "key": text])
-    key = ""
-  }
-}
-
-struct Badge: View {
-  let app: Links.App
-  var body: some View {
-    ZStack {
-      RoundedRectangle(cornerRadius: 7, style: .continuous).fill(app.icon == nil ? Color.fill : .white)
-      if let icon = app.icon { AsyncImage(url: icon) { image in image.resizable().scaledToFit().padding(4) } placeholder: { Text(app.name.prefix(1)).foregroundStyle(.black) } } else { Text(app.name.prefix(1)).font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.first) }
-    }.frame(width: 26, height: 26).accessibilityHidden(true)
-  }
-}
-
 // ── About ────────────────────────────────────────────────────────────────
 
 struct AboutPage: View {
@@ -431,7 +304,7 @@ struct AboutPage: View {
       HStack(spacing: 12) {
         FigureView(size: 40)
         VStack(alignment: .leading, spacing: 2) {
-          Text("Glide \(Update.version)").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.first)
+          Text("Glide \(Update.version) (\(Update.build))").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.first)
           Hint(!panel.updating.isEmpty ? panel.updating : !panel.news.isEmpty ? "Glide \(panel.news) is ready. Your settings and permissions stay." : answer.isEmpty ? "Free and open source" : answer)
         }
         Spacer(minLength: 0)
