@@ -1,5 +1,22 @@
 # What changed
 
+## 0.11.1
+
+26 December 2026.
+
+- **You see your words again while you say them**, in one quiet line. Glide gets them first and draws them after that, so it starts just as early.
+- **It keeps listening after a task.** One tap of the shortcut and the microphone stays open until you switch it off. Before, it closed some seconds after "done". If you want that back: **After a request**, **Stop**, in the notch.
+- **It hears you while it talks.** Talk over its answer and it falls silent. Before, it heard nothing until it had finished speaking.
+- **You can always type in the notch.** After a task had begun, the line took the cursor but not the keys.
+- **The bar of voice mode is clear glass** with light along its edge.
+- **A new Glide starts with the newest Claude Opus**, at low reasoning, instead of Haiku. It is quicker and uses about 40 times as much of your plan. What you have chosen already stays.
+- **The list of models says how much of your plan a task usually takes** with each of them.
+- **Copying keeps the sign in front**: the + of a phone number, the $ of a price. Glide used to drop it.
+- **It waits for the window** of an app that runs without one, before it presses anything.
+- **An app that is slow to come gets its own words.** Glide took the window still in front for the new one, and could type into it.
+- **It says done when the page is there**, not while it still loads. It waits two seconds for that at most.
+- **It does not say done right after a paste it could not see arrive.** It looks first.
+
 ## 0.11.0
 
 26 December 2026.

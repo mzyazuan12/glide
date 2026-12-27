@@ -9,7 +9,7 @@ import ScreenCaptureKit
 final class Speakers: NSObject, SCStreamOutput, SCStreamDelegate {
   private let queue = DispatchQueue(label: "glide.speakers")
   private var stream: SCStream?, starting = false, wanted = false, failed = Date.distantPast
-  private var levels: [(at: Date, level: Float)] = [], sum: Float = 0, count = 0
+  private var levels: [(at: Date, level: Float)] = [], own: [(at: Date, level: Float)] = [], sum: Float = 0, count = 0
   private(set) var runs = false
 
   // Another app has its sound on. It may be silent all the same. The first question is quick, the second one is not.
@@ -91,6 +91,13 @@ final class Speakers: NSObject, SCStreamOutput, SCStreamDelegate {
     levels.append((at, level))
     if levels.count > 60 { levels.removeFirst(30) }
   }
+  // Glide's own voice is not in that stream. Twenty steps a second, the last one ends at `end`.
+  func spoke(_ steps: [Float], until end: Date) {
+    queue.async {
+      self.own += steps.enumerated().map { (end.addingTimeInterval(-0.05 * Double(steps.count - $0.offset)), $0.element) }
+      self.own.removeFirst(max(0, self.own.count - 60))
+    }
+  }
   func test(_ level: Float) { queue.async { self.runs = true; self.note(level, Date()) } }
 
   // Something was to be heard just now. Some apps keep their sound on without a sound.
@@ -101,7 +108,7 @@ final class Speakers: NSObject, SCStreamOutput, SCStreamDelegate {
     queue.sync {
       (0..<steps).reversed().map { step in
         let at = before.addingTimeInterval(-0.05 * Double(step))
-        return levels.last { $0.at <= at && $0.at > at.addingTimeInterval(-0.11) }?.level ?? -90
+        return [levels, own].compactMap { $0.last { $0.at <= at && $0.at > at.addingTimeInterval(-0.11) }?.level }.max() ?? -90
       }
     }
   }

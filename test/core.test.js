@@ -190,6 +190,16 @@ test("an app that was not running has a window of its own: what was written blin
   assert.match(model.told[1], /Safari was not running and starts with a window of its own/);
 });
 
+test("an app that is slow to come is waited for: the window in front is still another one's", async () => {
+  const desk = new Desk(), begun = Date.now(), front = () => (Date.now() - begun < 300 ? { ok: true, pid: 1, window: "Old" } : { ok: true, pid: 2, window: "Notes" });
+  let typedInto = 0;
+  desk.onOpen = (name) => ({ ok: true, app: name, pid: 2, front: false });
+  desk.focus = async () => front();
+  desk.onRequest = async ({ op }) => { if (op === "text") typedInto = front().pid; return { ok: true, t: 1 }; };
+  await session(desk, brain(["open Notes\ntext milk\ndone"])).run({ task: "write milk into Notes" });
+  assert.equal(typedInto, 2);
+});
+
 test("what is finished in a sentence is done while the sentence goes on", async () => {
   const desk = new Desk(), tasks = new LiveTasks();
   const model = brain([
@@ -708,6 +718,84 @@ test("done is not believed when nothing at all has happened on the screen, once"
   assert.equal(result.summary, "it was already so");
   assert.match(model.told[1], /You wrote done, but nothing at all changed/);
   assert.equal(pictures(model.calls[1].at(-1)), 0, "the same picture is not sent twice");
+});
+
+test("keys wait until an app that runs without a window has one again", async () => {
+  const desk = new Desk();
+  let window = "", early = 0;
+  desk.onOpen = () => { setTimeout(() => { window = "Notes"; }, 250); return { ok: true, app: "Notes" }; };
+  desk.focus = async () => ({ ok: true, app: "Notes", window });
+  desk.onRequest = async ({ op }) => { if (op === "key" && !window) early += 1; };
+  await session(desk, brain(["open Notes\nkey cmd+n\ndone"])).run({ task: "a new note" });
+  assert.equal(early, 0, "nothing is pressed before there is a window");
+  assert.equal(desk.did("key").length, 1);
+});
+
+test("an app that never shows a window holds up the work only for a moment", async () => {
+  const desk = new Desk(), begun = Date.now();
+  desk.focus = async () => ({ ok: true, app: "Menu Thing", window: "" });
+  await session(desk, brain(["open Menu Thing\nkey cmd+n\ndone"])).run({ task: "t" });
+  assert.equal(desk.did("key").length, 1);
+  assert.ok(Date.now() - begun < 2500);
+});
+
+// A field that takes a paste, or loses it.
+function pasteInto(desk, takes) {
+  let text = "";
+  desk.field = async () => ({ ok: true, text, at: text.length });
+  desk.onRequest = async ({ op, key }) => { if (op === "key" && key === "v" && takes()) text += desk.board.text; };
+  const paste = desk.paste.bind(desk);
+  desk.paste = async (words) => { if (takes()) text += words; return paste(words); };
+}
+
+for (const [name, line] of [["what was copied", "paste"], ["words of its own", "paste Buy milk"]]) {
+  test(`done right after pasting ${name} counts when the words stand there`, async () => {
+    const desk = new Desk();
+    pasteInto(desk, () => true);
+    const model = brain([`key cmd+n\n${line}\ndone It is in the note`]);
+    assert.equal((await session(desk, model).run({ task: "note it" })).summary, "It is in the note");
+    assert.equal(model.calls.length, 1, "no second look is paid for");
+  });
+
+  test(`done right after pasting ${name} is sent back once when nobody has seen it arrive`, async () => {
+    const desk = new Desk();
+    let ready = false;
+    pasteInto(desk, () => ready);
+    const model = brain([`key cmd+n\n${line}\ndone It is in the note`, async function* () { ready = true; yield { text: `${line}\ndone Now it is there` }; }]);
+    assert.equal((await session(desk, model).run({ task: "note it" })).summary, "Now it is there");
+    assert.match(model.told[1], /not seen whether what you pasted arrived/);
+  });
+}
+
+test("an earlier doubt in the same task does not let an unseen paste pass", async () => {
+  const model = brain(["fail I cannot", "paste Buy milk\ndone Written", "done It stands there"]);
+  assert.equal((await session(new Desk(), model).run({ task: "write it" })).summary, "It stands there");
+});
+
+test("an app that never takes a paste does not keep the work going for ever, and is not called done", async () => {
+  const desk = new Desk();
+  pasteInto(desk, () => false);
+  const model = brain(["key cmd+n\npaste Buy milk\ndone Written"]);
+  const { status } = await session(desk, model).run({ task: "write it" });
+  assert.equal(status, "stalled");
+  assert.equal(model.calls.length, 4);
+});
+
+test("a sign in front of the first word or behind the last one is copied when it was named", () => {
+  const cut = (text, first, last, html) => cutOut({ text, html }, first, last);
+  assert.equal(cut("Phone +44 527 885 2580 Opening hours", "+44 527 885", "527 885 2580").text, "+44 527 885 2580");
+  assert.equal(cut("Total: $ 1,200 to 30 € a day", "$1,200", "30 €").text, "$ 1,200 to 30 €");
+  assert.equal(cut("It was -5 degrees in C++ land", "-5 degrees", "C++").text, "-5 degrees in C++");
+  assert.equal(cut("Phone +44 527", "44", "527").text, "44 527", "what was not named stays out");
+  assert.equal(cut("a - 44 527", "+44", "527").text, "44 527", "another sign than the one named stays out");
+  assert.match(cut("Price +44 & more", "+44", "more", "<b>Price</b> <i>&#43;44 &amp; more</i>").html, /<i>&#43;44 &amp; more$/);
+});
+
+test("a page that cannot tell its text gets one more look after a paste, not two", async () => {
+  const desk = new Desk();
+  const model = brain(["paste Buy milk\ndone Written", "done It stands there"]);
+  assert.equal((await session(desk, model).run({ task: "write it" })).summary, "It stands there");
+  assert.equal(model.calls.length, 2);
 });
 
 test("the shortcuts of an app are told once, when it first comes to the front", async () => {

@@ -230,6 +230,12 @@ final class Choice: ObservableObject {
   var models: [String] { chosen?.models ?? Settings.models }
   private var spec: String { let written = model.trimmingCharacters(in: .whitespaces); return chosen.map { "\($0.id):\(written.isEmpty ? $0.models[0] : written)" } ?? (tool == Choice.own ? written : "") }
   var provider: String { Settings.provider(spec) }
+  var use: String { Settings.use(spec) }
+  var share: String { Settings.share(spec) }
+  func label(_ model: String) -> String {
+    let use = Settings.use("\(tool):\(model)")
+    return model == "default" ? "The one set there" : use.isEmpty ? model : "\(model), \(use)"
+  }
   var saved: Bool { complete && Settings.hasSavedKey(Settings.account(provider)) }
   var hasKey: Bool { !Settings.needsKey(spec) || saved }
   var complete: Bool { !tool.isEmpty && spec.contains(":") && !spec.hasSuffix(":") && (provider != "custom" || Settings.valid(Settings.endpoint)) }
@@ -312,9 +318,12 @@ struct ChoiceView: View {
             }
           }
           Hint(choice.provider == "xai" ? "Billed by the xAI API. The model has to accept pictures." : "The model has to accept pictures. Keys stay in your Keychain.")
+          if !choice.use.isEmpty { Hint("Usually \(choice.use). Your provider bills it.") }
         }.padding(.horizontal, 14).padding(.bottom, 12)
       } else {
-        Row(name: "Model") { Pick(all: (choice.models.contains(choice.model) ? choice.models : choice.models + [choice.model]).map { ($0, $0 == "default" ? "The one set there" : $0) }, value: $choice.model) }
+        Row(name: "Model", about: choice.share.isEmpty ? "" : "A task usually takes \(choice.share).") {
+          Pick(all: (choice.models.contains(choice.model) ? choice.models : choice.models + [choice.model]).map { ($0, choice.label($0)) }, value: $choice.model)
+        }
         Rule()
         Row(name: "Reasoning") { Segments(all: Settings.efforts.map { ($0.value, $0.name) }, value: $choice.effort) }
       }

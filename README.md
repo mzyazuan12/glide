@@ -67,7 +67,7 @@ You can also download `Glide.zip` from [Releases](https://github.com/mzyazuan12/
 ## What it can do
 
 - **It acts while you talk.** The model writes one command per line, and each line runs the moment it is written. While that goes on, the next picture and your next words are on their way to it already. What holds nothing to do, such as a cough or a stray word, is ignored.
-- **Voice mode, if you want it.** The microphone stays open and [you just talk](docs/guide.md#voice-mode). A small bar of glass shows that it listens and what it is doing, and it leaves alone what you say to others.
+- **It keeps listening.** After one tap the microphone stays open until you switch it off, and [you just talk](docs/guide.md#voice-mode), also over its answers. A small bar of glass shows your words and what it is doing, and it leaves alone what you say to others.
 - **One long conversation.** "It", "the second one" and "the same again" mean what you think, also in long tasks and [in the next one](docs/guide.md#it-remembers-what-you-just-said).
 - **Undo.** One press in the notch [takes back what the last task did](docs/guide.md#undo), as far as that is possible.
 - **It knows the shortcuts.** Those that work on every Mac, and those of the app in front, [read from its menus](docs/guide.md#keys-and-menus-by-name) in your language.
@@ -99,7 +99,7 @@ Six models got the same 12 spoken tasks of two to five steps on 26 December 2026
 | GPT-6.2 Sol low | 10 of 12 | 6.9 s | up to 0.008 % | up to 0.04 % |
 | GPT-6.1 Terra low | 11 of 12 | 26.6 s, held up by Codex | up to 0.002 % | up to 0.01 % |
 
-Opus is the quickest and uses about 40 times as much as Haiku for a whole task. It ran with a fix that comes after 0.11.0, the others with 0.11.0. Pro and Plus are worked out from the larger plans, which were measured. With 12 tasks each, one more or less right says little. [How it was measured](docs/measured.md#six-models-on-the-same-tasks).
+Opus is the quickest and uses about 40 times as much as Haiku for a whole task. It ran with a fix that 0.11.1 brings, the others with 0.11.0. Pro and Plus are worked out from the larger plans, which were measured. With 12 tasks each, one more or less right says little. [How it was measured](docs/measured.md#six-models-on-the-same-tasks).
 
 ## Good to know
 

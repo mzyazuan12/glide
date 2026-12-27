@@ -184,7 +184,8 @@ final class Ears {
   private var sentence = false                 // between its first sound and the end that settle() marks
   private var gate = SpeechGate()
   private var kept: [Int16] = [], keptRate = 16000 // this sentence, for a speech service
-  private var muted = false
+  private var own = false, measured = false    // Glide itself talks, and whether it is known how loud
+  private var deaf: Bool { own && !(measured && echo.known) }
   private var round = 0                        // changes when the microphone is switched off
 
   var onTrouble: (String) -> Void = { _ in }
@@ -199,7 +200,7 @@ final class Ears {
   private(set) var unsure = false
   private let speakers = Speakers(), looks = DispatchQueue(label: "glide.sound", qos: .utility)
   private var plays = false                    // another app has its sound on
-  private var filter = false, echo = Echo(), steps = 0 // on the queue; steps: how long this sentence is, in twentieths of a second
+  private var others = false, echo = Echo(), steps = 0 // on the queue; steps: how long this sentence is, in twentieths of a second
   private var looking = false
   private func lookForSound() {
     guard guarded, !looking else { return }
@@ -213,12 +214,12 @@ final class Ears {
     if on || plays { speakers.listen(on) } // again and again: macOS may have ended it, after sleep or with another display
     if on != plays {
       plays = on
-      queue.async { self.filter = on; self.echo.pause() }
+      queue.async { self.others = on; self.echo.pause() }
     }
     unsure = on && (speakers.runs ? speakers.loud && !queue.sync { echo.known } : true)
   }
   private func compare(_ buffer: AVAudioPCMBuffer) { // on the queue
-    let all = Ears.levels(buffer), now = Date()
+    let all = buffer.levels, now = Date()
     for (index, level) in all.enumerated() {
       let was = echo.here
       echo.hear(level, speakers.levels(before: now.addingTimeInterval(-0.05 * Double(all.count - 1 - index)), 6))
@@ -226,6 +227,7 @@ final class Ears {
       if echo.here != was { journal(echo.here ? "ears: that is this Mac's own sound (\(Int(echo.gain ?? 0)) dB)" : "ears: somebody talks") }
     }
   }
+  private var filter: Bool { others || own }
   private var video: Bool { filter && steps > 0 && echo.share(steps) > 0.6 } // most of this sentence
 
   // ── Looking after it ──
@@ -288,16 +290,18 @@ final class Ears {
     }
   }
 
-  // While Glide itself talks, nothing is heard.
-  func mute(_ on: Bool) {
+  // While Glide itself talks, its voice is told apart like a video's, and somebody can talk over it.
+  // Until it is known how loud that voice arrives here, nothing is heard.
+  func speaks(_ on: Bool, measured: Bool) {
     queue.async {
-      self.muted = on
-      if on {
-        if self.gate.talking { DispatchQueue.main.async { self.onVoice(false) } }
-        self.gate = SpeechGate()
-      }
+      if on && !self.own && !self.others { self.echo.pause() }
+      (self.own, self.measured) = (on, measured)
+      guard self.deaf else { return }
+      if self.gate.talking { DispatchQueue.main.async { self.onVoice(false) } }
+      self.gate = SpeechGate()
     }
   }
+  func spoke(_ levels: [Float], until end: Date) { speakers.spoke(levels, until: end) }
 
   private static func ask(_ service: String, _ sound: Data?, _ names: [String]) async -> Result<String, Error>? {
     guard let sound else { return nil }
@@ -525,7 +529,7 @@ final class Ears {
         buffer.frameLength = size // then silence, like a quiet room
         for channel in 0..<Int(buffer.format.channelCount) { for index in 0..<Int(size) { buffer.floatChannelData![channel][index] = Float.random(in: -0.0008...0.0008) } }
       }
-      if let theirs, let same = AVAudioPCMBuffer(pcmFormat: theirs.processingFormat, frameCapacity: size) { theirs.framePosition = min(theirs.length, file.framePosition); try? theirs.read(into: same, frameCount: size); self.speakers.test(same.frameLength > 0 ? Ears.level(same) : -90) }
+      if let theirs, let same = AVAudioPCMBuffer(pcmFormat: theirs.processingFormat, frameCapacity: size) { theirs.framePosition = min(theirs.length, file.framePosition); try? theirs.read(into: same, frameCount: size); self.speakers.test(same.frameLength > 0 ? same.level : -90) }
       self.take(buffer)
     }
     timer.resume()
@@ -556,25 +560,12 @@ final class Ears {
     }
     guard ready.frameLength > 0 else { return }
     if filter { compare(buffer) }
-    hear(ready, level: Ears.level(buffer), seconds: Double(ready.frameLength) / format.sampleRate)
-  }
-
-  private static func level(_ buffer: AVAudioPCMBuffer) -> Float { level(buffer, 0..<Int(buffer.frameLength)) }
-  private static func level(_ buffer: AVAudioPCMBuffer, _ part: Range<Int>) -> Float {
-    guard let data = buffer.floatChannelData?[0], !part.isEmpty else { return -90 }
-    var sum: Float = 0
-    for index in part { sum += data[index * buffer.stride] * data[index * buffer.stride] }
-    return 10 * log10(sum / Float(part.count) + 1e-9)
-  }
-  // In steps of a twentieth of a second. The microphone gives a tenth at once.
-  private static func levels(_ buffer: AVAudioPCMBuffer) -> [Float] {
-    let all = Int(buffer.frameLength), count = max(1, Int((Double(all) / buffer.format.sampleRate * 20).rounded()))
-    return (0..<count).map { level(buffer, (all * $0 / count)..<(all * ($0 + 1) / count)) }
+    hear(ready, level: buffer.level, seconds: Double(ready.frameLength) / format.sampleRate)
   }
 
   private func hear(_ buffer: AVAudioPCMBuffer, level: Float, seconds: Double) {
     zero = level < -88 ? zero + seconds : 0
-    if muted { return }
+    if deaf { return }
     let wasTalking = gate.talking
     gate.hear(filter && echo.here ? min(level, gate.floorLevel) : level, seconds: seconds)
     let talking = gate.talking
@@ -749,7 +740,7 @@ final class Ears {
       self.sentence = false
       self.gate = SpeechGate()
       self.converter = nil
-      self.muted = false
+      self.own = false
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in if let self, !self.on, !self.leaving { self.getReady() } }
   }

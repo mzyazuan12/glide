@@ -280,7 +280,7 @@ do {
 Settings.defaults.setVolatileDomain(["voice": "mac"], forName: UserDefaults.argumentDomain)
 let voice = Voice.shared
 var starts = 0
-voice.onTalk = { if $0 { starts += 1 } }
+voice.onTalk = { on, _ in if on { starts += 1 } }
 voice.startAnswer("First sentence.")
 voice.finishAnswer("First sentence. Second sentence.")
 voice.finishAnswer("First sentence. Second sentence.")

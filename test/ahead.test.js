@@ -467,3 +467,25 @@ test("while an app starts the model hears that, and what it goes on with by name
     assert.equal(model.told.length, questions);
   }
 });
+
+test("it says done when the page is there, also when the end was written before they stopped speaking", async () => {
+  const atOnce = () => "open site.test/a\nrest\ndone there", looksFirst = (told, count) => (count === 1 ? "open site.test/a\nrest\nlook" : "done there");
+  for (const [lanes, says] of [[1, atOnce], [3, atOnce], [3, looksFirst]]) {
+    const desk = new Desk(), model = brain(says, { lanes }), live = session(desk, model);
+    let opened = 0, loaded = 0;
+    const { request } = desk;
+    desk.request = async function (payload) { if (payload.op === "address") { opened = Date.now(); setTimeout(() => this.show(), 30); } return request.call(this, payload); };
+    desk.page = async () => {
+      if (!opened) return { ok: true, url: "https://old.test/", loaded: true, pid: 7 };
+      if (Date.now() - opened < 400) return { ok: true, url: "https://site.test/a", loaded: false, pid: 7 };
+      loaded ||= Date.now();
+      return { ok: true, url: "https://site.test/a", loaded: true, pid: 7 };
+    };
+    const run = live.run({ task: "open site.test/a", listening: true });
+    await until(() => opened);
+    live.hear("open site.test/a", { final: true, spoken: true });
+    const result = await run;
+    assert.equal(result.summary, "there");
+    assert.ok(loaded, "the page had come");
+  }
+});

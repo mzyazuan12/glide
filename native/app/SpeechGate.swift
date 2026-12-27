@@ -1,3 +1,5 @@
+import AVFoundation
+
 // Keep only a short history of levels, independent of the recogniser.
 struct SpeechGate {
   private(set) var floorLevel: Float = -58
@@ -33,5 +35,21 @@ struct SpeechGate {
           last.isLetter || last.isNumber || ".,!?".contains(last),
           first.isLetter || first.isNumber else { return a + b }
     return a + " " + b
+  }
+}
+
+// How loud it is, in decibels.
+extension AVAudioPCMBuffer {
+  var level: Float { level(0..<Int(frameLength)) }
+  // In steps of a twentieth of a second. The microphone gives a tenth at once.
+  var levels: [Float] {
+    let all = Int(frameLength), count = max(1, Int((Double(all) / format.sampleRate * 20).rounded()))
+    return (0..<count).map { level((all * $0 / count)..<(all * ($0 + 1) / count)) }
+  }
+  private func level(_ part: Range<Int>) -> Float {
+    guard let data = floatChannelData?[0], !part.isEmpty else { return -90 }
+    var sum: Float = 0
+    for index in part { sum += data[index * stride] * data[index * stride] }
+    return 10 * log10(sum / Float(part.count) + 1e-9)
   }
 }

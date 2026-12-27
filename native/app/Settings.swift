@@ -10,11 +10,21 @@ enum Settings {
   struct Provider: Decodable, Identifiable {
     let id: String, name: String, example: String
   }
-  static let providers: [Provider] = {
-    let url = URL(fileURLWithPath: Engine.folder).appendingPathComponent("src/providers.json")
-    let catalog = (try? JSONDecoder().decode([Provider].self, from: Data(contentsOf: url))) ?? []
-    return catalog + [Provider(id: "custom", name: "Custom · OpenAI compatible", example: "")]
-  }()
+  private static func list<Entry: Decodable>(_ file: String) -> [Entry] {
+    let url = URL(fileURLWithPath: Engine.folder).appendingPathComponent("src/\(file).json")
+    return (try? JSONDecoder().decode([Entry].self, from: Data(contentsOf: url))) ?? []
+  }
+  static let providers: [Provider] = list("providers") + [Provider(id: "custom", name: "Custom · OpenAI compatible", example: "")]
+  // What a spoken task of two to five steps came to with a model (docs/measured.md): the share of a plan's limit,
+  // or US cents for whoever pays for the tokens.
+  private struct Use: Decodable { let models: [String], cents: Double, plan: String }
+  private static let uses: [Use] = list("uses")
+  static func share(_ model: String) -> String { uses.first { $0.models.contains(model) }?.plan ?? "" }
+  static func use(_ model: String) -> String {
+    guard let use = uses.first(where: { $0.models.contains(model) }) else { return "" }
+    if ownSignIn.contains(provider(model)) { return use.plan.components(separatedBy: " of ")[0] + " a task" }
+    return "about \(use.cents < 10 ? String(format: "%.1f", use.cents) : String(Int(use.cents.rounded()))) ¢ a task"
+  }
   static var models: [String] { providers.map { $0.id + ":" + $0.example } }
   static var endpoint: String {
     get { defaults.string(forKey: "endpoint") ?? "" }
@@ -48,6 +58,8 @@ enum Settings {
   static var terminal: Bool { get { defaults.string(forKey: "terminal") != "off" } set { defaults.set(newValue ? "on" : "off", forKey: "terminal") } }
   // Voice mode: the microphone stays on, and the model knows what was meant for it.
   static var open: Bool { get { defaults.string(forKey: "listen") == "always" } set { defaults.set(newValue ? "always" : "key", forKey: "listen") } }
+  // Or the shortcut calls it for one request only.
+  static var once: Bool { get { defaults.bool(forKey: "one request") } set { defaults.set(newValue, forKey: "one request") } }
   // Where its bar is, from 0 to 1, counted from the lower left.
   static var spot: CGPoint {
     get { let at = defaults.array(forKey: "voice window") as? [Double] ?? []; return at.count == 2 ? CGPoint(x: at[0], y: at[1]) : CGPoint(x: 1, y: 0) }

@@ -39,8 +39,8 @@ Glide walks you through it in the notch, one step at a time, and its pointer sho
 
 | | |
 |---|---|
-| Tap right Option | Glide listens to one request and starts when you pause. Tap again to put it away. |
-| Tap right Option twice | [Voice mode](#voice-mode) on or off. |
+| Tap right Option | Glide listens, and goes on listening until you switch it off: [voice mode](#voice-mode). While it listens, a tap means that your next words are for Glide. |
+| Tap right Option twice | Voice mode off. |
 | Hold right Option | Talk, and let go to send. The microphone opens the moment the key goes down, so you can start at once. |
 | Rest the mouse on the notch, or click it | It opens. Type, look at earlier tasks, or change a setting. |
 | Return | Do it. While it works: change what it is doing. |
@@ -53,21 +53,23 @@ One key is quicker to reach than two or three, and hardly any app uses right Opt
 
 To have Glide ready after a restart, turn on **Open Glide when I log in** on the page About.
 
-Outside voice mode the microphone switches itself off after a minute in which nobody says anything, and after your request is done.
+If you want the microphone off again after each request, choose **Stop** at **After a request** in the notch. Then a tap is for one request, a tap twice switches voice mode on or off, and the microphone also switches itself off after a minute in which nobody says anything.
 
 When Glide asks before it clicks something like Delete, press Tab, or say "yes" or "no".
 
 ## Voice mode
 
-In voice mode the microphone stays open and there is no key to press: just talk. Turn it on in the notch, under **Listen**, or tap your shortcut twice.
+In voice mode the microphone stays open and there is no key to press: just talk. Tap your shortcut once, or turn it on in the notch, under **Listen**. It stays on after a task, and also when you open Glide again.
 
-A small bar of glass appears. It shows that Glide listens, in one line what it is doing and, when a task is done, **Undo**. What you say is not written down there. Drag it wherever you like, and it stays there. The notch keeps everything else and rests as usual. If Glide has a question, the notch opens with the answers.
+A small bar of glass appears. It shows your words while you say them, in one line what Glide is doing and, when a task is done, **Undo**. Drag it wherever you like, and it stays there. The notch keeps everything else and rests as usual. If Glide has a question, the notch opens with the answers.
 
 **It works while you talk.** What is certain is done at once, and what your next words may still change waits: the note opens while you say what goes into it, but nothing is searched for with half a phrase. After your last word it waits only as long as it needs to know that you have finished. What comes then is usually decided already.
 
 **It leaves other talk alone.** The model decides from the words whether something was meant for it. A sentence for somebody in the room is left without a reply. It gets this wrong now and then, mostly with sentences that could be either, such as "remind your sister that we leave at eight". Say "stop" if it starts on something you didn't mean.
 
 **Films and music.** Glide compares how loud your Mac plays with what the microphone hears, so a voice from your speakers is not taken for yours. You can talk over it.
+
+**Its own voice.** If Glide answers aloud, you can talk over it, and it falls silent. The first time it has to find out how loud its voice arrives at the microphone, which takes about a second or two. With this Mac's own voice it cannot do that and hears you when it has finished.
 
 **Calls.** While another app uses the microphone, such as a call or an app you dictate to, Glide takes nothing. This needs macOS 14.2 or later. On an older Mac, turn voice mode off before a call.
 
@@ -175,7 +177,7 @@ This Mac's own recogniser is free and offline, and Glide is quiet. The page Voic
 
 Voice keys are stored separately from the keys used for desktop control. Choosing a remote transcriber sends your sentence audio and, where supported, vocabulary hints. Choosing a remote voice sends the reply text. OpenRouter defaults to `openai/whisper-1` for transcription and `fish-audio/s3-pro` for speech. To speak with a voice from [Fish Audio](https://fish.audio), paste its ID, nothing else. An account without credit gets the free version of the same model, which has a daily limit. You can also name another model and one of its voices. Glide plays the sound as it arrives, about 0.3 seconds after asking (three sentences with a Fish voice, first one 1.0 s because the free version was only asked second).
 
-You can save a speech key or use it just for this session. "Try it" says at once whether it works and how long it took. This Mac still hears you as well, so Glide starts while you talk; the service gets each finished sentence once. When it has no answer after three seconds, Glide goes on with this Mac's own words. While Glide talks it doesn't listen, and the shortcut makes it quiet.
+You can save a speech key or use it just for this session. "Try it" says at once whether it works and how long it took. This Mac still hears you as well, so Glide starts while you talk; the service gets each finished sentence once. When it has no answer after three seconds, Glide goes on with this Mac's own words. The shortcut makes it quiet, and in voice mode you can simply [talk over it](#voice-mode).
 
 ## Its look
 
@@ -195,11 +197,11 @@ Rest the mouse on the notch and open the page **AI**.
 
 | Use | Model at first | Tried |
 |---|---|---|
-| Claude Code | haiku | yes, first command after about 1 s |
+| Claude Code | opus, always its newest one | yes, first command after about 1 s |
 | Codex, also the one inside the ChatGPT app | gpt-6.1-terra | yes, first command after about 3 s |
 | Grok Build, also Cursor's older `cursor-agent`, and OpenCode | whatever is set there | not yet with real tasks. Please open an issue if something is off |
 
-**Reasoning** sets how long it thinks before each step: high, medium or low. High is the most careful, low the quickest. Of the models tried through a plan, Claude Opus at low reasoning [answered quickest](measured.md#how-quickly-it-starts). It also uses far more of a plan than Haiku. [This table](measured.md#six-models-on-the-same-tasks) says what a task usually comes to with each model, how quick it is and how often it is right.
+**Reasoning** sets how long it thinks before each step: high, medium or low. High is the most careful, low the quickest. Of the models tried through a plan, Claude Opus at low reasoning [answered quickest](measured.md#how-quickly-it-starts). It also uses far more of a plan than Haiku. The list of models in the notch says what a task usually comes to with each of them, and [this table](measured.md#six-models-on-the-same-tasks) has their speed and accuracy too.
 
 Glide starts the installed tool. Usage and charges depend on your account and model. To be quick, Glide asks the model again while you speak and while it works: 12 to 18 times in a spoken task of two to five steps, depending on the model. Each of them counts towards your plan or key. [Grok Build](https://docs.x.ai/build/overview) requires a signed-in `grok` CLI that supports images over ACP. Check `/usage` there. The Grok API entry uses a separate xAI key. Choosing Grok Build does not transfer plan credits to API requests. The tool only answers: its own abilities, like running commands or changing files, are switched off, and Glide closes it if it tries.
 
@@ -211,8 +213,8 @@ CLI examples follow.
 
 | Model from | Write |
 |---|---|
-| [Anthropic](https://platform.claude.com) | `anthropic:claude-haiku-5-5` |
-| [OpenRouter](https://openrouter.ai/keys) | `openrouter:anthropic/claude-haiku-5.5` |
+| [Anthropic](https://platform.claude.com) | `anthropic:claude-opus-5-6` |
+| [OpenRouter](https://openrouter.ai/keys) | `openrouter:anthropic/claude-opus-5.6` |
 | [DeepSeek](https://platform.deepseek.com) | `deepseek:deepseek-flash` |
 | [OpenAI](https://platform.openai.com) | `openai:` and a model that reads images |
 | [Ollama](https://ollama.com) | `ollama:` and a model that reads images. No key needed |

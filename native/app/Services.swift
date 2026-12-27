@@ -172,11 +172,12 @@ enum Hearing {
 
 final class Voice: NSObject, AVSpeechSynthesizerDelegate {
   static let shared = Voice()
-  var onTalk: (Bool) -> Void = { _ in }   // while it talks, Glide does not listen to itself
+  var onTalk: (_ on: Bool, _ measured: Bool) -> Void = { _, _ in } // `measured`: onSound tells how loud it is
+  var onSound: ([Float], Date) -> Void = { _, _ in }
   var trouble: (String) -> Void = { _ in }
-  private(set) var talks = false { didSet { if talks != oldValue { onTalk(talks) } } }
+  private(set) var talks = false { didSet { if talks != oldValue { onTalk(talks, mac == nil) } } }
   private var filePlayer: AVAudioPlayer?
-  private var mac: AVSpeechSynthesizer?
+  private var mac: AVSpeechSynthesizer? { didSet { if talks { onTalk(true, mac == nil) } } }
   private var engine: AVAudioEngine?, player: AVAudioPlayerNode?
   private var job: Task<Void, Never>?
   private var rate = 24000.0 // what the service says, 24 kHz if it says nothing
@@ -348,11 +349,16 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
       try Service.check(response, id, data)
       guard let audio = try? AVAudioPlayer(data: data), audio.duration > 0 else { throw Problem("The service did not return playable audio.") }
       if testing != nil { audio.volume = 0 }
+      audio.isMeteringEnabled = true
       filePlayer = audio
       guard audio.play() else { throw Problem("Could not start the voice.") }
       first()
       if testing != nil { FileHandle.standardError.write(Data("said \(id) file \(String(format: "%.2f", audio.duration))\n".utf8)) }
-      while audio.isPlaying { try await Task.sleep(nanoseconds: 40_000_000) }
+      while audio.isPlaying {
+        audio.updateMeters()
+        onSound([audio.averagePower(forChannel: 0)], Date())
+        try await Task.sleep(nanoseconds: 40_000_000)
+      }
       try Task.checkCancellation()
       close()
       completed()
@@ -409,6 +415,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     engine.attach(player)
     engine.connect(player, to: engine.mainMixerNode, format: AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1))
     if testing != nil { engine.mainMixerNode.outputVolume = 0 } // tests are silent
+    engine.mainMixerNode.installTap(onBus: 0, bufferSize: AVAudioFrameCount(rate / 10), format: nil) { [weak self] buffer, _ in self?.onSound(buffer.levels, Date()) }
     try engine.start()
     player.play()
     (self.engine, self.player) = (engine, player)

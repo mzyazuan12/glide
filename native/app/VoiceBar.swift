@@ -1,4 +1,4 @@
-// Voice mode: a small bar of glass that says that Glide listens and what it is doing. The notch
+// Voice mode: a small bar of glass that says what Glide hears and what it is doing. The notch
 // stays what it always is. Drag the bar anywhere; the switch at its end turns voice mode off.
 
 import AppKit
@@ -7,6 +7,7 @@ final class VoiceBar: Sheet {
   enum Button { case none, stop, undo }
   struct Scene: Equatable {
     var words = ""
+    var said = ""    // what somebody is saying right now
     var idle = false // nothing to do yet
     var sign = Sign.Kind.wave
     var button = Button.none
@@ -16,10 +17,10 @@ final class VoiceBar: Sheet {
   var menuFor: (NSEvent) -> Void = { _ in }
   private(set) var shown = false
   private(set) var scene = Scene()
-  private let panel = BubblePanel.clear(NSSize(width: 100, height: 100)), ground = Glass(), title = NSTextField(wrappingLabelWithString: "")
+  private let panel = BubblePanel.clear(NSSize(width: 100, height: 100)), ground = Glass(clear: true), title = NSTextField(wrappingLabelWithString: ""), said = Said()
   private var free = CGRect.zero // the display without menu bar and Dock, and a margin
   private static let low: CGFloat = 40, words: CGFloat = 250, margin: CGFloat = 24
-  private static let largest = CGSize(width: 14 + 22 + 10 + words + 10 + 56 + 8 + Lever.size.width + 12, height: 78)
+  private static let largest = CGSize(width: 14 + 22 + 10 + words + 10 + 56 + 8 + Lever.size.width + 12, height: 78 + Said.height)
 
   init() {
     super.init(frame: .zero)
@@ -29,12 +30,13 @@ final class VoiceBar: Sheet {
     panel.alphaValue = 0
     wantsLayer = true
     ground.radius = VoiceBar.low / 2
+    said.textColor = NSColor(white: 1, alpha: 0.8) // on glass over a white page
     addSubview(ground)
     title.font = .systemFont(ofSize: 13, weight: .medium)
     title.isSelectable = false
     title.maximumNumberOfLines = 3
     title.cell?.truncatesLastVisibleLine = true
-    for view in [sign, title, stop, undo, lever] as [NSView] { view.wantsLayer = true; ground.addSubview(view) }
+    for view in [sign, title, said, stop, undo, lever] as [NSView] { view.wantsLayer = true; ground.addSubview(view) }
     ground.setAccessibilityElement(true)
     ground.setAccessibilityRole(.group)
     ground.setAccessibilityLabel("Voice mode")
@@ -81,17 +83,20 @@ final class VoiceBar: Sheet {
       button?.animator().setFrameOrigin(NSPoint(x: end - 8 - (button?.frame.width ?? 0), y: middle - (button?.frame.height ?? 0) / 2))
     }
     sign.setFrameOrigin(NSPoint(x: 14, y: middle - 11))
-    title.frame = NSRect(x: 46, y: ((size.height - lines) / 2).rounded(), width: wide, height: lines)
+    let below = scene.said.isEmpty ? 0 : Said.height
+    title.frame = NSRect(x: 46, y: ((size.height - lines - below) / 2).rounded(), width: wide, height: lines)
+    said.frame = NSRect(x: 46, y: title.frame.maxY, width: wide, height: below)
   }
 
   private var wide: CGFloat = 0, grown: CGFloat = 0, lines: CGFloat = 16
   private func fit() -> CGSize {
     // From step to step it only grows: a bar that jumps with each of them is no help.
-    wide = min(VoiceBar.words, max(scene.button == .stop ? grown : 72, ceil(title.cell!.cellSize.width) + 2))
+    // What is being said gets the whole width at once.
+    wide = scene.said.isEmpty ? min(VoiceBar.words, max(scene.button == .stop ? grown : 72, ceil(title.cell!.cellSize.width) + 2)) : VoiceBar.words
     if scene.sign != .ask { grown = wide }
     lines = min(3 * 16, ceil(title.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: wide, height: 1000)).height))
     let button: CGFloat = scene.button == .none ? 0 : scene.button == .stop ? stop.frame.width + 8 : undo.frame.width + 8
-    return CGSize(width: 46 + wide + 10 + button + Lever.size.width + 12, height: max(VoiceBar.low, lines + 22))
+    return CGSize(width: 46 + wide + 10 + button + Lever.size.width + 12, height: max(VoiceBar.low, lines + (scene.said.isEmpty ? 0 : Said.height) + 22))
   }
 
   // ── What it says ──
@@ -100,6 +105,7 @@ final class VoiceBar: Sheet {
     guard next != scene || !shown else { return }
     scene = next
     title.turn(to: next.words)
+    said.stringValue = next.said
     title.textColor = next.idle ? NSColor(white: 1, alpha: 0.74) : Ink.first
     sign.kind = next.sign
     place()

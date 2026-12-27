@@ -51,7 +51,7 @@ On average it gained 1.4 seconds, with 95 percent certainty between 0.5 and 2.3.
 
 The first step counts from the moment its words were complete, and the times to the end only the tasks that came out right. **12 tasks are few**: the differences in what was right may be chance.
 
-**Opus did them twice.** With 0.11.0 it missed one: it asked for a phone number with its +, and Glide copied it without. That was Glide's mistake and has been put right. All 12 tasks were then done again with Opus, and these are the numbers in the picture on the front page. The other models have not been run again. The fix comes with the version after 0.11.0.
+**Opus did them twice.** With 0.11.0 it missed one: it asked for a phone number with its +, and Glide copied it without. That was Glide's mistake and has been put right. All 12 tasks were then done again with Opus, and these are the numbers in the picture on the front page. The other models have not been run again. The fix comes with 0.11.1.
 
 **Codex allows only so many requests in a minute.** On the plan used here it refused Terra in 9 of 12 tasks and Sol in 2, although it had a pause of 40 seconds before each. That is most of Terra's time.
 
@@ -59,7 +59,7 @@ The first step counts from the moment its words were complete, and the times to 
 
 **How much of a plan that is.** On a Claude Max 5x plan, 5 dollars of these tasks took at most 3 percent of the five-hour limit, which is 0.3 percent for a task with Opus, and in the second run 6 dollars took 3 percent. Max 5x has five times the room of Pro, so there it is five times as much of the limit. On a ChatGPT Pro 5x plan all the GPT tasks together, 6.6 dollars, took less than 2 percent of the weekly limit, and Plus has a fifth of that room. Pro and Plus were not measured themselves, and both companies change their limits now and then.
 
-**One action alone.** Five or six orders such as "Open salun.test" or "Go to the Lobas app" for each model, 33 in all, at low reasoning, on the same day, with the version after 0.11.0. All of them opened the right thing. Glide had only just started each time, so most of the cost was telling the model its instructions: 13.9 cents at API prices with Opus, 6.9 with Sonnet, 0.4 with Haiku, 23.3 with Astra, 6.6 with Sol and 1.8 with Terra.
+**One action alone.** Five or six orders such as "Open salun.test" or "Go to the Lobas app" for each model, 33 in all, at low reasoning, on the same day, with 0.11.1 before it was released. All of them opened the right thing. Glide had only just started each time, so most of the cost was telling the model its instructions: 13.9 cents at API prices with Opus, 6.9 with Sonnet, 0.4 with Haiku, 23.3 with Astra, 6.6 with Sol and 1.8 with Terra.
 
 **While Glide is running** the instructions are known already. The percentages on the front page are for that. They are worked out, not measured in one piece: the number of answers such an order took, times what an answer cost after the first one in the 12 tasks above.
 

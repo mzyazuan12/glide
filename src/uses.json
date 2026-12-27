@@ -1,0 +1,8 @@
+[
+  {"models": ["claude-code:opus", "anthropic:claude-opus-5-6", "openrouter:anthropic/claude-opus-5.6"], "cents": 50.6, "plan": "0.3 % of 5 hours on Max, 1.5 % on Pro"},
+  {"models": ["claude-code:sonnet", "anthropic:claude-sonnet-5-6", "openrouter:anthropic/claude-sonnet-5.6"], "cents": 24.1, "plan": "0.15 % of 5 hours on Max, 0.7 % on Pro"},
+  {"models": ["claude-code:haiku", "anthropic:claude-haiku-5-5", "openrouter:anthropic/claude-haiku-5.5"], "cents": 1.2, "plan": "0.01 % of 5 hours on Max, 0.04 % on Pro"},
+  {"models": ["codex:gpt-6.1-terra", "openai:gpt-6.1-terra", "openrouter:openai/gpt-6.1-terra"], "cents": 2.8, "plan": "under 0.01 % of a week on Pro, 0.05 % on Plus"},
+  {"models": ["codex:gpt-6.2-sol", "openai:gpt-6.2-sol", "openrouter:openai/gpt-6.2-sol"], "cents": 10.4, "plan": "under 0.04 % of a week on Pro, 0.2 % on Plus"},
+  {"models": ["codex:gpt-6.3-astra", "openai:gpt-6.3-astra", "openrouter:openai/gpt-6.3-astra"], "cents": 41.7, "plan": "under 0.2 % of a week on Pro, 0.7 % on Plus"}
+]

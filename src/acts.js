@@ -38,6 +38,7 @@ const PIECE_CHARS = 80;   // a number, a name or an address: a piece of a line, 
 const PAGE_CHARS = 3000;  // of its beginning and of its end
 const SECRET = "org.nspasteboard.ConcealedType"; // how password managers mark what they copy
 const START_MS = 6000;    // an app that is just starting has a window by then
+const WINDOW_MS = 1000;   // and one that runs without a window shows it again
 const TAKEN = Object.freeze({ ok: false, code: "cancelled", error: "the user took over, so this was not done" });
 // Where typed words can go, a list that jumps to them included. A page or a drawing area
 // is none of these and takes letters as its shortcuts.
@@ -270,6 +271,7 @@ class Acts {
     if (sent && pressed.ok) return this.#sentOff(pressed, sent);
     if (combo === "cmd+t" && pressed.ok) this.emptyTab = this.run.now();
     if (combo === "cmd+a") this.markedAll = pressed.ok;
+    if (key === "v" && mods.includes("cmd")) return this.#landed(pressed, (await this.desk.clipboard?.().catch(() => null))?.text || "");
     return pressed;
   }
 
@@ -319,13 +321,19 @@ class Acts {
     }
   }
 
+  // unseen: nobody knows whether a paste has arrived.
+  async #landed(pasted, text) {
+    if (!pasted.ok) return pasted;
+    return await this.#stands(text) ? { ...pasted, checked: "it stands there" } : { ...pasted, unseen: true };
+  }
+
   async #paste({ text, html }) {
     const no = this.#again(text) || await this.#nowhere(text);
     if (no) return no;
     if (!this.desk.paste) return this.desk.request({ op: "text", text }, 5000 + text.length * 20);
     const before = html || !this.desk.field ? null : await this.desk.field(null, 300).catch(() => null);
     const pasted = await this.desk.paste(text, html ? { html } : undefined);
-    return pasted.ok && before?.ok && /[\p{L}\p{N}]/u.test(before.text || "") ? this.#arrived(text, before.text, pasted) : pasted;
+    return this.#landed(pasted.ok && before?.ok && /[\p{L}\p{N}]/u.test(before.text || "") ? await this.#arrived(text, before.text, pasted) : pasted, text);
   }
 
   // Some fields refuse a paste without a word. In one that had told its text that shows, and
@@ -471,9 +479,10 @@ class Acts {
     }
     if (!desk.openApp) return { ok: false, error: "Apps cannot be opened by name here." };
     const opened = await desk.openApp(name);
-    if (!opened.ok || !opened.cold) return opened.ok ? this.#ok() : opened;
-    await this.#front(START_MS, (state) => state.window);
-    return this.#ok({ cold: opened.app || name, did: "it did not run before" });
+    if (!opened.ok) return opened;
+    // Until it is in front, the window there is another app's. Not every window has a title. One that has the keyboard is there.
+    await this.#front(opened.cold ? START_MS : WINDOW_MS, (state) => state.pid === opened.pid && (state.window || !opened.cold && state.focused));
+    return opened.cold ? this.#ok({ cold: opened.app || name, did: "it did not run before" }) : this.#ok();
   }
 
   #went(address) {

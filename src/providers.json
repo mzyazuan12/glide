@@ -1,7 +1,7 @@
 [
-  {"id": "anthropic", "name": "Anthropic", "url": "https://api.anthropic.com/v1/messages", "keyEnv": "ANTHROPIC_API_KEY", "example": "claude-haiku-5-5"},
+  {"id": "anthropic", "name": "Anthropic", "url": "https://api.anthropic.com/v1/messages", "keyEnv": "ANTHROPIC_API_KEY", "example": "claude-opus-5-6"},
   {"id": "openai", "name": "OpenAI", "url": "https://api.openai.com/v1/chat/completions", "keyEnv": "OPENAI_API_KEY", "example": ""},
-  {"id": "openrouter", "name": "OpenRouter", "url": "https://openrouter.ai/api/v1/chat/completions", "keyEnv": "OPENROUTER_API_KEY", "example": "anthropic/claude-haiku-5.5"},
+  {"id": "openrouter", "name": "OpenRouter", "url": "https://openrouter.ai/api/v1/chat/completions", "keyEnv": "OPENROUTER_API_KEY", "example": "anthropic/claude-opus-5.6"},
   {"id": "deepseek", "name": "DeepSeek", "url": "https://api.deepseek.com/chat/completions", "keyEnv": "DEEPSEEK_API_KEY", "example": "deepseek-flash"},
   {"id": "gemini", "name": "Google Gemini", "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "keyEnv": "GEMINI_API_KEY", "example": ""},
   {"id": "xai", "name": "Grok · xAI API", "url": "https://api.grok.com/v1/responses", "keyEnv": "XAI_API_KEY", "example": "grok-4.7"},

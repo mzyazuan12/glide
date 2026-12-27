@@ -312,7 +312,7 @@ test("finding them: the folders apps don't know, the right Codex, and what the b
   assert.notEqual(findAgent("codex", { where: [folder] }), path.join(folder, "codex"), "the old one is passed over");
   put("codex", "#!/bin/sh\necho codex-cli 0.179.0\n");
   assert.equal(findAgent("codex", { where: [folder] }), path.join(folder, "codex"));
-  assert.ok(findAgents({ where: [folder] }).some((tool) => tool.id === "claude-code" && tool.name === "Claude Code" && tool.models[0] === "haiku"));
+  assert.ok(findAgents({ where: [folder] }).some((tool) => tool.id === "claude-code" && tool.name === "Claude Code" && tool.models[0] === "opus"));
   assert.equal(findAgent("nothing"), "");
 
   assert.deepEqual(parseModelSpec("claude-code:haiku"), { provider: "claude-code", model: "haiku" });

@@ -33,7 +33,7 @@ const SAYS_NOTHING = /^(?:\s*(?:look|ignore|rest)\s*)*$/i; // an answer without 
 // about 165 MB each, Codex 115. The others have not been measured. cuts: an answer can be cut off while it is written and
 // the next one is as quick as ever. Before its first word that cost 0.6 s of the next one, in Codex any cut 1.1 s.
 const AGENTS = {
-  "claude-code": { name: "Claude Code", bins: ["claude"], models: ["haiku", "sonnet", "opus"], lanes: 3, cuts: true, signIn: "Open Terminal, type claude and sign in there.", connect: claudeCode },
+  "claude-code": { name: "Claude Code", bins: ["claude"], models: ["opus", "sonnet", "haiku"], lanes: 3, cuts: true, signIn: "Open Terminal, type claude and sign in there.", connect: claudeCode },
   codex: {
     lanes: 3,
     hello: true, // it starts for two seconds, and its first answer in a conversation is slower than the next ones

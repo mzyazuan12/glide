@@ -90,6 +90,7 @@ const VAIN = 2;         // so many about the screen may bring nothing; after tha
 const NEW_PART = 0.05;  // of the picture that has to look different before it is asked about once more
 const STILL_MS = 50;    // a page that is being drawn has come to rest by then
 const GLANCE_MS = 200;  // so long what was done a moment ago gets to show itself in a picture that nobody waits for
+const MAX_UNSEEN = 3;   // so often it is sent back to look after a paste
 const TICK_MS = 5;
 const BETWEEN_MS = 500; // from a link to the first word of the next page
 const SENT_MS = 1000;   // from a Return in a search to something new under it
@@ -144,7 +145,7 @@ const listOf = (steps) => steps.map(({ label }) => label.slice(0, 160)).join("; 
 // what that one is a guess for. sure: it says what is left if they stop there.
 const replyTo = (question) => ({
   abort: new AbortController(), chain: Promise.resolve(), running: 0, firstAt: null, taken: new Set(), guess: null, half: null, sure: true,
-  ready: [], over: false, broke: null, kept: [], remarks: [], actions: 0, ran: 0, ranAt: [], shows: false, did: [], typed: "", ahead: 0, aimed: false, prose: null, shown: null, answered: false, ignored: false, remark: [],
+  ready: [], over: false, broke: null, kept: [], remarks: [], actions: 0, ran: 0, ranAt: [], shows: false, unseen: false, did: [], typed: "", ahead: 0, aimed: false, prose: null, shown: null, answered: false, ignored: false, remark: [],
   failure: null, ended: null, closed: false, interrupted: false, lost: false, cold: "", left: "", ...question,
 });
 
@@ -212,6 +213,7 @@ class LiveControlSession {
     this.watching = 0;
     this.interjected = false; // the user has said something that no reply has dealt with
     this.doubted = false;     // an end was sent back once because nothing had happened
+    this.unseenEnds = 0;      // so often "done" came right after a paste that nobody saw arrive
     this.talked = false;      // a reply of words only was asked about
     this.pending = [];        // lines for the next message
     this.answers = [];        // what inspect, read, copy and run found: { text, image? }
@@ -482,7 +484,7 @@ class LiveControlSession {
       this.task ||= task.request;
       this.tasks.setState(task.id, "active");
     } else this.taskId = (this.taskId || 0) + 1;
-    Object.assign(this, { next: null, steps: [], last: null, complete: null, nothing: false, vain: 0, sent: null, idleReplies: 0, watching: 0, interjected: false, doubted: false, talked: false, didSome: false, actedOn: null, repeat: { text: "", count: 0, sent: 0 } });
+    Object.assign(this, { next: null, steps: [], last: null, complete: null, nothing: false, vain: 0, sent: null, idleReplies: 0, watching: 0, interjected: false, doubted: false, unseenEnds: 0, talked: false, didSome: false, actedOn: null, repeat: { text: "", count: 0, sent: 0 } });
     this.said = this.task && !this.listening ? [this.task] : [];
     this.aloud = spoken;
     this.acts.begin();
@@ -737,10 +739,10 @@ class LiveControlSession {
 
   // The newest picture, a moment after the screen has reacted to the last action. No reaction
   // at all is waited for longer, and a page that still loads until it has something to show.
-  async #settled() {
+  async #settled(ending = false) {
     const { desk, options } = this;
     await this.#shown(options.frameWaitMs);
-    if (await this.#answered() || await this.#loading()) for (const until = this.now() + PAINT_MS; this.now() < until && !this.#looksNew(this.actedSeq);) await pause(TICK_MS);
+    if (await this.#answered() || await this.#loading(ending)) for (const until = this.now() + PAINT_MS; this.now() < until && !this.#looksNew(this.actedSeq);) await pause(TICK_MS);
     return desk.latestFrame();
   }
 
@@ -773,7 +775,7 @@ class LiveControlSession {
 
   // Waits for the page in front. True when it had to: the picture from before shows no page yet.
   // While somebody speaks the next step comes from their words, not from the page.
-  async #loading() {
+  async #loading(ending) {
     const { desk, acts, page: from } = this, { leaves } = acts, begun = this.now(), again = leaves && place(leaves) === place(from?.url);
     acts.leaves = "";
     if (!desk.page || this.listening || !leaves && !from) return false;
@@ -784,7 +786,7 @@ class LiveControlSession {
       const there = page?.ok ? (page.loaded || page.url === this.endless) && (!leaves || gone || page.url !== from?.url || again && took >= BETWEEN_MS) : !between;
       if (there || this.stopped || this.interjected) return waited;
       // A model that can be asked again meanwhile is shown what there is of it.
-      if (this.lanes > 1 && this.#looksNew(this.actedSeq)) { if (!page?.ok || page.url === from?.url) acts.leaves = leaves; return false; }
+      if (!ending && this.lanes > 1 && this.#looksNew(this.actedSeq)) { if (!page?.ok || page.url === from?.url) acts.leaves = leaves; return false; }
       if (took >= this.options.loadMs) { if (page?.ok) this.endless = page.url; return waited; }
       waited = true;
       gone ||= !page.ok || !page.loaded;
@@ -1035,8 +1037,17 @@ class LiveControlSession {
       lines.push(`You gave up before you tried anything. You have the user's whole Mac: every app, the browser, the menus, the files and Terminal. Try it now. If it really cannot be done, or needs the user, write fail again and say what for.`);
       return null;
     }
-    if (ended.status === "done" && turn.shows && !this.doubted) {
-      const after = await this.#settled();
+    if (ended.status === "done" && turn.unseen) {
+      this.unseenEnds += 1;
+      if (this.unseenEnds > MAX_UNSEEN) return { status: "stalled", summary: "Stopped: it was never seen whether what was pasted arrived. Look whether it is there." };
+      lines.push("You wrote done, but it was not seen whether what you pasted arrived. Look whether it stands where it belongs. If it does, write done and do not paste it again. If not, put it in now.");
+      return null;
+    }
+    // What was opened may have been in the first half of this answer, which was a reply of its own, or in one before it.
+    const acted = turn.shows || this.acts.leaves;
+    if (ended.status === "done" && (acted || this.page?.loaded === false)) {
+      const after = await this.#settled(true);
+      if (!acted || this.doubted) return ended;
       if (after?.seq === turn.seq || desk.changedBetween?.(turn.seq, after?.seq) === null) {
         this.doubted = true;
         lines.push("You wrote done, but nothing at all changed on the screen after your commands. Look whether they worked. If they did, write done again.");
@@ -1233,6 +1244,7 @@ class LiveControlSession {
     turn.ran += 1;
     if (step?.left) turn.left ||= step.left;
     if (step?.cold) turn.cold ||= step.cold;
+    turn.unseen ||= Boolean(step?.unseen);
     return true;
   }
   #letGo(turn) { turn.lost = true; this.#end(turn); }
@@ -1311,10 +1323,11 @@ class LiveControlSession {
     turn.ranAt.push(`${label.slice(0, 60)}${result?.checked ? ` (checked: ${result.checked})` : ""} at ${this.helperNow().toFixed(2)}`);
     turn.shows ||= SHOWS.has(command.op);
     turn.cold = result?.cold || "";
+    turn.unseen ||= Boolean(result?.unseen);
     turn.left ||= result?.left ? label.slice(0, 60) : "";
     const did = `${label.slice(0, 160)}${result?.did ? ` (${result.did})` : ""}`;
     turn.did.push(did);
-    if (!LOOKS.has(command.op)) this.#took(turn, { label: did, command: step, left: result?.left ? label.slice(0, 60) : "", cold: turn.cold });
+    if (!LOOKS.has(command.op)) this.#took(turn, { label: did, command: step, left: result?.left ? label.slice(0, 60) : "", cold: turn.cold, unseen: result?.unseen });
     if (CHANGES.has(command.op)) this.tasks?.did(this.taskId, did);
     if (command.op === "hold" && command.ms == null) for (const key of command.keys || [command.key]) this.held.add(key);
     else if (command.op === "down") this.held.add(`${command.button || "left"} mouse button`);

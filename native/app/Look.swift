@@ -153,18 +153,36 @@ extension NSTextField {
   }
 }
 
+// The words of whoever is speaking, as they come. One line that shows the end of them, so nothing jumps.
+final class Said: NSTextField {
+  static let height: CGFloat = 18
+  init() {
+    super.init(frame: .zero)
+    isEditable = false
+    isBordered = false
+    drawsBackground = false
+    font = .systemFont(ofSize: 13.5)
+    textColor = Ink.second
+    cell?.usesSingleLineMode = true
+    lineBreakMode = .byTruncatingHead
+  }
+  required init?(coder: NSCoder) { nil }
+  override func hitTest(_ point: NSPoint) -> NSView? { nil } // it may lie over the line to write in
+}
+
 // ── Glass ────────────────────────────────────────────────────────────────
 
 // Liquid Glass from macOS 26 on and frosted glass before, dark enough for white words over any page.
+// `clear`: more of the page comes through, and light runs along the rim.
 final class Glass: Sheet {
-  private let pane: NSView
+  private let pane: NSView, rim = CAGradientLayer(), edge = CAShapeLayer()
   var radius: CGFloat = 20 { didSet { shape() } }
-  init() {
+  init(clear: Bool = false) {
     // An Xcode from before macOS 26 does not know the class, the system does.
     if let liquid = NSClassFromString("NSGlassEffectView") as? NSView.Type {
       pane = liquid.init(frame: .zero)
       pane.setValue(1, forKey: "style") // the clear one
-      pane.setValue(NSColor(white: 0, alpha: 0.55), forKey: "tintColor")
+      pane.setValue(NSColor(white: 0, alpha: clear ? 0.4 : 0.55), forKey: "tintColor")
     } else {
       let frosted = NSVisualEffectView()
       frosted.material = .hudWindow
@@ -176,19 +194,34 @@ final class Glass: Sheet {
     super.init(frame: .zero)
     wantsLayer = true
     layer?.cornerCurve = .continuous
-    layer?.borderWidth = 1
-    layer?.borderColor = CGColor(gray: 1, alpha: 0.16)
     addSubview(pane)
+    if clear {
+      let light = Sheet() // above the pane, below what stands on the glass
+      light.wantsLayer = true
+      light.layer?.addSublayer(rim)
+      addSubview(light)
+      rim.colors = [0.85, 0.12, 0.05, 0.5].map { CGColor(gray: 1, alpha: $0) }
+      rim.locations = [0, 0.35, 0.7, 1]
+      (rim.startPoint, rim.endPoint) = (CGPoint(x: 0.1, y: 0), CGPoint(x: 0.9, y: 1))
+      (edge.fillColor, edge.strokeColor, edge.lineWidth) = (nil, .white, 1.2)
+      rim.mask = edge
+    } else {
+      layer?.borderWidth = 1
+      layer?.borderColor = CGColor(gray: 1, alpha: 0.16)
+    }
     shape()
   }
   // Its own size each time: growing with the view, it stays short of the end after an animation.
   override func setFrameSize(_ size: NSSize) {
     super.setFrameSize(size)
     pane.frame = bounds
+    shape()
   }
   required init?(coder: NSCoder) { nil }
   private func shape() {
     layer?.cornerRadius = radius
+    rim.frame = bounds
+    edge.path = CGPath(roundedRect: bounds.insetBy(dx: 0.6, dy: 0.6), cornerWidth: min(radius, bounds.width / 2), cornerHeight: min(radius, bounds.height / 2), transform: nil)
     if pane is NSVisualEffectView { pane.layer?.cornerRadius = radius } else { pane.setValue(radius, forKey: "cornerRadius") }
   }
 }

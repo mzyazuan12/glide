@@ -136,10 +136,15 @@ private struct Home: View {
 struct VoiceMode: View {
   @ObservedObject var panel: Panel
   @ObservedObject var keys: KeyState
+  @State private var once = Settings.once
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Box { Row(name: "Listen") { Segments(all: [(false, "With the key"), (true, "Voice mode")], value: Binding(get: { panel.open }, set: { panel.onVoice($0) })) } }
-      Hint(panel.open ? "It listens all the time and shows what it does in a small bar. Just talk." : "\(keys.chord.action) and say it. Twice switches to voice mode, where you just talk.").padding(.horizontal, 4)
+      Box {
+        Row(name: "Listen") { Segments(all: [(false, "Off"), (true, "All the time")], value: Binding(get: { panel.open }, set: { panel.onVoice($0) })) }
+        Rule()
+        Row(name: "After a request") { Segments(all: [(false, "Keep listening"), (true, "Stop")], value: Binding(get: { once }, set: { once = $0; Settings.once = $0 })) }
+      }
+      Hint(panel.open ? "It hears you until you switch it off, and shows that in a small bar. Just talk." : once ? "\(keys.chord.action) and say it. Twice, and it listens all the time." : "\(keys.chord.action), and it listens until you switch it off.").padding(.horizontal, 4)
     }
   }
 }

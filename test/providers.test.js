@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { createModel, parseModelSpec, PRESETS } = require("../src/model");
 const providers = require("../src/providers.json");
+const { AGENTS } = require("../src/agents");
 
 test("the shared catalog has unique routes and separates local models from hosted APIs", () => {
   assert.equal(providers.length, Object.keys(PRESETS).length);
@@ -59,4 +60,11 @@ test("Anthropic keeps the rules and all that was said before from one reply to t
   for await (const event of model.stream({ messages: [{ role: "system", content: "Rules." }, said("one"), { role: "assistant", content: "look" }, said("two")] })) void event;
   assert.deepEqual(sent.system.map(({ text, cache_control: kept }) => [text, kept?.type]), [["Rules.", "ephemeral"]]);
   assert.deepEqual(sent.messages.map(({ content }) => (Array.isArray(content) ? content.at(-1).cache_control?.type : undefined)), [undefined, undefined, "ephemeral"]);
+});
+
+test("every model Glide offers by name says what a task usually uses", () => {
+  const uses = require("../src/uses.json"), known = new Set(uses.flatMap((use) => use.models));
+  const offered = Object.entries(AGENTS).flatMap(([id, agent]) => agent.models.filter((model) => model !== "default").map((model) => `${id}:${model}`));
+  for (const spec of [...offered, "anthropic", "openrouter"].map((one) => (one.includes(":") ? one : `${one}:${providers.find((provider) => provider.id === one).example}`))) assert.ok(known.has(spec), spec);
+  assert.ok(uses.every((use) => use.cents > 0 && /%/.test(use.plan)));
 });
