@@ -35,6 +35,25 @@ On average it gained 1.4 seconds, with 95 percent certainty between 0.5 and 2.3.
 
 **Half a search.** 12 sentences that break off where they may go on, such as "search for salt and": neither Claude Opus nor Claude Haiku, both at low reasoning, sent one of them off too early.
 
+## Six models on the same tasks
+
+12 new spoken tasks, three of each kind: several steps in one sentence, a word that is heard wrongly at first, changing your mind in the middle, and copying something into a note. Every model at low reasoning did each of them once, taking turns, with Glide 0.11.0 on an M1 Pro, in a hidden window, 26 December 2026. There was no microphone: the words came in as late as the app's own ears bring them.
+
+| Model | Right | Wrong steps | First step | Right after the last word, middle | The slowest | Answers per task | Cents per task |
+|---|---|---|---|---|---|---|---|
+| Claude Opus 5.6 | 11 of 12 | 1 | 1.1 s | 3.2 s | 5.6 s | 18 | 50.4 |
+| Claude Sonnet 5.6 | 12 of 12 | 1 | 1.4 s | 5.2 s | 8.3 s | 16 | 24.1 |
+| Claude Haiku 5.5 | 10 of 12 | 2 | 2.1 s | 6.2 s | 13.5 s | 13 | 1.2 |
+| GPT-6.3 Astra | 12 of 12 | 1 | 3.3 s | 9.8 s | 17.9 s | 12 | 41.7 |
+| GPT-6.2 Sol | 10 of 12 | 5 | 2.1 s | 6.9 s | 18.0 s | 15 | 10.4 |
+| GPT-6.1 Terra | 11 of 12 | 1 | 9.2 s | 26.6 s | 54.7 s | 12 | 2.8 |
+
+The first step counts from the moment its words were complete, and the times to the end only the tasks that came out right. **12 tasks are few**: the differences in what was right may be chance.
+
+**Codex allows only so many requests in a minute.** On the plan used here it refused Terra in 9 of 12 tasks and Sol in 2, although it had a pause of 40 seconds before each. That is most of Terra's time.
+
+**The cents** are API prices of that day. Claude Code names the price itself. For Codex the tokens it reports were multiplied with OpenAI's prices, so an answer that was cut off may be missing. With a plan nobody pays these cents, they show how much of its limits is used. All 36 Claude tasks together came to 9 dollars. On a Claude Max plan, 5 dollars of them took at most 3 percent of the five-hour limit, so a task with Opus takes less than a third of one percent there. A smaller plan has less room.
+
 ## On shops and apps nobody has seen
 
 40 tasks that were made up by chance and had not been used before: shops and apps with invented names in several languages, searches, lists, copying into a note. Eight of them were both spoken and typed, which makes 48 runs, once with 0.10 and once with the version after it, taking turns. Claude Haiku 5.5 through Claude Code at low reasoning, on an M1 Pro, in a hidden window, without a microphone, 26 December 2026. A separate judge looked at what had really happened.

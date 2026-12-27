@@ -78,13 +78,28 @@ You can also download `Glide.zip` from [Releases](https://github.com/mzyazuan12/
 
 Every setting is in the notch, and every one is explained in the [guide](docs/guide.md).
 
+## Which model
+
+Six models got the same 12 spoken tasks of two to five steps on 26 December 2026, Claude through Claude Code and GPT through Codex.
+
+| Model, at low reasoning | Right | Done after the last word | A task usually uses |
+|---|---|---|---|
+| **Claude Opus 5.6** | 11 of 12 | 3.2 s | about 50 ¢ |
+| Claude Sonnet 5.6 | 12 of 12 | 5.2 s | about 24 ¢ |
+| Claude Haiku 5.5 | 10 of 12 | 6.2 s | about 1.2 ¢ |
+| GPT-6.3 Astra | 12 of 12 | 9.8 s | about 42 ¢ |
+| GPT-6.2 Sol | 10 of 12 | 6.9 s | about 10 ¢ |
+| GPT-6.1 Terra | 11 of 12 | 26.6 s, held up by Codex | about 2.8 ¢ |
+
+The cents are what the tokens cost at API prices. With a plan you don't pay them, they count towards its limits. Opus is the quickest and uses about 40 times as much as Haiku. With 12 tasks each, one more or less right says little. [How it was measured](docs/measured.md#six-models-on-the-same-tasks).
+
 ## Good to know
 
 - **You decide how much it does by itself**: ask first, automatic, or no questions at all. Before a Send, Pay or Delete [a small card appears beside the button](docs/guide.md#staying-in-control): Tab does it, Esc doesn't.
 - **Your hands come first.** Click or scroll and Glide waits for you. Press Esc twice and it stops.
 - **Password fields are closed to it**, and you can name [apps it must not see](docs/guide.md#staying-in-control).
 - **It makes mistakes**, and more of them with a small model. Look at the result yourself when it matters. What was tried, and how it went, is under [What was measured](docs/measured.md).
-- **What it costs** depends on your AI plan or key. Glide itself is free. It asks the model often to be quick, [about 18 times in a spoken task](docs/guide.md#the-ai-it-uses).
+- **What it costs** depends on your AI plan or key. Glide itself is free. It asks the model often to be quick, about 12 to 18 times in a spoken task. [What each model usually uses](#which-model).
 
 If something doesn't work, the [guide](docs/guide.md#if-something-goes-wrong) has the usual causes.
 
