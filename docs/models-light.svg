@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" role="img">
+<title>Six models on the same 12 spoken tasks in Glide</title>
+<desc>Claude Opus 5.6: 2.8 seconds after the last word, 12 of 12 right, 42 times the usage of the cheapest. Claude Sonnet 5.6: 5.2 seconds after the last word, 12 of 12 right, 20 times the usage of the cheapest. Claude Haiku 5.5: 6.2 seconds after the last word, 10 of 12 right, 1 times the usage of the cheapest. GPT-6.3 Astra: 9.8 seconds after the last word, 12 of 12 right, 35 times the usage of the cheapest. GPT-6.2 Sol: 6.9 seconds after the last word, 10 of 12 right, 9 times the usage of the cheapest. GPT-6.1 Terra: 26.6 seconds after the last word, 11 of 12 right, 2 times the usage of the cheapest.</desc>
+<rect x="1" y="1" width="588" height="638" rx="16" fill="#ffffff" stroke="#d9d9de" stroke-width="1.5"/>
+<text x="28.0" y="48.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="21" font-weight="600" fill="#111111" text-anchor="start">Speed</text>
+<polygon points="38.0,72.0 40.8,79.2 48.5,79.6 42.5,84.5 44.5,91.9 38.0,87.7 31.5,91.9 33.5,84.5 27.5,79.6 35.2,79.2" fill="#d9531e" stroke="#d9531e" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="56.0" y="88.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400" fill="#111111" text-anchor="start">Claude Opus 5.6</text>
+<polygon points="214.5,75.5 229.5,75.5 229.5,90.5 214.5,90.5" fill="#d9531e" stroke="#d9531e" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="240.0" y="88.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400" fill="#111111" text-anchor="start">Claude Sonnet 5.6</text>
+<polygon points="406.0,73.5 415.5,90.5 396.5,90.5" fill="#d9531e" stroke="#d9531e" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="424.0" y="88.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400" fill="#111111" text-anchor="start">Claude Haiku 5.5</text>
+<polygon points="38.0,104.0 40.8,111.2 48.5,111.6 42.5,116.5 44.5,123.9 38.0,119.7 31.5,123.9 33.5,116.5 27.5,111.6 35.2,111.2" fill="#1f6fe0" stroke="#1f6fe0" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="56.0" y="120.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400" fill="#111111" text-anchor="start">GPT-6.3 Astra</text>
+<polygon points="214.5,107.5 229.5,107.5 229.5,122.5 214.5,122.5" fill="#1f6fe0" stroke="#1f6fe0" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="240.0" y="120.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400" fill="#111111" text-anchor="start">GPT-6.2 Sol</text>
+<polygon points="406.0,105.5 415.5,122.5 396.5,122.5" fill="#1f6fe0" stroke="#1f6fe0" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="424.0" y="120.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400" fill="#111111" text-anchor="start">GPT-6.1 Terra</text>
+<path d="M100 188V562H554" fill="none" stroke="#111111" stroke-width="1.5"/>
+<path d="M93 200.0H100" stroke="#111111" stroke-width="1.5"/>
+<text x="85.0" y="205.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="end">2 s</text>
+<path d="M93 285.0H100" stroke="#111111" stroke-width="1.5"/>
+<text x="85.0" y="290.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="end">4 s</text>
+<path d="M93 370.0H100" stroke="#111111" stroke-width="1.5"/>
+<text x="85.0" y="375.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="end">8 s</text>
+<path d="M93 455.0H100" stroke="#111111" stroke-width="1.5"/>
+<text x="85.0" y="460.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="end">16 s</text>
+<path d="M93 540.0H100" stroke="#111111" stroke-width="1.5"/>
+<text x="85.0" y="545.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="end">32 s</text>
+<path d="M114.0 562v7" stroke="#111111" stroke-width="1.5"/>
+<text x="114.0" y="588.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="middle">1×</text>
+<path d="M192.0 562v7" stroke="#111111" stroke-width="1.5"/>
+<text x="192.0" y="588.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="middle">2×</text>
+<path d="M295.0 562v7" stroke="#111111" stroke-width="1.5"/>
+<text x="295.0" y="588.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="middle">5×</text>
+<path d="M373.0 562v7" stroke="#111111" stroke-width="1.5"/>
+<text x="373.0" y="588.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="middle">10×</text>
+<path d="M450.9 562v7" stroke="#111111" stroke-width="1.5"/>
+<text x="450.9" y="588.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="middle">20×</text>
+<path d="M554.0 562v7" stroke="#111111" stroke-width="1.5"/>
+<text x="554.0" y="588.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="middle">50×</text>
+<text x="32.0" y="370.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400" fill="#111111" text-anchor="middle" transform="rotate(-90 32 370.0)">Done after your last word</text>
+<text x="327.0" y="618.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400" fill="#111111" text-anchor="middle">Usage per task, Haiku = 1×</text>
+<path d="M114.0 338.7 L451.4 317.2 L534.8 241.3" fill="none" stroke="#d9531e" stroke-width="2.5" stroke-linejoin="round"/>
+<path d="M209.3 517.3 L356.9 351.9 L513.1 394.9" fill="none" stroke="#1f6fe0" stroke-width="2.5" stroke-linejoin="round" stroke-dasharray="7 6"/>
+<polygon points="534.8,230.3 537.6,237.5 545.3,237.9 539.3,242.7 541.3,250.2 534.8,246.0 528.4,250.2 530.4,242.7 524.4,237.9 532.1,237.5" fill="#d9531e" stroke="#d9531e" stroke-width="1.5" stroke-linejoin="round"/>
+<polygon points="443.9,309.7 458.9,309.7 458.9,324.7 443.9,324.7" fill="#d9531e" stroke="#d9531e" stroke-width="1.5" stroke-linejoin="round"/>
+<polygon points="114.0,329.2 123.5,346.2 104.5,346.2" fill="#d9531e" stroke="#d9531e" stroke-width="1.5" stroke-linejoin="round"/>
+<polygon points="513.1,383.9 515.8,391.1 523.5,391.5 517.5,396.3 519.5,403.8 513.1,399.6 506.6,403.8 508.6,396.3 502.6,391.5 510.3,391.1" fill="#1f6fe0" stroke="#1f6fe0" stroke-width="1.5" stroke-linejoin="round"/>
+<polygon points="349.4,344.4 364.4,344.4 364.4,359.4 349.4,359.4" fill="#1f6fe0" stroke="#1f6fe0" stroke-width="1.5" stroke-linejoin="round"/>
+<polygon points="209.3,507.8 218.8,524.8 199.8,524.8" fill="#1f6fe0" stroke="#1f6fe0" stroke-width="1.5" stroke-linejoin="round"/>
+<rect x="611" y="1" width="588" height="638" rx="16" fill="#ffffff" stroke="#d9d9de" stroke-width="1.5"/>
+<text x="638.0" y="48.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="21" font-weight="600" fill="#111111" text-anchor="start">Score</text>
+<polygon points="648.0,72.0 650.8,79.2 658.5,79.6 652.5,84.5 654.5,91.9 648.0,87.7 641.5,91.9 643.5,84.5 637.5,79.6 645.2,79.2" fill="#d9531e" stroke="#d9531e" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="666.0" y="88.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400" fill="#111111" text-anchor="start">Claude Opus 5.6</text>
+<polygon points="824.5,75.5 839.5,75.5 839.5,90.5 824.5,90.5" fill="#d9531e" stroke="#d9531e" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="850.0" y="88.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400" fill="#111111" text-anchor="start">Claude Sonnet 5.6</text>
+<polygon points="1016.0,73.5 1025.5,90.5 1006.5,90.5" fill="#d9531e" stroke="#d9531e" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="1034.0" y="88.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400" fill="#111111" text-anchor="start">Claude Haiku 5.5</text>
+<polygon points="648.0,104.0 650.8,111.2 658.5,111.6 652.5,116.5 654.5,123.9 648.0,119.7 641.5,123.9 643.5,116.5 637.5,111.6 645.2,111.2" fill="#1f6fe0" stroke="#1f6fe0" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="666.0" y="120.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400" fill="#111111" text-anchor="start">GPT-6.3 Astra</text>
+<polygon points="824.5,107.5 839.5,107.5 839.5,122.5 824.5,122.5" fill="#1f6fe0" stroke="#1f6fe0" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="850.0" y="120.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400" fill="#111111" text-anchor="start">GPT-6.2 Sol</text>
+<polygon points="1016.0,105.5 1025.5,122.5 1006.5,122.5" fill="#1f6fe0" stroke="#1f6fe0" stroke-width="1.5" stroke-linejoin="round"/>
+<text x="1034.0" y="120.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400" fill="#111111" text-anchor="start">GPT-6.1 Terra</text>
+<path d="M710 188V562H1164" fill="none" stroke="#111111" stroke-width="1.5"/>
+<path d="M703 540.0H710" stroke="#111111" stroke-width="1.5"/>
+<text x="695.0" y="545.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="end">8/12</text>
+<path d="M703 455.0H710" stroke="#111111" stroke-width="1.5"/>
+<text x="695.0" y="460.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="end">9/12</text>
+<path d="M703 370.0H710" stroke="#111111" stroke-width="1.5"/>
+<text x="695.0" y="375.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="end">10/12</text>
+<path d="M703 285.0H710" stroke="#111111" stroke-width="1.5"/>
+<text x="695.0" y="290.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="end">11/12</text>
+<path d="M703 200.0H710" stroke="#111111" stroke-width="1.5"/>
+<text x="695.0" y="205.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="end">12/12</text>
+<path d="M724.0 562v7" stroke="#111111" stroke-width="1.5"/>
+<text x="724.0" y="588.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="middle">1×</text>
+<path d="M802.0 562v7" stroke="#111111" stroke-width="1.5"/>
+<text x="802.0" y="588.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="middle">2×</text>
+<path d="M905.0 562v7" stroke="#111111" stroke-width="1.5"/>
+<text x="905.0" y="588.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="middle">5×</text>
+<path d="M983.0 562v7" stroke="#111111" stroke-width="1.5"/>
+<text x="983.0" y="588.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="middle">10×</text>
+<path d="M1060.9 562v7" stroke="#111111" stroke-width="1.5"/>
+<text x="1060.9" y="588.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="middle">20×</text>
+<path d="M1164.0 562v7" stroke="#111111" stroke-width="1.5"/>
+<text x="1164.0" y="588.0" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="14.5" font-weight="400" fill="#111111" text-anchor="middle">50×</text>
+<text x="642.0" y="370.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400" fill="#111111" text-anchor="middle" transform="rotate(-90 642 370.0)">Tasks done right</text>
+<text x="937.0" y="618.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400" fill="#111111" text-anchor="middle">Usage per task, Haiku = 1×</text>
+<path d="M724.0 370.0 L1061.4 200.0 L1144.8 200.0" fill="none" stroke="#d9531e" stroke-width="2.5" stroke-linejoin="round"/>
+<path d="M819.3 285.0 L966.9 370.0 L1123.1 200.0" fill="none" stroke="#1f6fe0" stroke-width="2.5" stroke-linejoin="round" stroke-dasharray="7 6"/>
+<polygon points="1144.8,189.0 1147.6,196.2 1155.3,196.6 1149.3,201.5 1151.3,208.9 1144.8,204.7 1138.4,208.9 1140.4,201.5 1134.4,196.6 1142.1,196.2" fill="#d9531e" stroke="#d9531e" stroke-width="1.5" stroke-linejoin="round"/>
+<polygon points="1053.9,192.5 1068.9,192.5 1068.9,207.5 1053.9,207.5" fill="#d9531e" stroke="#d9531e" stroke-width="1.5" stroke-linejoin="round"/>
+<polygon points="724.0,360.5 733.5,377.5 714.5,377.5" fill="#d9531e" stroke="#d9531e" stroke-width="1.5" stroke-linejoin="round"/>
+<polygon points="1123.1,189.0 1125.8,196.2 1133.5,196.6 1127.5,201.5 1129.5,208.9 1123.1,204.7 1116.6,208.9 1118.6,201.5 1112.6,196.6 1120.3,196.2" fill="#1f6fe0" stroke="#1f6fe0" stroke-width="1.5" stroke-linejoin="round"/>
+<polygon points="959.4,362.5 974.4,362.5 974.4,377.5 959.4,377.5" fill="#1f6fe0" stroke="#1f6fe0" stroke-width="1.5" stroke-linejoin="round"/>
+<polygon points="819.3,275.5 828.8,292.5 809.8,292.5" fill="#1f6fe0" stroke="#1f6fe0" stroke-width="1.5" stroke-linejoin="round"/>
+</svg>

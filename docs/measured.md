@@ -41,7 +41,8 @@ On average it gained 1.4 seconds, with 95 percent certainty between 0.5 and 2.3.
 
 | Model | Right | Wrong steps | First step | Right after the last word, middle | The slowest | Answers per task | Cents per task |
 |---|---|---|---|---|---|---|---|
-| Claude Opus 5.6 | 11 of 12 | 1 | 1.1 s | 3.2 s | 5.6 s | 18 | 50.4 |
+| Claude Opus 5.6, with the fix below | 12 of 12 | 1 | 1.0 s | 2.8 s | 6.1 s | 18 | 50.6 |
+| Claude Opus 5.6, with 0.11.0 | 11 of 12 | 1 | 1.1 s | 3.2 s | 5.6 s | 18 | 50.4 |
 | Claude Sonnet 5.6 | 12 of 12 | 1 | 1.4 s | 5.2 s | 8.3 s | 16 | 24.1 |
 | Claude Haiku 5.5 | 10 of 12 | 2 | 2.1 s | 6.2 s | 13.5 s | 13 | 1.2 |
 | GPT-6.3 Astra | 12 of 12 | 1 | 3.3 s | 9.8 s | 17.9 s | 12 | 41.7 |
@@ -50,9 +51,13 @@ On average it gained 1.4 seconds, with 95 percent certainty between 0.5 and 2.3.
 
 The first step counts from the moment its words were complete, and the times to the end only the tasks that came out right. **12 tasks are few**: the differences in what was right may be chance.
 
+**Opus did them twice.** With 0.11.0 it missed one: it asked for a phone number with its +, and Glide copied it without. That was Glide's mistake and has been put right. All 12 tasks were then done again with Opus, and these are the numbers in the picture on the front page. The other models have not been run again. The fix comes with the version after 0.11.0.
+
 **Codex allows only so many requests in a minute.** On the plan used here it refused Terra in 9 of 12 tasks and Sol in 2, although it had a pause of 40 seconds before each. That is most of Terra's time.
 
-**The cents** are API prices of that day. Claude Code names the price itself. For Codex the tokens it reports were multiplied with OpenAI's prices, so an answer that was cut off may be missing. With a plan nobody pays these cents, they show how much of its limits is used. All 36 Claude tasks together came to 9 dollars. On a Claude Max plan, 5 dollars of them took at most 3 percent of the five-hour limit, so a task with Opus takes less than a third of one percent there. A smaller plan has less room.
+**The cents** are API prices of that day. Claude Code names the price itself. For Codex the tokens it reports were multiplied with OpenAI's prices, so an answer that was cut off may be missing. With a plan nobody pays these cents, they show how much of its limits is used.
+
+**How much of a plan that is.** On a Claude Max 5x plan, 5 dollars of these tasks took at most 3 percent of the five-hour limit, which is 0.3 percent for a task with Opus, and in the second run 6 dollars took 3 percent. Max 5x has five times the room of Pro, so there it is five times as much of the limit. On a ChatGPT Pro 5x plan all the GPT tasks together, 6.6 dollars, took less than 2 percent of the weekly limit, and Plus has a fifth of that room. Pro and Plus were not measured themselves, and both companies change their limits now and then.
 
 ## On shops and apps nobody has seen
 
