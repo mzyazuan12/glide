@@ -59,6 +59,8 @@ The first step counts from the moment its words were complete, and the times to 
 
 **How much of a plan that is.** On a Claude Max 5x plan, 5 dollars of these tasks took at most 3 percent of the five-hour limit, which is 0.3 percent for a task with Opus, and in the second run 6 dollars took 3 percent. Max 5x has five times the room of Pro, so there it is five times as much of the limit. On a ChatGPT Pro 5x plan all the GPT tasks together, 6.6 dollars, took less than 2 percent of the weekly limit, and Plus has a fifth of that room. Pro and Plus were not measured themselves, and both companies change their limits now and then.
 
+**One action alone.** Five or six orders such as "Open salun.test" or "Go to the Lobas app" for each model, 33 in all, on the same day, with the version after 0.11.0. All of them opened the right thing. In cents at API prices, an action came to 13.9 with Opus, 6.9 with Sonnet, 0.4 with Haiku, 23.3 with Astra, 6.6 with Sol and 1.8 with Terra. The percentages on the front page are these cents, counted as above: at most 0.6 percent of the five-hour limit for a dollar on Max 5x, and at most 0.3 percent of the weekly limit for a dollar on ChatGPT Pro 5x. They are estimates, because the plans only show whole percents.
+
 ## On shops and apps nobody has seen
 
 40 tasks that were made up by chance and had not been used before: shops and apps with invented names in several languages, searches, lists, copying into a note. Eight of them were both spoken and typed, which makes 48 runs, once with 0.10 and once with the version after it, taking turns. Claude Haiku 5.5 through Claude Code at low reasoning, on an M1 Pro, in a hidden window, without a microphone, 26 December 2026. A separate judge looked at what had really happened.

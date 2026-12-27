@@ -85,21 +85,21 @@ Every setting is in the notch, and every one is explained in the [guide](docs/gu
   <img src="docs/models-light.svg" alt="Two charts of six models on the same 12 spoken tasks, against how much a task uses. Speed: Claude Opus is the quickest, done 2.8 seconds after the last word. Score: Opus, Sonnet and GPT-6.3 Astra got 12 of 12 right.">
 </picture>
 
-Six models got the same 12 spoken tasks of two to five steps on 26 December 2026, at low reasoning, Claude through Claude Code and GPT through Codex. This is how much of a plan one task usually takes:
+Six models got the same 12 spoken tasks of two to five steps on 26 December 2026, at low reasoning, Claude through Claude Code and GPT through Codex. The percentages are for **one action**, such as "go to Chrome", and are estimates. A whole task takes about two to four times as much:
 
-| Model | Right | Done after the last word | Per task, of the five-hour limit on Claude Max 5x | Per task, of the five-hour limit on Claude Pro |
+| Model | Right | Done after the last word | One action, of the five-hour limit on Claude Max 5x | One action, of the five-hour limit on Claude Pro |
 |---|---|---|---|---|
-| **Claude Opus 5.6** | 12 of 12 | 2.8 s | 0.3 % | 1.5 % |
-| Claude Sonnet 5.6 | 12 of 12 | 5.2 s | 0.15 % | 0.7 % |
-| Claude Haiku 5.5 | 10 of 12 | 6.2 s | 0.01 % | 0.04 % |
+| **Claude Opus 5.6** | 12 of 12 | 2.8 s | 0.08 % | 0.4 % |
+| Claude Sonnet 5.6 | 12 of 12 | 5.2 s | 0.04 % | 0.2 % |
+| Claude Haiku 5.5 | 10 of 12 | 6.2 s | 0.003 % | 0.01 % |
 
-| Model | Right | Done after the last word | Per task, of the weekly limit on ChatGPT Pro 5x | Per task, of the weekly limit on ChatGPT Plus |
+| Model | Right | Done after the last word | One action, of the weekly limit on ChatGPT Pro 5x | One action, of the weekly limit on ChatGPT Plus |
 |---|---|---|---|---|
-| GPT-6.3 Astra | 12 of 12 | 9.8 s | under 0.2 % | under 0.7 % |
-| GPT-6.2 Sol | 10 of 12 | 6.9 s | under 0.04 % | under 0.2 % |
-| GPT-6.1 Terra | 11 of 12 | 26.6 s, held up by Codex | under 0.01 % | under 0.05 % |
+| GPT-6.3 Astra | 12 of 12 | 9.8 s | up to 0.07 % | up to 0.35 % |
+| GPT-6.2 Sol | 10 of 12 | 6.9 s | up to 0.02 % | up to 0.1 % |
+| GPT-6.1 Terra | 11 of 12 | 26.6 s, held up by Codex | up to 0.005 % | up to 0.03 % |
 
-Opus is the quickest and uses about 40 times as much as Haiku. It ran with a fix that comes after 0.11.0, the others with 0.11.0. Pro and Plus are worked out from the larger plans, which were measured. With 12 tasks each, one more or less right says little. [How it was measured](docs/measured.md#six-models-on-the-same-tasks).
+Opus is the quickest and uses about 40 times as much as Haiku for a whole task. It ran with a fix that comes after 0.11.0, the others with 0.11.0. Pro and Plus are worked out from the larger plans, which were measured. With 12 tasks each, one more or less right says little. [How it was measured](docs/measured.md#six-models-on-the-same-tasks).
 
 ## Good to know
 
