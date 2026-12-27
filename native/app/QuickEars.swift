@@ -246,6 +246,11 @@ final class QuickRecogniser: Recogniser {
   private var read = 0, reading = 0 // how much of the sound the last reading had, and the one under way has
   var broken: Bool { lock.lock(); defer { lock.unlock() }; return failed }
   private static let every = 2560 // new sound before it is read again: 160 ms
+  private static let pause = 0.5 // seconds of quiet after the last word that are read with it
+  private static let lead = 11200 // sound kept from before somebody goes on: the 0.7 s it can take to notice a voice
+  private var quiet = 0.0
+  // For how many seconds nobody has talked, as the ears know it.
+  func quiet(for seconds: Double) { lock.withLock { quiet = seconds } }
 
   func start(names: [String]) async throws -> AVAudioFormat { AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)! }
   func expect(_ names: [String]) async {} // Words.fix puts the names right afterwards
@@ -266,6 +271,13 @@ final class QuickRecogniser: Recogniser {
   private func next() {
     lock.lock()
     guard reading == 0, !over, sound.count - read >= QuickRecogniser.every else { lock.unlock(); return }
+    // Read again, the same words can come out as others, and at 15 seconds the oldest are lost.
+    // Beside music the ears may miss a voice, and a soft one is quiet: only what is neither is left out.
+    if read > 0, quiet >= Double(sound.count - read) / 16000 + QuickRecogniser.pause, QuickRecogniser.still(sound[read...]) {
+      sound.removeSubrange(read..<max(read, sound.count - QuickRecogniser.lead))
+      lock.unlock()
+      return
+    }
     let now = sound
     reading = now.count
     lock.unlock()
@@ -285,12 +297,15 @@ final class QuickRecogniser: Recogniser {
     }
   }
 
-  // Under the lock. What is older than the model can take at once is settled at a word's beginning.
+  // Under the lock. What is older than the model can take at once is settled, in the longest pause there was:
+  // in the middle of speech the word at the cut comes out wrong, twice or not at all.
   private func join(_ words: [(word: String, at: Double)], of now: [Float], final: Bool = false) -> String {
     let seconds = Double(now.count) / 16000
-    if !final, seconds > 13, let cut = words.lastIndex(where: { $0.at < seconds - 4 }), cut > 0 {
+    func gap(_ index: Int) -> Double { words[index].at - words[index - 1].at }
+    let old = words.indices.dropFirst().filter { words[$0].at < seconds - 4 }
+    if !final, seconds > 13, let cut = old.filter({ words[$0].at > seconds - 10 }).max(by: { gap($0) < gap($1) }) ?? old.last {
       kept = SpeechGate.join(kept, words[..<cut].map(\.word).joined(separator: " "))
-      let from = max(0, Int((words[cut].at - 0.08) * 16000))
+      let from = max(0, Int((words[cut].at - (gap(cut) > 1 ? 0.4 : 0.08)) * 16000))
       sound.removeFirst(min(from, sound.count))
       read = 0
       return SpeechGate.join(kept, words[cut...].map(\.word).joined(separator: " "))
@@ -306,6 +321,7 @@ final class QuickRecogniser: Recogniser {
     for from in stride(from: now.startIndex, to: now.endIndex - 160, by: 160) { var sum: Float = 0; for index in from..<from + 160 { sum += now[index] * now[index] }; if sum / 160 > least { loud += 1 } }
     return Double(loud) * 0.01
   }
+  private static func still(_ now: ArraySlice<Float>) -> Bool { voice(now, above: 0.00003) < 0.02 }
   // While it goes on, a full stop at the end is only a guess.
   private static func live(_ text: String) -> String { var out = text; while let last = out.last, ".?!,".contains(last) { out.removeLast() }; return out }
 
@@ -314,7 +330,7 @@ final class QuickRecogniser: Recogniser {
   func finish() async -> String {
     let now: [Float] = lock.withLock { over = true; return sound }
     guard now.count > 1600 else { return newest }
-    func covers(_ count: Int) -> Bool { count > 0 && QuickRecogniser.voice(now[min(count, now.count)...], above: 0.00003) < 0.02 }
+    func covers(_ count: Int) -> Bool { count > 0 && QuickRecogniser.still(now[min(count, now.count)...]) }
     while true {
       let (had, has, text) = lock.withLock { (read, reading, newest) }
       if has == 0, covers(had), !text.isEmpty { return text }

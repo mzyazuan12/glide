@@ -41,7 +41,7 @@ Glide walks you through it in the notch, one step at a time, and its pointer sho
 |---|---|
 | Tap right Option | Glide listens, and goes on listening until you switch it off: [voice mode](#voice-mode). While it listens, a tap means that your next words are for Glide. |
 | Tap right Option twice | Voice mode off. |
-| Hold right Option | Talk, and let go to send. The microphone opens the moment the key goes down, so you can start at once. |
+| Hold right Option | Talk for as long as you like. Glide works while you speak, and in each pause it does all you have said so far. Letting go only says that this was all. The microphone opens the moment the key goes down, so you can start at once. |
 | Rest the mouse on the notch, or click it | It opens. Type, look at earlier tasks, or change a setting. |
 | Return | Do it. While it works: change what it is doing. |
 | Option+Return | Do this afterwards. |

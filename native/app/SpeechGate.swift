@@ -4,7 +4,8 @@ import AVFoundation
 struct SpeechGate {
   private(set) var floorLevel: Float = -58
   private(set) var talking = false
-  private var loud = 0, quietFor = 1e9, span = 0.0
+  private(set) var quietFor = 1e9
+  private var loud = 0, span = 0.0
   private var lately: [(level: Float, seconds: Double)] = []
 
   mutating func hear(_ level: Float, seconds: Double) {

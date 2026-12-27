@@ -180,19 +180,33 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
   private var mac: AVSpeechSynthesizer? { didSet { if talks { onTalk(true, mac == nil) } } }
   private var engine: AVAudioEngine?, player: AVAudioPlayerNode?
   private var job: Task<Void, Never>?
-  private var rate = 24000.0 // what the service says, 24 kHz if it says nothing
-  private static var onlyFree = Date.distantPast // the paid voice wants credit: until then the free one speaks
-  private static var onlyFiles: Set<String> = [] // models that send no raw sound
+  private var ahead: Task<Sound, Error>? // the rest of the answer, fetched while its beginning is heard
+  private var arrived = false // all sound of that beginning is here. Some services take one request at a time
+  private static let tenth = 0.1 // seconds in one piece of sound
+  private static let reserve = 2 // pieces, before it begins to speak
+  @MainActor private static var onlyFree = Date.distantPast // the paid voice wants credit: until then the free one speaks
+  @MainActor private static var onlyFiles: Set<String> = [] // models that send no raw sound
 
   func say(_ text: String, with id: String = Settings.voice, failed: ((String) -> Void)? = nil, done: ((Double) -> Void)? = nil) {
     hush()
     let text = Voice.short(text)
     guard !id.isEmpty, !text.isEmpty else { return }
+    begin(text, with: id, failed: failed, done: done)
+  }
+
+  private func begin(_ text: String, with id: String, failed: ((String) -> Void)? = nil, done: ((Double) -> Void)? = nil) {
     talks = true
+    arrived = false
     if id == "mac" { speak(text); done?(0); return }
-    let began = Date()
+    let began = Date(), sound = ahead ?? Voice.fetching(text, id)
+    ahead = nil
     job = Task { @MainActor [weak self] in
-      do { try await self?.stream(text, id) { done?(Date().timeIntervalSince(began)) } } catch {
+      do {
+        let sound = try await withTaskCancellationHandler { try await sound.value } onCancel: { sound.cancel() }
+        try Task.checkCancellation()
+        try await self?.play(sound, id) { done?(Date().timeIntervalSince(began)) }
+        self?.completed()
+      } catch {
         guard !Task.isCancelled, let self else { return }
         self.close()
         let why = (error as? Problem)?.text ?? "\(Service.name(id)) could not be reached."
@@ -200,6 +214,8 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
       }
     }
   }
+
+  private static func fetching(_ text: String, _ id: String) -> Task<Sound, Error> { Task.detached(priority: .userInitiated) { try await fetch(text, id) } }
 
   // Begin a spoken reply after one complete sentence. Keep at most one
   // continuation, and never speak a prefix twice or resume after hush().
@@ -223,17 +239,24 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     let rest = String(plain.dropFirst(spokenPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
     spokenPrefix = ""
     if !talks { if !rest.isEmpty { say(rest) } }
-    else { remainder = rest }
+    else if !rest.isEmpty {
+      remainder = rest
+      if arrived { fetchRest() }
+    }
   }
+  private func fetchRest() { if !remainder.isEmpty { ahead = Voice.fetching(remainder, Settings.voice) } }
 
   private func completed() {
-    if remainder.isEmpty { talks = false }
-    else { say(remainder) }
+    let rest = remainder
+    remainder = ""
+    if rest.isEmpty { talks = false } else { begin(rest, with: Settings.voice) }
   }
 
   func hush() {
     spokenPrefix = ""
     remainder = ""
+    ahead?.cancel()
+    ahead = nil
     job?.cancel()
     job = nil
     mac?.delegate = nil
@@ -339,89 +362,134 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     return request
   }
 
-  @MainActor private func stream(_ text: String, _ id: String, _ first: () -> Void) async throws {
-    let model = id == "openrouter" ? Voice.routed().model : id, fish = id == "fish" || model.hasPrefix("fish-audio/")
-    var free = fish && Date() < Voice.onlyFree
-    let ask = { (free: Bool, file: Bool) in try await Task.detached(priority: .userInitiated) { try Voice.request(id, text, free: free, file: file) }.value }
-    func whole() async throws {
-      let (data, response) = try await URLSession.shared.data(for: try await ask(free, true))
-      try Task.checkCancellation()
+  private enum Sound { case raw(AsyncThrowingStream<[UInt8], Error>, rate: Double), file(Data) }
+
+  // Everything that waits for the service, away from the main thread.
+  private static func fetch(_ text: String, _ id: String) async throws -> Sound {
+    let model = id == "openrouter" ? routed().model : id, fish = id == "fish" || model.hasPrefix("fish-audio/")
+    var free = false
+    if fish { free = await Date() < onlyFree }
+    func whole() async throws -> Sound {
+      let (data, response) = try await URLSession.shared.data(for: try request(id, text, free: free, file: true))
       try Service.check(response, id, data)
-      guard let audio = try? AVAudioPlayer(data: data), audio.duration > 0 else { throw Problem("The service did not return playable audio.") }
-      if testing != nil { audio.volume = 0 }
-      audio.isMeteringEnabled = true
-      filePlayer = audio
-      guard audio.play() else { throw Problem("Could not start the voice.") }
-      first()
-      if testing != nil { FileHandle.standardError.write(Data("said \(id) file \(String(format: "%.2f", audio.duration))\n".utf8)) }
-      while audio.isPlaying {
-        audio.updateMeters()
-        onSound([audio.averagePower(forChannel: 0)], Date())
-        try await Task.sleep(nanoseconds: 40_000_000)
-      }
-      try Task.checkCancellation()
-      close()
-      completed()
+      return .file(data)
     }
-    if id == "groq" || Voice.onlyFiles.contains(model) { try await whole(); return }
-    var (bytes, response) = try await URLSession.shared.bytes(for: try await ask(free, false))
+    if id == "groq" { return try await whole() }
+    if await onlyFiles.contains(model) { return try await whole() }
+    var (bytes, response) = try await URLSession.shared.bytes(for: try request(id, text, free: free))
     var code: Int { (response as? HTTPURLResponse)?.statusCode ?? 0 }
     if fish, !free, code == 402 {
       free = true
-      Voice.onlyFree = Date().addingTimeInterval(600)
-      (bytes, response) = try await URLSession.shared.bytes(for: try await ask(true, false))
+      await MainActor.run { onlyFree = Date().addingTimeInterval(600) }
+      (bytes, response) = try await URLSession.shared.bytes(for: try request(id, text, free: true))
     }
-    try Task.checkCancellation()
     if code != 200 {
       var said = Data()
       for try await byte in bytes { said.append(byte); if said.count > 4000 { break } }
       do { try Service.check(response, id, said) } catch {
         // It may only not know this kind of sound: then the whole of it as a file.
         guard id == "openrouter", [400, 415, 422].contains(code), !((error as? Problem)?.text ?? "").contains("voice ID") else { throw error }
-        try await whole()
-        Voice.onlyFiles.insert(model)
-        return
+        let sound = try await whole()
+        _ = await MainActor.run { onlyFiles.insert(model) }
+        return sound
       }
     }
-    // "audio/pcm;rate=44100": played at another speed it would be somebody else's voice.
-    let kind = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? ""
-    rate = kind.range(of: #"rate=\d+"#, options: .regularExpression).flatMap { Double(kind[$0].dropFirst(5)) }.flatMap { (8000...96000).contains($0) ? $0 : nil } ?? 24000
-    let soon = Int(rate * 0.08) * 2, piece = Int(rate * 0.1) * 2
     guard !["audio/mpeg", "application/json", "text/html", "audio/ogg", "audio/flac"].contains(response.mimeType ?? "") else {
       throw Problem("The voice did not return PCM audio. Check the model and format.")
     }
-    var part = [UInt8](), began = false, heard = 0
-    part.reserveCapacity(piece)
-    for try await byte in bytes {
-      part.append(byte)
-      guard part.count >= (began ? piece : soon) else { continue }
-      try Task.checkCancellation()
-      if !began { if part.starts(with: Array("RIFF".utf8)) { part.removeFirst(44) }; try open(); began = true; first() }
-      heard += play(part)
-      part.removeAll(keepingCapacity: true)
-    }
-    try Task.checkCancellation()
-    if !began { guard part.count > 1000 else { throw Problem("\(Service.name(id)) sent no sound.") }; if part.starts(with: Array("RIFF".utf8)) { part.removeFirst(44) }; try open(); first() }
-    heard += play(part)
-    guard let player, let end = AVAudioPCMBuffer(pcmFormat: AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!, frameCapacity: AVAudioFrameCount(rate / 10)) else { return }
-    end.frameLength = AVAudioFrameCount(rate / 10) // a breath of silence, so the last sound is not cut
-    await player.scheduleBuffer(end, completionCallbackType: .dataPlayedBack)
-    if testing != nil { FileHandle.standardError.write(Data("said \(id) \(heard) at \(Int(rate))\n".utf8)) }
-    if !Task.isCancelled { close(); completed() }
+    // "audio/pcm;rate=44100": played at another speed it would be somebody else's voice.
+    let kind = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? ""
+    let rate = kind.range(of: #"rate=\d+"#, options: .regularExpression).flatMap { Double(kind[$0].dropFirst(5)) }.flatMap { (8000...96000).contains($0) ? $0 : nil } ?? 24000
+    return .raw(pieces(bytes, of: Int(rate * tenth) * 2), rate: rate)
   }
 
-  private func open() throws {
-    let engine = AVAudioEngine(), player = AVAudioPlayerNode()
-    engine.attach(player)
-    engine.connect(player, to: engine.mainMixerNode, format: AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1))
-    if testing != nil { engine.mainMixerNode.outputVolume = 0 } // tests are silent
-    engine.mainMixerNode.installTap(onBus: 0, bufferSize: AVAudioFrameCount(rate / 10), format: nil) { [weak self] buffer, _ in self?.onSound(buffer.levels, Date()) }
-    try engine.start()
-    player.play()
+  // A second of speech is close to a hundred thousand bytes, and they come one by one. Taken on the
+  // main thread, that kept all of Glide busy and left holes in the voice.
+  private static func pieces(_ bytes: URLSession.AsyncBytes, of size: Int) -> AsyncThrowingStream<[UInt8], Error> {
+    AsyncThrowingStream { out in
+      let job = Task.detached(priority: .userInitiated) {
+        do {
+          var piece = [UInt8]()
+          for try await byte in bytes {
+            piece.append(byte)
+            if piece.count == size { out.yield(piece); piece.removeAll(keepingCapacity: true) }
+          }
+          out.yield(piece)
+          out.finish()
+        } catch { out.finish(throwing: error) }
+      }
+      out.onTermination = { _ in job.cancel() }
+    }
+  }
+
+  @MainActor private func play(_ sound: Sound, _ id: String, _ first: () -> Void) async throws {
+    switch sound {
+    case .file(let data): try await play(data, id, first)
+    case .raw(let pieces, let rate): try await play(pieces, rate, id, first)
+    }
+    try Task.checkCancellation()
+    close()
+  }
+
+  @MainActor private func play(_ data: Data, _ id: String, _ first: () -> Void) async throws {
+    guard let audio = try? AVAudioPlayer(data: data), audio.duration > 0 else { throw Problem("The service did not return playable audio.") }
+    if testing != nil { audio.volume = 0 }
+    audio.isMeteringEnabled = true
+    filePlayer = audio
+    guard audio.play() else { throw Problem("Could not start the voice.") }
+    arrived = true
+    fetchRest()
+    first()
+    if testing != nil { FileHandle.standardError.write(Data("said \(id) file \(String(format: "%.2f", audio.duration))\n".utf8)) }
+    while audio.isPlaying {
+      audio.updateMeters()
+      onSound([audio.averagePower(forChannel: 0)], Date())
+      try await Task.sleep(nanoseconds: 40_000_000)
+    }
+  }
+
+  @MainActor private func play(_ pieces: AsyncThrowingStream<[UInt8], Error>, _ rate: Double, _ id: String, _ first: () -> Void) async throws {
+    var waiting: [[UInt8]] = [], ends = Date.distantPast, heard = 0, reserve = Voice.reserve
+    func hand() async throws {
+      if player == nil { if waiting[0].starts(with: Array("RIFF".utf8)) { waiting[0].removeFirst(44) }; try await open(rate); first() } else if Date() > ends { reserve *= 2 }
+      let count = waiting.reduce(0) { $0 + schedule($1, rate) }
+      waiting = []
+      heard += count
+      ends = max(ends, Date()).addingTimeInterval(Double(count) / rate)
+    }
+    for try await piece in pieces {
+      waiting.append(piece)
+      // Nothing left to hear: gather some first, and more each time, or a slow line chops the voice to bits.
+      if Date() < ends || waiting.count >= reserve { try await hand() }
+    }
+    try Task.checkCancellation()
+    arrived = true
+    fetchRest()
+    guard player != nil || waiting.reduce(0, { $0 + $1.count }) > 1000 else { throw Problem("\(Service.name(id)) sent no sound.") }
+    if !waiting.isEmpty { try await hand() }
+    guard let player, let end = AVAudioPCMBuffer(pcmFormat: AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!, frameCapacity: AVAudioFrameCount(rate * Voice.tenth)) else { return }
+    end.frameLength = end.frameCapacity // a breath of silence, so the last sound is not cut
+    await player.scheduleBuffer(end, completionCallbackType: .dataPlayedBack)
+    if testing != nil { FileHandle.standardError.write(Data("said \(id) \(heard) at \(Int(rate))\n".utf8)) }
+  }
+
+  // Waking the speakers takes a fifth of a second: not on the main thread.
+  @MainActor private func open(_ rate: Double) async throws {
+    let (engine, player) = try await Task.detached(priority: .userInitiated) { [weak self] in
+      let engine = AVAudioEngine(), player = AVAudioPlayerNode()
+      engine.attach(player)
+      engine.connect(player, to: engine.mainMixerNode, format: AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1))
+      if testing != nil { engine.mainMixerNode.outputVolume = 0 } // tests are silent
+      engine.mainMixerNode.installTap(onBus: 0, bufferSize: AVAudioFrameCount(rate / 10), format: nil) { buffer, _ in self?.onSound(buffer.levels, Date()) }
+      try engine.start()
+      player.play()
+      return (engine, player)
+    }.value
+    guard !Task.isCancelled else { engine.stop(); throw CancellationError() }
     (self.engine, self.player) = (engine, player)
   }
 
-  private func play(_ bytes: [UInt8]) -> Int {
+  private func schedule(_ bytes: [UInt8], _ rate: Double) -> Int {
     let count = bytes.count / 2
     guard count > 0 else { return 0 }
     guard let player, let buffer = AVAudioPCMBuffer(pcmFormat: AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!, frameCapacity: AVAudioFrameCount(count)), let out = buffer.floatChannelData?[0] else { return count }

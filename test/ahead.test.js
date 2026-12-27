@@ -489,3 +489,90 @@ test("it says done when the page is there, also when the end was written before 
     assert.ok(loaded, "the page had come");
   }
 });
+
+test("with the key held down, all that was said is done in a pause, and what comes after goes on from there", async () => {
+  const desk = new Desk(), model = brain((told) => (speaking(told) ? /cats/.test(told) ? "text cats\nrest\ndone both" : "rest" : "key cmd+n\ndone the note"), { ms: 30 });
+  const live = session(desk, model), run = live.run({ task: "make a new note", listening: true });
+  live.hear("make a new note", { quiet: true });
+  await wait(150);
+  assert.equal(desk.did("key").length, 0, "it is not sure yet that this was all");
+  live.hear("make a new note", { quiet: true, rest: true });
+  await until(() => desk.did("key").length === 1);
+  await until(() => live.rested);
+  const asked = model.told.length;
+  desk.show();
+  await wait(300);
+  assert.equal(model.told.length, asked, "all is done: nobody has to be asked while the key is still down");
+  live.hear("make a new note and write cats then");
+  await until(() => desk.did("text").length === 1);
+  assert.match(model.told.at(-1), /STILL SPEAKING.*Done for it already.*key cmd\+n/);
+  live.hear("make a new note and write cats then", { quiet: true, rest: true });
+  live.hear("Make a new note and write cats then.", { final: true, spoken: true });
+  assert.equal((await run).status, "done");
+  assert.equal(desk.did("key").length, 1);
+  assert.equal(desk.did("text").length, 1);
+});
+
+test("letting go after all was done in a pause ends the task at once, with what it said then", async () => {
+  const desk = new Desk(), model = brain((told) => (speaking(told) ? "rest" : "key cmd+n\ndone the note is there"), { ms: 30 });
+  const live = session(desk, model), run = live.run({ task: "make a new note", listening: true, quiet: true, rest: true });
+  await until(() => live.rested);
+  const asked = model.told.length;
+  live.hear("Make a new note.", { final: true, spoken: true });
+  assert.equal((await run).summary, "the note is there");
+  assert.equal(model.told.length, asked);
+});
+
+test("words that come while the end is being checked take the end back", async () => {
+  const desk = new Desk(), model = brain((told) => (speaking(told) ? "rest" : /cats/.test(told) ? "text cats\ndone with cats" : "open Notes\ndone the note"), { ms: 30 });
+  const live = session(desk, model, { options: { frameWaitMs: 200, settleMs: 5000 } }), run = live.run({ task: "open the notes", listening: true, quiet: true, rest: true });
+  await until(() => desk.did("open").length === 1);
+  live.hear("open the notes and write cats");
+  await wait(400);
+  assert.equal(live.rested, null);
+  live.hear("open the notes and write cats", { final: true, spoken: true });
+  assert.equal((await run).summary, "with cats");
+  assert.equal(desk.did("open").length, 1);
+});
+
+test("a page that arrives while they still speak is looked at, also without a new word", async () => {
+  const desk = new Desk(), model = brain((told, count) => (count === 1 ? "rest" : "click 500,300\nrest\ndone it"), { ms: 30 });
+  const live = session(desk, model), run = live.run({ task: "open the first result and", listening: true });
+  await until(() => model.told.length === 1);
+  await wait(100);
+  desk.show();
+  await until(() => desk.did("click").length === 1);
+  live.hear("", { final: true });
+  await run;
+});
+
+test("once all is done in a pause, an answer that is still on its way does nothing more", async () => {
+  const desk = new Desk(), model = brain((told, count) => (count === 1 ? { text: "key cmd+n\nwait 400\ndone the note", ms: 30 } : { text: "click 500,300\ndone it", ms: 700 }));
+  const live = session(desk, model), run = live.run({ task: "make a new note", listening: true, quiet: true, rest: true });
+  await until(() => model.told.length === 1);
+  await wait(100);
+  desk.show();
+  await until(() => model.told.length === 2);
+  await until(() => live.rested);
+  await wait(800);
+  assert.equal(desk.did("click").length, 0);
+  live.hear("make a new note", { final: true, spoken: true });
+  assert.equal((await run).summary, "the note");
+});
+
+test("with the key held down, a yes said to the card counts in the next pause, and not before", async () => {
+  const desk = new Desk(), model = brain(() => "key cmd+n\ndone", { ms: 30 }), decided = [];
+  desk.decide = (yes) => decided.push(yes);
+  const live = session(desk, model), run = live.run({ task: "send it to Bob", listening: true, quiet: true, rest: true });
+  await until(() => live.rested);
+  live.approving = true;
+  live.hear("Send it to Bob, yes");
+  assert.deepEqual(decided, [], "it may become yesterday");
+  live.hear("Send it to Bob, yes.", { quiet: true, rest: true });
+  assert.deepEqual(decided, [true]);
+  live.hear("Send it to Bob, yes. No, don't.", { final: true, spoken: true });
+  assert.deepEqual(decided, [true, false]);
+  live.approving = false;
+  live.stop();
+  await run;
+});

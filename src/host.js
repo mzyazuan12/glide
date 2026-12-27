@@ -181,7 +181,7 @@ function createLiveHost({
       if (riskyWord(first.task)) opinion?.prepare(); // the check is ready by the time the button is
       emit({ type: "started", task: String(first.task || ""), taskId: args.taskId ?? null, listening: first.listening === true });
       starting = null;
-      const result = await current.run({ task: first.task, taskId: args.taskId ?? null, listening: first.listening === true, quiet: first.quiet === true, spoken: first.spoken === true, overheard: first.overheard, by: args.by || "", title: args.title || "", signal });
+      const result = await current.run({ task: first.task, taskId: args.taskId ?? null, listening: first.listening === true, quiet: first.quiet === true, rest: first.rest === true, spoken: first.spoken === true, overheard: first.overheard, by: args.by || "", title: args.title || "", signal });
       ran = result.taskId ?? null;
       if (result.status === "done") marksStayMs = result.marksStayMs || 0;
       recording?.write({ type: "end", status: result.status, summary: result.summary });
@@ -238,6 +238,7 @@ function createLiveHost({
         const words = String(text || "").trim();
         if (words) starting.task = words;
         starting.quiet = options.quiet === true;
+        starting.rest = options.rest === true;
         if (options.final) {
           if (!words) session.stop("stopped");
           starting.listening = false;

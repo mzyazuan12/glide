@@ -259,7 +259,7 @@ class Acts {
       if (stopped) return stopped;
       if (this.run.taken.has("keyboard")) return TAKEN;
     }
-    if (mods.length && this.menus && (this.run.listening || this.#asks)) {
+    if (mods.length && this.menus && (this.run.speaking || this.#asks)) {
       const menu = await this.menus.look(), same = [...mods, key].sort().join("+"), item = menu?.items.find((one) => !one.off && one.keys.split("+").sort().join("+") === same);
       const stopped = item && await this.#reviewItem(menu, item);
       if (stopped) return stopped;
@@ -590,7 +590,7 @@ class Acts {
     if (this.options.terminal === "off") return { ok: false, code: "terminal_off", error: "the user has turned Terminal commands off; use the screen" };
     const { never, ask: risk, looks, box = null, bare, free: head = "" } = judge(command, { said: run.said.join("\n"), known: run.known, since: run.beganAt });
     if (never) return { ok: false, code: "never", error: `Glide does not run this, because ${never}. Do not run it in another form. If an app or a settings page has a switch for it, use that on the screen` };
-    if (run.listening && !looks) return stillSpeaking(command);
+    if (run.speaking && !looks) return stillSpeaking(command);
     const yes = (why) => this.#yes({ label: "Run this", note: `${capital(why)}.`, text: brief(command) });
     const ask = risk || (own ? "it goes on by itself, in a Terminal window" : "") || (permission === "ask" && !looks ? "it changes something on this Mac" : "");
     const no = ask && this.#asks && await yes(ask);
@@ -910,7 +910,7 @@ class Acts {
   // everything for somebody who wants to be asked. there: whether it still is what they said yes to.
   async #review({ at = null, label, what, app = "", window = "", there = () => true }) {
     const { run, options } = this, seen = this.reviewed;
-    if (run.listening) return stillSpeaking(label);
+    if (run.speaking) return stillSpeaking(label);
     if (!this.#asks) return null;
     this.reviewed = null;
     if (seen && at && run.now() - seen.since < 10000 && Math.hypot(seen.x - at.x, seen.y - at.y) < 40) return null; // its own "confirm", just now
@@ -955,7 +955,7 @@ class Acts {
 
   // Return presses a dialog's default button, and in a chat it sends what is written.
   async #reviewReturn(key) {
-    if (!this.run.listening && !this.#asks) return null;
+    if (!this.run.speaking && !this.#asks) return null;
     const { desk } = this, look = async () => (await desk.focus?.(500).catch(() => null)) || {}, state = await look();
     const button = ({ defaultButton, focused }) => (key === "return" ? defaultButton : /button/i.test(focused?.role || "") ? focused : null);
     const sends = !button(state)?.frame && key === "return" && sendsOnReturn(state.app) && state.focused, on = sends || button(state), label = sends ? "Send" : controlLabel(on);

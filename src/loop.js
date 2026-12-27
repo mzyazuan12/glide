@@ -226,6 +226,8 @@ class LiveControlSession {
 
     this.listening = false;   // the user is still saying what they want
     this.pausing = false;     // and pauses: this may be all of it
+    this.resting = false;     // and has for so long that all of it is done now, though they may go on
+    this.rested = null;       // how it ended then
     this.complete = null;     // how it came, { spoken, overheard }, once it is all there and until a reply has dealt with it
     this.aloud = false;       // the task was said, not typed
     this.nothing = false;     // the last reply found nothing in their words so far that was for it
@@ -257,6 +259,7 @@ class LiveControlSession {
     this.answers.push({ text, image });
   }
 
+  get speaking() { return this.listening && !this.resting; }
   get interrupted() { return Boolean(this.turn?.interrupted); }
   // What the user took over since this reply was asked for: pointer, click, keyboard.
   get taken() { return (this.turn || this.asked.at(-1))?.taken; }
@@ -354,11 +357,17 @@ class LiveControlSession {
   // The words of a task the user is still saying. What they have finished saying is done
   // meanwhile; new words never stop the reply that runs. `quiet`: they pause, and this may be
   // all of it. Then the reply to the whole is written already, and runs once that is sure.
-  hear(text, { final = false, quiet = false, spoken = false, overheard = "" } = {}) {
+  // `rest`: they pause for longer, but have not finished. It runs all the same, and goes on with what comes after.
+  hear(text, { final = false, quiet = false, rest = false, spoken = false, overheard = "" } = {}) {
     if (!this.listening) return;
     const said = words(text);
     this.heardAt = this.now();
-    if (said && since(this.task, said) !== "same") this.wordsAt = this.heardAt;
+    if (rest || final) this.#decide(said);
+    if (said && since(this.task, said) !== "same") {
+      this.wordsAt = this.heardAt;
+      Object.assign(this, { resting: false, rested: null, complete: null });
+      this.asking?.({ goesOn: true }); // the answer is among these words
+    }
     if (said) this.task = said;
     this.pausing = quiet;
     // Typed instead, it is no longer something that was only heard.
@@ -367,15 +376,30 @@ class LiveControlSession {
       this.tell(`You acted on words that were heard wrongly: "${this.actedOn.slice(-300)}". Go by the words as they are now: put right what you did for the wrong ones, and leave the rest as it is.`);
       this.actedOn = null;
     }
+    if (rest) this.#rest();
     if (!final) return;
     if (!overheard) this.#takeOn();
     this.listening = false;
     if (!said) { this.stop("stopped"); return; }
     this.said = [said];
-    this.complete = { spoken, overheard };
+    if (!this.resting) this.complete = { spoken, overheard };
+    this.resting = false;
     this.aloud = spoken;
     if (!this.overheard) this.#writeDown();
     this.#emitTasks();
+  }
+
+  // A card came up in the last pause: what was said since may be the yes or no to it.
+  #decide(said) {
+    const [before = ""] = this.said;
+    if (since(before, said) === "more") this.allow(heardWords(said).slice(heardWords(before).length).join(" "), { spoken: true });
+  }
+
+  #rest() {
+    if (this.resting) return;
+    this.said = [this.task];
+    this.complete = { spoken: true, overheard: this.overheard };
+    this.resting = this.aloud = true;
   }
 
   // Whether the words a reply was asked about are still what they say. One about the whole of it
@@ -391,7 +415,7 @@ class LiveControlSession {
   }
 
   // Whether it may end the task or speak. Not when it was written for half a sentence that goes on.
-  #counts(turn) { return turn.heard == null || !this.listening && since(turn.heard, this.task) === "same"; }
+  #counts(turn) { return turn.heard == null || !this.speaking && since(turn.heard, this.task) === "same"; }
 
   // What was heard is for it after all: from here on it is a task like any other.
   #takeOn() {
@@ -458,7 +482,8 @@ class LiveControlSession {
   async #askUser({ text, choices }) {
     const said = await this.ask({ text, choices });
     const without = `Take the safest way that fits the task, or write fail and say what you need to know`;
-    if (said != null) this.tell(`You asked: "${text}" The user answered: "${said.text}".${said.spoken ? ` ${SPOKEN}` : ""}${said.overheard ? " It was heard through the open microphone: if it is no answer to that, ask again." : ""}`);
+    if (said?.goesOn) this.tell(`You asked: "${text}" What the user says now may be the answer.`);
+    else if (said != null) this.tell(`You asked: "${text}" The user answered: "${said.text}".${said.spoken ? ` ${SPOKEN}` : ""}${said.overheard ? " It was heard through the open microphone: if it is no answer to that, ask again." : ""}`);
     else if (!this.stopped) this.tell(this.options.askMs > 0 ? `You asked: "${text}" The user did not answer. ${without}.` : `Nobody can answer now. ${without}: ${text}`);
   }
 
@@ -509,7 +534,7 @@ class LiveControlSession {
     this.#emitTasks();
   }
 
-  async run({ task, taskId = null, listening = false, quiet = false, spoken = false, overheard = "", by = "", title = "", signal = null } = {}) {
+  async run({ task, taskId = null, listening = false, quiet = false, rest = false, spoken = false, overheard = "", by = "", title = "", signal = null } = {}) {
     const { options, desk } = this;
     this.startedAt = this.now();
     this.heardAt = this.wordsAt = this.startedAt;
@@ -530,6 +555,7 @@ class LiveControlSession {
       desk.arm(true);
       this.talk.system = rulesText({ permission: options.permission, withTasks: Boolean(this.tasks), preferences: this.tasks?.preferences(), instructions: options.instructions, saveFolder: options.saveFolder, extraRules: options.extraRules });
       this.#begin({ id: taskId, request: this.task, spoken, by, title });
+      if (rest) this.#rest();
       this.emit({ type: "status", status: "running", message: "Live control started." });
       this.home = (await desk.waitForFrame({ after: 0, timeoutMs: 3000 }))?.cursor || null;
       while (!this.stopped) {
@@ -616,6 +642,7 @@ class LiveControlSession {
     for (;;) {
       if (this.stopped) return null;
       if (this.trouble) throw this.trouble;
+      if (this.rested && !this.listening) return this.rested;
       if (this.now() - this.taskStartedAt - (this.pausedMs - this.taskPausedMs) > options.maxSeconds * 1000) return { status: "timeout", summary: `Stopped after the ${options.maxSeconds} s limit.` };
       if (this.stats.replies - this.taskReplies >= options.maxReplies) return { status: "reply_limit", summary: `Stopped after ${options.maxReplies} replies.` };
       if (this.repeat.count >= 6) return { status: "failed", summary: "Stopped: the same commands kept repeating without any effect on the screen." };
@@ -629,7 +656,11 @@ class LiveControlSession {
         }
         brokenSince = failures = 0;
         limited = false;
-        if (ended) return ended;
+        if (ended && this.#counts(turn)) {
+          if (!this.listening) return ended;
+          this.rested = ended;
+          this.#drop();
+        }
       } catch (error) {
         if (this.stopped) return null;
         const summary = String(error?.message || error).slice(0, 400);
@@ -678,7 +709,7 @@ class LiveControlSession {
 
   // Sends a question off as soon as there is something new, whatever else goes on.
   #tend() {
-    if (this.listening && this.now() - this.heardAt > this.options.silenceMs) { this.stop("stopped"); return; } // the microphone went away without a last word
+    if (this.speaking && this.now() - this.heardAt > this.options.silenceMs) { this.stop("stopped"); return; } // the microphone went away without a last word
     const why = this.putting || this.asking || this.approving || !this.#handsOff ? "" : this.#news();
     if (why) this.putting = this.#ask(why).catch((error) => { this.trouble = error; }).finally(() => { this.putting = null; });
   }
@@ -686,14 +717,15 @@ class LiveControlSession {
   // What there is that no reply on its way knows of: more "words", the "whole" sentence, the "next"
   // step, another "screen". Empty: nothing, or nobody is free.
   #news() {
-    const { last, lanes, turn, asked, task, alone } = this, took = last ? this.now() - last.begun : Infinity, free = this.writing < lanes && (alone || lanes > 1);
-    if (this.listening && !this.pausing) {
+    const { last, lanes, turn, asked, task, alone, speaking } = this, took = last ? this.now() - last.begun : Infinity, free = this.writing < lanes && (alone || lanes > 1);
+    if (this.rested) return "";
+    if (speaking && !this.pausing) {
       if (!free || heardWords(task).length < EARLY_WORDS) return "";
       const now = last ? since(last.heard, task) : "changed";
       if (now === "changed" || alone && this.sent?.ran && last.from < this.steps.length) return "words";
-      return now === "more" && task.length - last.heard.length >= (this.nothing ? TALK_CHARS : lanes > 1 ? 1 : MORE_CHARS) && (lanes === 1 || took >= PACE_MS) ? "words" : "";
-    }
-    if ((this.listening || this.complete) && ![turn, ...asked].some((one) => one?.whole && (one.sure || !one.over) && since(one.heard, task) === "same")) {
+      if (now === "more" && task.length - last.heard.length >= (this.nothing ? TALK_CHARS : lanes > 1 ? 1 : MORE_CHARS) && (lanes === 1 || took >= PACE_MS)) return "words";
+      if (this.nothing) return "";
+    } else if ((speaking || this.complete) && ![turn, ...asked].some((one) => one?.whole && (one.sure || !one.over) && since(one.heard, task) === "same")) {
       if (free) return "whole";
       // One that has said nothing yet about less of it makes room.
       const silent = asked.find((one) => !one.over && one.firstAt == null);
@@ -701,7 +733,7 @@ class LiveControlSession {
       else if (turn && !turn.actions) this.#end(turn);
       return "";
     }
-    if (alone && !this.listening) return asked.length ? "" : "next"; // what comes next may be on its way
+    if (alone && !speaking) return asked.length ? "" : "next"; // what comes next may be on its way
     // The screen goes on while the reply only waits, or while there is none yet. The less comes of asking, the rarer.
     if (lanes === 1 || !free || turn && !this.#waits(turn) || took < PACE_MS * 2 ** Math.max(0, this.vain - VAIN)) return "";
     if (!this.answers.some((one) => !last.told.has(one)) && !this.#looksNew(last.seq)) return "";
@@ -733,7 +765,7 @@ class LiveControlSession {
   async #nextPicture() {
     const { desk, options, sent } = this;
     // It only looked, and nothing has moved since: the same picture again would tell it nothing.
-    if (sent?.idle) for (const until = this.now() + Math.min(3000, 700 * this.idleReplies); this.now() < until && !this.stopped && !this.interjected && !this.answers.length && !this.listening && desk.latestFrame()?.seq === sent.seq;) await pause(30);
+    if (sent?.idle) for (const until = this.now() + Math.min(3000, 700 * this.idleReplies); this.now() < until && !this.stopped && !this.interjected && !this.answers.length && !this.speaking && desk.latestFrame()?.seq === sent.seq;) await pause(30);
     return this.#settled();
   }
 
@@ -756,7 +788,7 @@ class LiveControlSession {
   async #answered() {
     const { desk, acts } = this, { sent } = acts;
     acts.sent = null;
-    if (!sent || !desk.changedBetween || this.listening) return false;
+    if (!sent || !desk.changedBetween || this.speaking) return false;
     const { x, y } = desk.toPicture(sent.frame), scale = 1 / (desk.pointsPerPixel() || 1), w = sent.frame.w * scale, h = sent.frame.h * scale;
     const beyond = (box) => box === undefined || box && (box.x < x - AROUND_PX || box.y < y - AROUND_PX || box.x + box.w > x + w + AROUND_PX || box.y + box.h > y + h + AROUND_PX);
     for (let waited = false, until = this.now() + SENT_MS; ; await pause(20)) {
@@ -778,7 +810,7 @@ class LiveControlSession {
   async #loading(ending) {
     const { desk, acts, page: from } = this, { leaves } = acts, begun = this.now(), again = leaves && place(leaves) === place(from?.url);
     acts.leaves = "";
-    if (!desk.page || this.listening || !leaves && !from) return false;
+    if (!desk.page || this.speaking || !leaves && !from) return false;
     for (let waited = false, gone = false; ; await pause(40)) {
       const page = await desk.page().catch(() => null), took = this.now() - begun;
       // Between two pages there is none. In a window that never had one that would be so for good.
@@ -824,11 +856,11 @@ class LiveControlSession {
     if (image) this.newestImage = image;
     // Places in the reply mean this picture, even if the main display switches meanwhile.
     this.layout = Array.isArray(frame?.layout) ? frame.layout : Array.isArray(desk.layout) ? desk.layout : undefined;
-    const whole = this.listening ? this.pausing : Boolean(this.complete), question = {
-      lines: new LineStream(), begun: this.now(), seq: frame?.seq ?? 0, layout: frame?.layout, whole, heard: this.listening || whole ? this.task : null, overheard: Boolean(this.overheard),
+    const { speaking } = this, whole = speaking ? this.pausing : Boolean(this.complete), question = {
+      lines: new LineStream(), begun: this.now(), seq: frame?.seq ?? 0, layout: frame?.layout, whole, part: speaking && !whole, heard: this.listening || whole ? this.task : null, overheard: Boolean(this.overheard),
       from: done, at: done, under: ANYWHERE.has(this.current?.command.op) ? done : -1, said: this.lines.length, told: new Set([...this.pending, ...this.answers]),
     }, turn = replyTo(question);
-    if (this.listening && !whole) turn.guess = replyTo({ ...question, whole: true, half: turn, sure: false });
+    if (turn.part) turn.guess = replyTo({ ...question, whole: true, part: false, half: turn, sure: false });
     const messages = talk.messages(this.#message(frame, image, before && [picture(before), seconds((frame.t - earlier.t) * 1000)], turn), this.turn && { user: this.turn.user, reply: this.turn.kept.join("\n") });
     this.stats.asked += 1;
     this.last = turn;
@@ -840,11 +872,11 @@ class LiveControlSession {
     const { talk, desk, turn, steps } = this;
     const header = [`Picture ${frame?.seq ?? "?"} (${this.picture.w}x${this.picture.h})${frame?.receivedAt ? `, taken ${seconds(this.now() - frame.receivedAt)} ago` : ""}; ${seconds(this.now() - this.taskStartedAt)} into the task. It is ${new Date().toLocaleString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" })}.${this.front ? ` ${this.front} is in front.` : ""}`];
     if (frame && !image && frame.seq === this.sent?.seq) header.push("The screen still looks exactly as in the last picture.");
-    if (!talk.turns.length && talk.before && !this.listening) header.push(`The task now: "${this.task}"`);
+    if (!talk.turns.length && talk.before && !this.speaking) header.push(`The task now: "${this.task}"`);
     const now = under < 0 ? this.acts.seeking ? ` It is stuck at ${this.current.label}: those words are not there.` : "" : ` Being done at this moment, and not to be done again: ${this.current.label}.`;
     if (turn) header.push(`Your last reply is still at work. ${turn.did.length ? `Of it this has been done: ${turn.did.join("; ").slice(-1000)}.` : `Nothing of it has been ${under < 0 ? "done" : "finished"} yet.`}${now} Write what comes now, also what that one has not come to: this reply takes its place.`);
     if (whole) header.push(this.#whole(this.complete || { spoken: true, overheard: this.overheard }));
-    else if (this.listening) header.push(`${this.overheard ? "Heard, and somebody is STILL SPEAKING. The" : "The user is STILL SPEAKING. Their"} words so far: "${this.task.slice(0, 1500)}". First what can be done or got ready now and is not done yet, then rest, then what is left if this was all.${steps.length ? ` Done for it already, not to be done again: ${listOf(steps)}.` : ""}`);
+    else if (this.speaking) header.push(`${this.overheard ? "Heard, and somebody is STILL SPEAKING. The" : "The user is STILL SPEAKING. Their"} words so far: "${this.task}". First what can be done or got ready now and is not done yet, then rest, then what is left if this was all.${steps.length ? ` Done for it already, not to be done again: ${listOf(steps)}.` : ""}`);
     if (frame?.cursor) { const at = desk.toPicture(frame.cursor); header.push(`Pointer at ${Math.round(at.x)},${Math.round(at.y)}.`); }
     if (frame?.t != null) header.push(`Monotonic time ${this.helperNow().toFixed(2)} s; this picture was captured at ${Number(frame.t).toFixed(2)} s.`);
     const thumbs = (this.layout || []).filter((region) => region.kind === "thumb");
@@ -869,7 +901,7 @@ class LiveControlSession {
     if (box === undefined && (frame.change ?? 1) < 0.002) box = null; // an older helper tells only how much
     // Looking on while something moves is watching, not idling.
     if (sent.idle && box) { this.idleReplies = 0; this.watching += 1; } else this.watching = 0;
-    if (this.listening) return;
+    if (this.speaking) return;
     const same = Boolean(sent.reply) && sent.reply === this.repeat.text;
     this.repeat = { text: sent.reply, count: same && box === null ? this.repeat.count + 1 : 1, sent: same ? this.repeat.sent + 1 : 1 };
     if (box) this.tell(`Changed on screen since your last picture: ${Math.round(box.w)}x${Math.round(box.h)} at ${Math.round(box.x)},${Math.round(box.y)}.`);
@@ -888,7 +920,7 @@ class LiveControlSession {
   }
 
   // One to the whole sentence waits until it is sure that it was all of it.
-  #early(one) { return one.whole && this.listening || !one.sure; }
+  #early(one) { return one.whole && this.speaking || !one.sure; }
   get alone() { return !this.turn && this.asked.every((one) => this.#early(one)); }
 
   #giveUp(turn) {
@@ -954,12 +986,12 @@ class LiveControlSession {
     // "done" from before the user stepped in, or before a command failed, covers commands that never ran. And to half
     // a sentence, "done" says something only about what was done for it.
     let ended = failure || interrupted || turn.cold && turn.ran < turn.actions || !this.#counts(turn) ? null : turn.ended;
-    if (ended && turn.heard != null && !turn.whole && !(ended.status === "done" && (turn.ran || ended.summary))) ended = null;
+    if (ended && turn.part && !(ended.status === "done" && (turn.ran || ended.summary))) ended = null;
     // Nothing of it arrived, or nothing that is not known by now while another one is on its way, or half a
     // sentence held nothing to do yet. What it was told is told again.
     if (broke && !reply && !cut && !this.asked.length) { this.sent = null; throw broke; }
     const idle = !turn.did.length && !turn.answered && !ended;
-    if (turn.lost || (broke || interrupted) && !reply && !turn.remarks.length && !cut || idle && (this.asked.length || turn.heard != null && !turn.whole && !failure)) return null;
+    if (turn.lost || (broke || interrupted) && !reply && !turn.remarks.length && !cut || idle && (this.asked.length || turn.part && !failure)) return null;
     // The others do not know of what went wrong, or half of a text would be typed twice.
     if (cut || failure?.step) this.#drop();
     stats.replies += 1;
@@ -1000,7 +1032,7 @@ class LiveControlSession {
       if (!turn.actions && !turn.ended) lines.push(`What was heard is left out. The task goes on: "${this.task.slice(0, 1500)}". Write the next command.`);
     }
 
-    if (!reply && !interrupted && !this.listening && turn.remarks.length) {
+    if (!reply && !interrupted && !this.speaking && turn.remarks.length) {
       if (this.talked) ended = { status: "done", summary: visibleAnswer(turn.remarks.join("\n"), true).slice(0, 4000) };
       this.talked = true;
     }
@@ -1010,7 +1042,7 @@ class LiveControlSession {
     this.didSome ||= turn.ran > 0;
     this.sent = { reply, seq: turn.seq, idle: turn.actions === 0 && !failure, ran: turn.ran > 0 && failure?.code !== "still_speaking" && reply !== this.sent?.reply };
     // A model that stops acting without saying done must not idle until the time limit.
-    const busy = turn.actions || failure || ended || interrupted || this.listening || turn.kept.some((line) => /^(?:task|remember|forget|motion|say)\b/i.test(line));
+    const busy = turn.actions || failure || ended || interrupted || this.speaking || turn.kept.some((line) => /^(?:task|remember|forget|motion|say)\b/i.test(line));
     this.idleReplies = busy ? 0 : this.idleReplies + 1;
     const stalled = this.idleReplies >= options.maxIdleReplies || this.watching >= options.maxWatching;
     if (stalled && this.overheard) return { status: "ignored", summary: "" };
@@ -1226,7 +1258,7 @@ class LiveControlSession {
       if (now === "changed") {
         this.tell(`Some words were heard wrongly at first, so "${label.slice(0, 80)}" and everything after it were skipped. Go by the words as they are now.`);
         this.#end(turn);
-      } else if (now === "more" || !this.listening) {
+      } else if (now === "more" || !this.speaking) {
         if (!open || now === "same") return true;
         this.#fail(turn, label, stillSpeaking(label));
       } else if (!open && (command.op === "open" || this.now() - this.wordsAt >= this.options.sureMs)) return true;

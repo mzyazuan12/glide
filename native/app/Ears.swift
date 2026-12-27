@@ -569,6 +569,7 @@ final class Ears {
     let wasTalking = gate.talking
     gate.hear(filter && echo.here ? min(level, gate.floorLevel) : level, seconds: seconds)
     let talking = gate.talking
+    (now as? QuickRecogniser)?.quiet(for: gate.quietFor)
     if talking && !wasTalking { note("a voice") }
     if talking != wasTalking { DispatchQueue.main.async { if talking { self.lookForSound() }; self.onVoice(talking) } } // maybe a video has begun just now
     if talking { voiced += seconds }

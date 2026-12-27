@@ -506,7 +506,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
           compose(6, wide, "Ask or tell Glide…")
           scene.row = CGSize(width: wide, height: high + 14)
         } else {
-          scene.words = listening ? (holding ? "Let go to send" : "Listening") : "Glide"
+          scene.words = listening ? "Listening" : "Glide"
           field.font = .systemFont(ofSize: 15.5, weight: .medium)
           field.placeholderAttributedString = nil
           put(field, side, 5, wide - 2 * side, fieldHeight(wide - 2 * side, most: 20)) // it holds the keyboard
@@ -680,7 +680,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     ears.listenAhead()
   }
 
-  // Held down: talk, and let go to send. The keyboard stays in the app you are in.
+  // Held down: talk, and let go when that was all. The keyboard stays in the app you are in.
   func hold(_ on: Bool) {
     guard !closed, !update.busy else { return }
     if on {
@@ -729,7 +729,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
       aloud = words
       spoken = words
       if !spokenTask.isEmpty { learn(Words.shared.learn(from: words, after: spokenTask)) }
-      sendTask(words, later: false)
+      sendTask(words, later: false, spoken: true)
       if Settings.open { tellVoice() }
       arrange()
     }
@@ -889,14 +889,14 @@ final class Companion: NSObject, NSTextFieldDelegate {
     sendTask(text, later: later)
   }
 
-  private func sendTask(_ text: String, later: Bool) {
+  private func sendTask(_ text: String, later: Bool, spoken byVoice: Bool = false) {
     spoken = ""
     field.stringValue = ""
     written = false
     composing = false
     if paged { shut() } else { giveKeysBack() }
     if state == .resting { task = text; captions.dismiss(); state = .running; say(aloud.isEmpty ? text : "On it"); open = false; arrange() }
-    engine.send(["type": "submit", "text": text, "later": later])
+    engine.send(["type": "submit", "text": text, "later": later, "spoken": byVoice])
   }
 
   private func forget() { if learnedSeen { learnedNow = []; learnedSeen = false } } // that was about the task before
@@ -1011,7 +1011,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in if let self, self.mine, self.overheard.isEmpty, Date().timeIntervalSince(self.called) > 7.9 { self.mine = false; self.tellVoice(); self.arrange() } }
   }
   private func tellVoice() {
-    engine.send(["type": "voice", "on": speaking, "open": apart && !mine, "playing": apart && ears.unsure, "busy": apart && !mine && !holder.isEmpty])
+    engine.send(["type": "voice", "on": speaking, "open": apart && !mine, "playing": apart && ears.unsure, "busy": apart && !mine && !holder.isEmpty, "held": holding])
   }
   // Somebody has begun to talk: to another app? Not on this thread, the answer can take a moment.
   private func lookForCalls() {
@@ -1068,8 +1068,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
     guard ears.on else { return }
     if on && !apart { fold?.invalidate() } // or the microphone would close on the first word; watchSilence() closes it later
     watchSilence()
-    // Held down, only letting go ends the sentence, not a pause.
-    if !sending && (!holding || on) { tellVoice() }
+    if !sending { tellVoice() }
     if apart && on { lookForCalls() }
   }
 
@@ -1095,7 +1094,6 @@ final class Companion: NSObject, NSTextFieldDelegate {
 
   // Quiet for long enough: the sentence gets its final words.
   private func closeSentence() {
-    guard !holding else { return }
     let session = ears.wanted, before = spoken
     Task { @MainActor in
       guard !closed, session == ears.wanted else { return }
@@ -1113,6 +1111,7 @@ final class Companion: NSObject, NSTextFieldDelegate {
       if !spokenTask.isEmpty { learn(Words.shared.learn(from: words, after: spokenTask)) }
       kept = ""
       engine.send(["type": "settled", "text": words])
+      if holding { spoken = "" } // or letting go would send it once more
     }
   }
 
@@ -1142,9 +1141,8 @@ final class Companion: NSObject, NSTextFieldDelegate {
     case "marks": // they are gone: the user clicked, scrolled, or the time is over
       if pointing { pointing = false; if state == .finished { clear() } else { buddy.back(); arrange() } }
     case "kept":
-      guard !holding else { break }
       kept = text.isEmpty ? "" : text + " "
-      if !apart && !spoken.isEmpty && !spoken.hasPrefix(text) { spoken = kept + spoken } // you went on talking: the next sentence belongs to this one
+      if !apart && (holding || !spoken.isEmpty) && !spoken.hasPrefix(text) { spoken = kept + spoken } // you went on talking: the next sentence belongs to this one
     case "checked": withAnimation(.quick) { panel.choice.checking = false; panel.choice.check = (message["ok"] as? Bool == true, text) }
     case "clear":
       overheard = ""

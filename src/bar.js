@@ -7,7 +7,8 @@
 //                stopped), words (the sentence so far), settled (its final words), typing (the
 //                microphone went off for it), quiet, submit, compose, stop, undo
 //                voice mode says with "voice" that the microphone is open all the time, and
-//                whether this Mac plays something or another app has the microphone
+//                whether this Mac plays something or another app has the microphone; with the key
+//                held down, that only letting go ends the sentence
 // To the app:    found, ready, checked, state, kept (sentences still waiting for the rest), clear,
 //                settle (close the sentence), cursor (where the pointer is), marks (they are gone),
 //                step, said, answer, tasks, set (a setting of its own)
@@ -22,6 +23,7 @@ const { LiveTasks } = require("./tasks");
 const EARLY_WORDS = 2;      // words of a spoken task before the screen is made ready for it
 const PAUSE_MS = 420;       // quiet this long after a word: the sentence is over
 const NOTHING_MS = 900;     // voice mode: no word after so long, then it was a noise or a film
+const HELD_MS = 900;        // the same while the key is held: what was said so far is done, and they may go on
 const UNFINISHED_MS = 1500; // more patience when it clearly goes on
 const RUN_SECONDS = 3600;
 
@@ -90,6 +92,7 @@ class Bar {
     this.kept = "";         // sentences that are closed and wait for the rest
     this.guess = "";        // the sentence that is being said
     this.talking = false;
+    this.held = false;      // the key is held down while they talk
     this.open = false;      // voice mode: not every word is for Glide
     this.playing = false;   // and a film may be speaking
     this.busy = false;      // or somebody is in a call: nothing of that is for Glide
@@ -109,12 +112,12 @@ class Bar {
       case "setup": this.#setup(message); break;
       case "check": void this.#check(); break;
       case "prepare": this.host?.prewarm(); break;
-      case "voice": this.open = message.open === true; this.playing = message.playing === true; this.busy = message.busy === true; this.#voice(message.on === true); break;
+      case "voice": this.open = message.open === true; this.playing = message.playing === true; this.busy = message.busy === true; this.held = message.held === true; this.#voice(message.on === true); break;
       case "words": this.#heard(message); break;
       case "settled": this.#settled(message.text); break;
       case "quiet": this.#reset(); if (this.listening) this.host?.stop(); break; // the microphone was switched off
       case "typing": this.#reset(); this.talking = false; break; // what was heard so far is dropped
-      case "submit": this.#submit(message.text, { later: message.later === true }); break;
+      case "submit": this.#submit(message.text, { later: message.later === true, spoken: message.spoken === true }); break;
       case "compose": if (this.running && !this.listening) this.host.compose(message.on === true); break;
       case "stop": this.#stop(); break;
       case "undo": this.#undo(); break;
@@ -166,7 +169,14 @@ class Bar {
     this.timer = null;
     if (!this.words && !this.open || this.closing) return;
     this.patient = isUnfinished(this.words);
-    this.timer = this.setTimer(() => { this.timer = null; if (this.talking) return; this.closing = true; this.send({ type: "settle" }); }, !this.words ? NOTHING_MS : this.patient ? UNFINISHED_MS : PAUSE_MS);
+    this.timer = this.setTimer(() => {
+      this.timer = null;
+      if (this.talking) return;
+      if (this.held && this.listening) { this.host.hear(this.words, { quiet: true, rest: true }); return; }
+      if (this.held && !this.running) return;
+      this.closing = true;
+      this.send({ type: "settle" });
+    }, !this.words ? NOTHING_MS : this.patient ? UNFINISHED_MS : this.held ? HELD_MS : PAUSE_MS);
   }
 
   // The sentence so far. Every guess replaces the one before it.
@@ -243,11 +253,12 @@ class Bar {
     this.send({ type: "state", state: "running", answer: text, spoken: options?.spoken === true });
   }
 
-  #submit(value, { later }) {
+  // spoken: the key was let go, and this is all that was said.
+  #submit(value, { later, spoken }) {
     const text = String(value || "").trim();
     if (!text) { if (this.running) this.host.compose(false); return; }
     this.#reset();
-    if (this.asking) { this.#answer(text); return; }
+    if (this.asking && !(spoken && this.listening)) { this.#answer(text); return; }
     if (this.running && this.host.allow(text)) return;
     if (this.running && !this.listening) {
       if (isStop(text)) this.#stop();
@@ -255,7 +266,12 @@ class Bar {
       else if (!this.host.queue(text)) this.#later(text);
       return;
     }
-    if (this.listening) { this.listening = false; this.host.hear(text, { final: true }); this.send({ type: "state", state: "running", task: text }); return; }
+    if (this.listening) {
+      this.listening = false;
+      this.host.hear(text, { final: true });
+      if (!this.asking) this.send({ type: "state", state: "running", task: text });
+      return;
+    }
     this.#run(text);
   }
 

@@ -11,6 +11,8 @@ final class Companion {
   func quit() { stops += 1 }
 }
 
+if CommandLine.arguments.contains("speak") { speakAnswer() }
+
 var closes = 0
 let session = GlideSession { closes += 1 }
 weak var previous: Companion?
@@ -289,3 +291,26 @@ voice.startAnswer("Another sentence.")
 voice.hush()
 voice.finishAnswer("Another sentence. Never spoken.")
 precondition(starts == 3)
+
+// Two parts of an answer, silent, from a service that sends each at once. The voice must leave the main thread free,
+// where everything is drawn, and it is one speech, not two.
+func speakAnswer() -> Never {
+  Settings.defaults.setVolatileDomain(["voice": "own", "speech voice address": "http://service", "speech voice model": "m"], forName: UserDefaults.argumentDomain)
+  func used() -> Double { var time = timespec(); clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time); return Double(time.tv_sec) + Double(time.tv_nsec) / 1e9 }
+  let began = Date(), before = used()
+  var talks: [Bool] = []
+  Voice.shared.trouble = { print("not spoken here: \($0)"); exit(0) } // a Mac without speakers
+  Voice.shared.onTalk = { on, _ in
+    talks.append(on)
+    guard !on else { return }
+    let took = Date().timeIntervalSince(began), busy = used() - before
+    precondition(talks == [true, false], "\(talks)")
+    precondition(took > 4 && took < 8, "4 s of speech took \(took) s")
+    precondition(busy < 0.4, "the main thread was busy for \(busy) s")
+    exit(0)
+  }
+  Voice.shared.startAnswer("A first sentence.")
+  DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { Voice.shared.finishAnswer("A first sentence. And the rest.") }
+  RunLoop.main.run()
+  fatalError()
+}

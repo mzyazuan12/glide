@@ -1,5 +1,13 @@
 # What changed
 
+## 0.11.2
+
+27 December 2026.
+
+- **Its voice no longer stutters.** Glide unpacked the sound byte by byte in the part of the app that also draws and listens, which kept a whole processor core busy and tore holes into the speech. That now happens beside it, for about a fortieth of the work, and the rest of an answer is fetched while its first sentence is still heard.
+- **It goes on working while you hold the key.** In each pause it does everything you have said so far. Before, it kept the last step back until you let go.
+- **Long talks with the key held stay whole.** With Parakeet, words could get lost after about 15 seconds, or change while you were silent.
+
 ## 0.11.1
 
 26 December 2026.

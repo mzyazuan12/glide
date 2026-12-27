@@ -312,3 +312,49 @@ test("with the real engine: words, task, change and end, on a pretend screen", a
   assert.deepEqual([last.outcome, last.text], ["done", "Used the blue one."]);
   bar.dispose();
 });
+
+test("with the key held down a pause does what was said so far, and only letting go ends it", () => {
+  const { bar, named, sent, timers, pause } = rig();
+  const say = (text) => { bar.receive({ type: "voice", on: true, held: true }); bar.receive({ type: "words", text }); bar.receive({ type: "voice", on: false, held: true }); };
+  say("Open Mail");
+  pause();
+  assert.deepEqual(named("hear").at(-1), ["hear", "Open Mail", { quiet: true, rest: true }]);
+  say("Open Mail and write to Sam");
+  assert.deepEqual(named("hear").at(-1), ["hear", "Open Mail and write to Sam", { quiet: true }]);
+  pause();
+  assert.deepEqual(named("hear").at(-1), ["hear", "Open Mail and write to Sam", { quiet: true, rest: true }], "after every pause");
+  assert.ok(!sent.some(({ type }) => type === "settle"), "the sentence goes on");
+  bar.receive({ type: "submit", text: "Open Mail and write to Sam." });
+  assert.deepEqual(named("hear").at(-1), ["hear", "Open Mail and write to Sam.", { final: true }]);
+  assert.equal(named("run").length, 1);
+  assert.equal(timers.length, 0);
+});
+
+test("what is said with the key held down while a task runs reaches it in every pause", () => {
+  const { bar, named, sent, timers } = rig();
+  bar.receive({ type: "submit", text: "Open Mail" });
+  for (const text of ["use the blue one", "and close it then"]) {
+    bar.receive({ type: "voice", on: true, held: true });
+    bar.receive({ type: "words", text });
+    bar.receive({ type: "voice", on: false, held: true });
+    timers.shift().run();
+    assert.equal(sent.at(-1).type, "settle");
+    bar.receive({ type: "settled", text });
+  }
+  assert.deepEqual(named("steer").map(([, text]) => text), ["use the blue one", "and close it then"]);
+});
+
+test("letting go while a question is open ends the sentence and does not answer it", () => {
+  const { bar, named, sent } = rig();
+  bar.receive({ type: "voice", on: true, held: true });
+  bar.receive({ type: "words", text: "Open the report" });
+  bar.receive({ type: "voice", on: false, held: true });
+  bar.asking = true;
+  const before = sent.length;
+  bar.receive({ type: "submit", text: "Open the report.", spoken: true });
+  assert.deepEqual(named("hear").at(-1), ["hear", "Open the report.", { final: true }]);
+  assert.equal(named("steer").length, 0);
+  assert.equal(sent.length, before, "the question stays where it is");
+  bar.receive({ type: "submit", text: "the blue one" });
+  assert.equal(named("steer").at(-1)[1], "the blue one");
+});
