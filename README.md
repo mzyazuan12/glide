@@ -87,13 +87,13 @@ Every setting is in the notch, and every one is explained in the [guide](docs/gu
 
 Six models got the same 12 spoken tasks of two to five steps on 26 December 2026, at low reasoning, Claude through Claude Code and GPT through Codex. This is how much of a plan one task usually takes:
 
-| Model | Right | Done after the last word | Claude Max 5x, five-hour limit | Claude Pro, five-hour limit |
+| Model | Right | Done after the last word | Per task, of the five-hour limit on Claude Max 5x | Per task, of the five-hour limit on Claude Pro |
 |---|---|---|---|---|
 | **Claude Opus 5.6** | 12 of 12 | 2.8 s | 0.3 % | 1.5 % |
 | Claude Sonnet 5.6 | 12 of 12 | 5.2 s | 0.15 % | 0.7 % |
 | Claude Haiku 5.5 | 10 of 12 | 6.2 s | 0.01 % | 0.04 % |
 
-| Model | Right | Done after the last word | ChatGPT Pro 5x, weekly limit | ChatGPT Plus, weekly limit |
+| Model | Right | Done after the last word | Per task, of the weekly limit on ChatGPT Pro 5x | Per task, of the weekly limit on ChatGPT Plus |
 |---|---|---|---|---|
 | GPT-6.3 Astra | 12 of 12 | 9.8 s | under 0.2 % | under 0.7 % |
 | GPT-6.2 Sol | 10 of 12 | 6.9 s | under 0.04 % | under 0.2 % |
